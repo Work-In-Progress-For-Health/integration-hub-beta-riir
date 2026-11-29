@@ -142,7 +142,11 @@ touched crates were. `spUpdateIdentifier`'s parameter widths are unknown, so
 | `#482` Compose fixes | Ported where this stack has the same fault: `fhir-sender` waits for `promptly-mock-receiver` to be healthy (TCP probe, not `/health`: a distroless image has no `curl`), `pims-hl7-transformer` waits for `lookup-service`, `cosmos-emulator` gets its `/ready` check, and `wpas-rest-server.env` says `PEER_SERVICE="PROMPTLY"`. **Not applicable**: the sqledge entrypoint (this stack never had it), the 8085/8086 clash (nothing else here uses 8086 now that the PMS REST server is gone), the `everything` and `rest-to-mpi` profiles (neither exists here) | `18` §5 |
 | `#474`, `#477` | CI triggers and Python quality tooling: not applicable | none |
 
-**Not run:** `podman compose` for `pms-to-mpi` and `cav-pms-to-wrrs`; only the YAML and JSON were parsed.
+**Run, 2026-11-29** (images rebuilt first; emulator and SQL Edge, one profile at a time; SQL Edge published on 1435 because 1433 was held by an unrelated container, and `init-drs-db.sql` / `init-clinical-results-db.sql` applied by hand with the host `sqlcmd -N disable`, go-sqlcmd cannot parse Edge's TLS certificate):
+
+- `pms-to-mpi`: the A28 sample to `pms-hl7-server` :2585 returned `MSA|AA`; `pms-mpi-hl7-sender` delivered it to the topic mock, which acknowledged it. Pass.
+- `cav-pms-to-wrrs`: the A40 sample returned `MSA|AA`; `QueueIdUpdate` in DRS holds old `U692047`, new `U363137`, authority `140` (`dbo.prQueueIdUpdate`). Pass.
+- Not run: `cav-pms-to-wcrs` (changed only by the session id), the lookup, dashboard and WPAS profiles.
 
 ## `#467` LIMS TRRR mapper and per-board senders (`1c2d314`)
 
@@ -153,7 +157,13 @@ touched crates were. `spUpdateIdentifier`'s parameter widths are unknown, so
 | Per-board TRRR senders ABMU/ABHB/BCU/CT/CAV/HD, board subscriptions, `lims-to-trrr-update/-merge/-mllp` profiles | Topic `local-inthub-lims-trrr-mapped` with six session subscriptions; the two LIMS subscriptions renamed `…-lims-trrr-nhsid-mapper-sub` / `…-merge-mapper-sub`; `lims-trrr-{nhsid,merge}-mapper.env`, `trrr-<board>-dbsender.env`; services `lims-trrr-*-mapper`, `trrr-<board>-dbsender`; profiles as upstream (the emulator's connection quota); `lims-trrr-hl7-sender` moved to `lims-to-trrr-mllp`; `sql/init-clinical-results-db.sql` now defines `dbo.spProcessIdUpdate` and drops the old procedures. `trrr-dbsender.env`, `trrr-merge-dbsender.env` deleted | `09` §11.2, `10` §7.10 |
 | Release entries, `pr-validation`/`code-coverage` additions, unittest conversion | Not applicable: no `release-apps.yml` here; the gate covers the workspace; the board senders use the one `dbsender` image | none |
 
-**Not run:** the compose flows (`lims-to-trrr` and its three siblings), the
-SQL Edge tests, and the mapper against a real broker; the unit and doc tests
-of `lims-trrr-mapper` and `db-sender` were.
+**Run, 2026-11-29** (against the Service Bus emulator and SQL Edge):
+
+- `lims-to-trrr`: a LIMS `A31` with an NHS number gave one `TRRRIdentifierUpdate` row (LIMS id to NHS number) from `NHS_ID_UPDATE`; a LIMS `A40` gave one `TRRRIdentifierMerge` row (`U692047` to `U363137`, authority `328`) from `MERGE`. Pass.
+- `lims-to-trrr-update` and `-merge`: one message gave six rows, one per board sender. The board subscriptions carry no filter, as upstream. Pass.
+- `lims-to-trrr-mllp`: the `A31` reached the topic mock receiver through `lims-trrr-hl7-sender`. Pass.
+- `ihb-bus --features emulator`: 8 of 8 pass (506 s).
+- The A40 envelope was the old CAV merge sample with `MSH-3` and both identifiers' authority set to `328`, since this repository has no LIMS A40 sample.
+
+**Still not run:** `ihb-sql` and `db-sender` `--features sqlserver`, which hardcode `127.0.0.1:1433` (here another container's port, so they were not pointed at it); anything against real Azure Service Bus or Log Analytics (no credentials); the dashboard's new KQL.
 

@@ -954,8 +954,8 @@ and gate-checked except where noted.
   `trrr` now reads the mapper's JSON and calls `dbo.spProcessIdUpdate`
   ([`spec/10`](spec/10-senders.md) §7.10); six board senders, the mapped topic
   and the profiles `lims-to-trrr`, `-update`, `-merge`, `-mllp`; build
-  pipeline. Unit and doc tests pass. **Not run:** the gate for this batch, the
-  four compose flows, or anything against a real Service Bus or SQL Server.
+  pipeline. Unit and doc tests pass; gate green; the four compose profiles run against the
+  emulator and SQL Edge on 2026-11-29 (`docs/upstream-sync-2026-10.md`).
 - [ ] **Open:** nothing here has run against a real Service Bus or SQL Server.
 - [x] **`#466`, `#468`, `#472`, `#475`/`#469`/`#478`/`#480`, `#471`/`#481`, `#482`** ported
   where the Rust has a counterpart; see `docs/upstream-sync-2026-10.md`
@@ -963,8 +963,10 @@ and gate-checked except where noted.
   `spec/ultra7-test-message-sender.md` §2.3. PMS now runs on `hl7-server`
   (profile `pms-to-mpi`), plus `cav-pms-to-wrrs`; permanent Service Bus errors
   stop a worker after 3; `/status` answers 503 when slow. Gate green
-  (`cargo xtask gate`); **not run:** the new compose profiles, anything
-  against a real Service Bus, SQL Server or Log Analytics.
+  (`cargo xtask gate`); `pms-to-mpi`, `cav-pms-to-wrrs`, the four `lims-to-trrr*`
+  profiles and `ihb-bus --features emulator` run 2026-11-29. **Not run:** the
+  `--features sqlserver` tests (port 1433 was another container's), real Azure
+  Service Bus, Log Analytics.
 - [ ] **Open:** nothing here has run against a real Service Bus or SQL Server.
 
 ---
