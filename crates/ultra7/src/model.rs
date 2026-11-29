@@ -45,6 +45,39 @@ pub enum IterationMode {
     List,
     /// The current time.
     Timestamp,
+    /// A fresh valid synthetic NHS number (`§4.4`).
+    #[serde(rename = "nhs_number")]
+    NhsNumber,
+}
+
+/// How an MLLP endpoint carries a run's messages (`§7.2a`).
+///
+/// An unknown value in a project file reads as [`MllpMode::PerMessage`], as
+/// the Python's loader does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MllpMode {
+    /// One TCP connection per message.
+    #[default]
+    PerMessage,
+    /// One persistent connection; each message waits for its ACK.
+    Stream,
+    /// One persistent connection; every frame is written, then every ACK read.
+    Pipelined,
+    /// Anything else in a file.
+    #[serde(other)]
+    Unknown,
+}
+
+impl MllpMode {
+    /// The mode in force: [`MllpMode::Unknown`] is per-message.
+    #[must_use]
+    pub const fn effective(self) -> Self {
+        match self {
+            Self::Unknown => Self::PerMessage,
+            other => other,
+        }
+    }
 }
 
 /// Serde default: `step` 1 (`§3.2`).
@@ -127,9 +160,14 @@ pub struct Message {
     pub format: MessageFormat,
     /// The body. Synthetic data only (`§1.2`).
     pub content: String,
-    /// The changing field, if any.
+    /// The primary changing field, if any; the first of `iterations`
+    /// (`§3.1`, kept for files the older tool reads).
     #[serde(default)]
     pub iteration: Option<IterationSpec>,
+    /// Every changing field (`§4.5`). Empty in an older file, in which case
+    /// `iteration` alone applies; see [`Message::all_iterations`].
+    #[serde(default)]
+    pub iterations: Vec<IterationSpec>,
     /// Whether a batch send includes it.
     #[serde(default = "yes")]
     pub enabled: bool,
@@ -145,8 +183,28 @@ impl Message {
             format,
             content: content.to_owned(),
             iteration: None,
+            iterations: Vec::new(),
             enabled: true,
         }
+    }
+
+    /// Every iteration spec: `iterations` when set, else the lone
+    /// `iteration` (`§4.5`).
+    #[must_use]
+    pub fn all_iterations(&self) -> Vec<IterationSpec> {
+        if self.iterations.is_empty() {
+            self.iteration.iter().cloned().collect()
+        } else {
+            self.iterations.clone()
+        }
+    }
+
+    /// Replace the specs, ordered by start, and keep `iteration` equal to the
+    /// first (`§4.5`).
+    pub fn set_iterations(&mut self, mut specs: Vec<IterationSpec>) {
+        specs.sort_by_key(|s| s.start);
+        self.iteration = specs.first().cloned();
+        self.iterations = specs;
     }
 }
 
@@ -176,6 +234,9 @@ pub struct Endpoint {
     /// rejected on load.
     #[serde(default = "five")]
     pub timeout_seconds: f64,
+    /// MLLP delivery mode (`§7.2a`).
+    #[serde(default)]
+    pub mllp_mode: MllpMode,
 }
 
 impl Default for Endpoint {
@@ -188,8 +249,83 @@ impl Default for Endpoint {
             headers: std::collections::BTreeMap::new(),
             soap_action: String::new(),
             timeout_seconds: 5.0,
+            mllp_mode: MllpMode::PerMessage,
         }
     }
+}
+
+impl Endpoint {
+    /// Whether the endpoint has the least a send needs (`§7.6`).
+    ///
+    /// MLLP: a non-blank host and a port of 1 or more. REST and SOAP: a URL
+    /// whose scheme is `http` or `https` (any case) followed by something.
+    /// The URL is not altered, so its case is kept.
+    #[must_use]
+    pub fn is_configured(&self) -> bool {
+        if self.kind == EndpointKind::Mllp {
+            return !self.host.trim().is_empty() && self.port.is_some_and(|p| p >= 1);
+        }
+        self.url
+            .trim()
+            .split_once("://")
+            .is_some_and(|(scheme, rest)| {
+                (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+                    && !rest.trim().is_empty()
+            })
+    }
+
+    /// One line describing the target, for a header or a listing (`§7.6`).
+    #[must_use]
+    pub fn summary(&self) -> String {
+        if !self.is_configured() {
+            return "No endpoint configured".to_owned();
+        }
+        match self.kind {
+            EndpointKind::Mllp => {
+                let tag = match self.mllp_mode.effective() {
+                    MllpMode::Stream => " (Stream)",
+                    MllpMode::Pipelined => " (Pipelined)",
+                    _ => "",
+                };
+                let port = self.port.map_or_else(String::new, |p| p.to_string());
+                format!("MLLP{tag} · {}:{port}", self.host)
+            }
+            EndpointKind::Rest => format!("REST · {}", self.url),
+            EndpointKind::Soap => format!("SOAP · {}", self.url),
+        }
+    }
+}
+
+/// The local-stack presets (`§7.6`): label and endpoint. The two mock
+/// receiver presets of the Python are not here, because the mock receivers
+/// are not ported (`§2.2`).
+#[must_use]
+pub fn integration_hub_presets() -> Vec<(&'static str, Endpoint)> {
+    let mllp = |port| Endpoint {
+        host: "127.0.0.1".to_owned(),
+        port: Some(port),
+        ..Endpoint::default()
+    };
+    let rest = |url: &str| Endpoint {
+        kind: EndpointKind::Rest,
+        url: url.to_owned(),
+        ..Endpoint::default()
+    };
+    vec![
+        ("PHW → MPI (MLLP :2575)", mllp(2575)),
+        ("CAV Paris → MPI (MLLP :2577)", mllp(2577)),
+        ("ChemoCare → MPI (MLLP :2578)", mllp(2578)),
+        ("PIMS → MPI (MLLP :2579)", mllp(2579)),
+        ("Mosaiq → MPI (MLLP :2583)", mllp(2583)),
+        (
+            "RISP → WRRS (REST :8085)",
+            rest("http://127.0.0.1:8085/hl7MessageReceiver"),
+        ),
+        (
+            "WPAS → PROMS (REST :8084)",
+            rest("http://127.0.0.1:8084/ingest"),
+        ),
+    ]
 }
 
 /// A named set of messages and an endpoint (`§3.1`).

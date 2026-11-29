@@ -11,7 +11,7 @@ use ihb_telemetry::metrics::Metrics;
 use crate::config::{AppConfig, ProcedureType};
 use crate::db::{DatabaseError, FailureKind, ProcedureRunner};
 use crate::idupdate;
-use crate::msh::{MshInfo, extract_msh_for_logging};
+use crate::msh::{MshInfo, UNKNOWN, extract_msh_for_logging};
 use crate::trrr;
 
 /// Dead-letter reason for a procedure the server refused for good (`§7.3`).
@@ -35,6 +35,28 @@ pub enum Disposition {
         /// The description: a sanitised server message, never payload.
         description: String,
     },
+}
+
+/// What may be said about a TRRR request: the mapper's `MessageControlId` and
+/// `MessageType` properties, or `UNKNOWN` (`spec/10-senders.md` §7.10).
+fn trrr_log_info(properties: &ihb_bus::metadata::Properties) -> MshInfo {
+    let read = |name: &str| {
+        properties
+            .get(name)
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+            .unwrap_or(UNKNOWN)
+            .to_string()
+    };
+    let control_id = read("MessageControlId");
+    let message_type = read("MessageType");
+    MshInfo {
+        msh_text: format!("MessageControlId={control_id}, MessageType={message_type}"),
+        control_id,
+        trigger_event: message_type.clone(),
+        message_type,
+        sending_app: String::new(),
+    }
 }
 
 /// Log a refusal and turn it into the dead letter (`spec/10-senders.md` §7.8).
@@ -94,7 +116,7 @@ async fn dispatch<R: ProcedureRunner>(
             Ok(update) => Ok(runner.execute_update_identifier(&update).await),
             Err(rejected) => Err(reject(&rejected, procedure, msh, events, correlation)),
         },
-        ProcedureType::Trrr(mapping) => match trrr::map(body, mapping) {
+        ProcedureType::Trrr => match trrr::parse_request(body) {
             Ok(request) => Ok(runner.execute_trrr(&request).await),
             Err(rejected) => Err(reject(&rejected, procedure, msh, events, correlation)),
         },
@@ -162,8 +184,14 @@ pub async fn process_one<R: ProcedureRunner>(
         };
     };
 
-    // The MSH only, for every log and event below (`§7.5`).
-    let msh = extract_msh_for_logging(body);
+    // The MSH only, for every log and event below (`§7.5`). A TRRR body is
+    // not HL7 at all but the mapper's JSON, which holds the NHS number, so
+    // it is never shown: the two tracking properties stand in (`§7.10`).
+    let msh = if config.procedure_type == ProcedureType::Trrr {
+        trrr_log_info(&message.properties)
+    } else {
+        extract_msh_for_logging(body)
+    };
     tracing::info!(
         correlation_id = %values.correlation_id,
         control_id = %msh.control_id,
@@ -627,12 +655,11 @@ mod tests {
 
     // ---- spec/10-senders.md §7.10: the TRRR senders ------------------------
 
-    async fn run_trrr(body: &str, mapping: &'static str, runner: &mut Fake) -> Disposition {
+    async fn run_trrr(body: &str, runner: &mut Fake) -> Disposition {
         let config = AppConfig::from_pairs([
             ("INGRESS_TOPIC_NAME", "t"),
             ("INGRESS_SUBSCRIPTION_NAME", "s"),
             ("DB_PROCEDURE_TYPE", "trrr"),
-            ("TRRR_MAPPING_TYPE", mapping),
             ("DB_USERNAME", "sa"),
             ("DB_PASSWORD", "pwd"),
             ("DB_ENCRYPT", "No"),
@@ -648,19 +675,19 @@ mod tests {
         .await
     }
 
-    const TRRR_A40: &str = "MSH|^~\\&|SENDER|SENDER|||2026||ADT^A40^ADT_A39|C40|P|2.5\r\
-                            PID|1||0042^^^SENDER~9999999999^^^NHS||SECRET^PATIENT\rMRG|0007^^^SENDER";
+    const TRRR_UPDATE: &str = r#"{"LIMSIdentifier":"0042","NewIdentifier":"9999999999","NewIdentifierAssigningAuthority":"NHS"}"#;
+    const TRRR_MERGE: &str = r#"{"OldIdentifier":"0007","OldIdentifierAssigningAuthority":"SENDER","NewIdentifier":"0042","NewIdentifierAssigningAuthority":"SENDER"}"#;
 
     #[tokio::test]
-    async fn one_a40_is_served_by_both_instances_with_their_own_parameters() {
-        // An A40 reaches both subscriptions; each instance makes its own call.
+    async fn one_sender_serves_both_request_types_telling_them_by_the_body() {
+        // `#467`: every board sender receives every request.
         let mut runner = Fake::ok();
         assert_eq!(
-            run_trrr(TRRR_A40, "NHS_ID_UPDATE", &mut runner).await,
+            run_trrr(TRRR_UPDATE, &mut runner).await,
             Disposition::Complete
         );
         assert_eq!(
-            run_trrr(TRRR_A40, "MERGE", &mut runner).await,
+            run_trrr(TRRR_MERGE, &mut runner).await,
             Disposition::Complete
         );
         assert!(runner.calls.is_empty() && runner.id_calls.is_empty());
@@ -675,11 +702,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_message_the_mapping_cannot_use_is_dead_lettered_with_mapping_failed() {
+    async fn a_body_that_is_not_a_request_is_dead_lettered_with_invalid_payload() {
         let mut runner = Fake::ok();
+        // An HL7 message is no longer what this sender is given.
         let outcome = run_trrr(
             "MSH|^~\\&|328|328|||2026||ADT^A31|C|P|2.5\rPID|1||555^^^328",
-            "NHS_ID_UPDATE",
             &mut runner,
         )
         .await;
@@ -690,9 +717,23 @@ mod tests {
         else {
             panic!("expected a dead letter");
         };
-        assert_eq!(reason, "MappingFailed");
-        assert_eq!(description, "Missing NHS identifier");
+        assert_eq!(reason, "InvalidPayload");
+        assert_eq!(description, "Payload is not valid JSON");
         assert!(runner.trrr_calls.is_empty());
+    }
+
+    #[test]
+    fn a_trrr_request_is_logged_by_its_tracking_properties_never_its_body() {
+        let mut properties = ihb_bus::metadata::Properties::new();
+        properties.insert("MessageControlId".into(), "C40".into());
+        properties.insert("MessageType".into(), "A40".into());
+        let info = trrr_log_info(&properties);
+        assert_eq!(info.msh_text, "MessageControlId=C40, MessageType=A40");
+        let bare = trrr_log_info(&ihb_bus::metadata::Properties::new());
+        assert_eq!(
+            bare.msh_text,
+            "MessageControlId=UNKNOWN, MessageType=UNKNOWN"
+        );
     }
 
     #[tokio::test]

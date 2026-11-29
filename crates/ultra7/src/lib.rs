@@ -42,6 +42,7 @@ pub mod export;
 pub mod format;
 pub mod iteration;
 pub mod model;
+pub mod nhs_number;
 pub mod run;
 pub mod sender;
 pub mod storage;

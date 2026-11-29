@@ -823,6 +823,7 @@ dependencies = [
  "ihb-telemetry",
  "ihb-tls",
  "roxmltree",
+ "serde_json",
  "thiserror 2.0.21",
  "tiberius",
  "tokio",
@@ -2266,6 +2267,25 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "lims-trrr-mapper"
+version = "0.1.0"
+dependencies = [
+ "ihb-bus",
+ "ihb-config",
+ "ihb-fields",
+ "ihb-health",
+ "ihb-runtime",
+ "ihb-telemetry",
+ "ihb-tls",
+ "ihb-transformer",
+ "roxmltree",
+ "serde_json",
+ "tokio",
+ "tokio-test",
+ "tracing",
+]
 
 [[package]]
 name = "linux-raw-sys"

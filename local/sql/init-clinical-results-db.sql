@@ -3,7 +3,7 @@
 --
 -- From upstream `mock_receivers/db_mock_receiver/sql/init.sql` (#458). Azure SQL Edge ships no
 -- `sqlcmd` (spec/18-deployment.md 5.3.5), so nothing runs this on start-up: apply it by hand or
--- from a test, as `init-drs-db.sql`. Idempotent. Parameter lists must match `crates/db-sender/src/trrr.rs`.
+-- from a test, as `init-drs-db.sql`. Idempotent. The parameter list must match `crates/db-sender/src/trrr.rs`.
 
 -- =============================================================================================
 -- Mock TRRR "Clinical_Results" database for local testing of senders/db_sender_trrr
@@ -34,27 +34,6 @@ BEGIN
 END;
 GO
 
--- Signature must match db_sender_trrr's db_client.execute_identifier_update:
--- (LIMSIdentifier, NewIdentifier, NewIdentifierAssigningAuthority). All arguments are text and are
--- stored exactly as received (leading zeroes retained).
-CREATE OR ALTER PROCEDURE dbo.TRRRIDUpdate
-    @LIMSIdentifier                  VARCHAR(100),
-    @NewIdentifier                   VARCHAR(100),
-    @NewIdentifierAssigningAuthority VARCHAR(50)
-AS
-BEGIN
-    SET NOCOUNT ON;
-
-    BEGIN TRY
-        INSERT INTO dbo.TRRRIdentifierUpdate (LIMSIdentifier, NewIdentifier, NewIdentifierAssigningAuthority)
-        VALUES (@LIMSIdentifier, @NewIdentifier, @NewIdentifierAssigningAuthority);
-    END TRY
-    BEGIN CATCH
-        THROW;
-    END CATCH;
-END
-GO
-
 -- Receives the patient merge (superseded -> replacement identifier) requests written by db_sender_trrr
 -- for ADT^A40 messages.
 IF OBJECT_ID('dbo.TRRRIdentifierMerge', 'U') IS NULL
@@ -70,23 +49,38 @@ BEGIN
 END;
 GO
 
--- Signature must match db_sender_trrr's db_client.execute_identifier_update for merge requests:
--- (OldIdentifier, OldIdentifierAssigningAuthority, NewIdentifier, NewIdentifierAssigningAuthority).
--- All arguments are text and are stored exactly as received (leading zeroes retained).
-CREATE OR ALTER PROCEDURE dbo.TRRRIDMerge
-    @OldIdentifier                   VARCHAR(100),
-    @OldIdentifierAssigningAuthority VARCHAR(50),
-    @NewIdentifier                   VARCHAR(100),
-    @NewIdentifierAssigningAuthority VARCHAR(50)
+-- Superseded by dbo.spProcessIdUpdate (upstream #467); dropped so an existing database does not keep
+-- stale procedures. dbo.spProcessResult is TRRR's results procedure, not the identifier update one.
+DROP PROCEDURE IF EXISTS dbo.TRRRIDUpdate;
+DROP PROCEDURE IF EXISTS dbo.TRRRIDMerge;
+DROP PROCEDURE IF EXISTS dbo.spProcessResult;
+GO
+
+-- TRRR processes both request types through one procedure, called positionally by `db-sender`
+-- (spec/10-senders.md section 7.10):
+--   NHS_ID_UPDATE (3 args): LIMSIdentifier, NewIdentifier, NewIdentifierAssigningAuthority
+--   MERGE         (4 args): OldIdentifier, OldIdentifierAssigningAuthority, NewIdentifier,
+--                           NewIdentifierAssigningAuthority
+-- The mock tells them apart by whether the 4th argument was supplied and writes to the matching table.
+-- Arguments may be blank when the source message did not map them; all are text and are stored
+-- exactly as received (leading zeroes retained).
+CREATE OR ALTER PROCEDURE dbo.spProcessIdUpdate
+    @Param1 VARCHAR(100),
+    @Param2 VARCHAR(100),
+    @Param3 VARCHAR(100),
+    @Param4 VARCHAR(50) = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
 
     BEGIN TRY
-        INSERT INTO dbo.TRRRIdentifierMerge
-            (OldIdentifier, OldIdentifierAssigningAuthority, NewIdentifier, NewIdentifierAssigningAuthority)
-        VALUES
-            (@OldIdentifier, @OldIdentifierAssigningAuthority, @NewIdentifier, @NewIdentifierAssigningAuthority);
+        IF @Param4 IS NULL
+            INSERT INTO dbo.TRRRIdentifierUpdate (LIMSIdentifier, NewIdentifier, NewIdentifierAssigningAuthority)
+            VALUES (@Param1, @Param2, @Param3);
+        ELSE
+            INSERT INTO dbo.TRRRIdentifierMerge
+                (OldIdentifier, OldIdentifierAssigningAuthority, NewIdentifier, NewIdentifierAssigningAuthority)
+            VALUES (@Param1, @Param2, @Param3, @Param4);
     END TRY
     BEGIN CATCH
         THROW;

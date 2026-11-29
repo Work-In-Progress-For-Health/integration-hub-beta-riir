@@ -168,8 +168,15 @@ async fn run() -> ExitCode {
         }
     };
 
-    let Ok(health) = start_health(config.health_check).await else {
-        return ExitCode::FAILURE;
+    // `spec/05-health-check.md` §2.4 — only when asked for.
+    let health = match config.health_check {
+        Some(address) => {
+            let Ok(health) = start_health(address).await else {
+                return ExitCode::FAILURE;
+            };
+            Some(health)
+        }
+        None => None,
     };
 
     let shutdown = Shutdown::new();
@@ -178,7 +185,9 @@ async fn run() -> ExitCode {
     let listen = config.listen;
     let served = serve(listen, Arc::new(handler), tls, shutdown.watcher()).await;
 
-    health.stop().await;
+    if let Some(health) = health {
+        health.stop().await;
+    }
 
     match served {
         Ok(()) => {

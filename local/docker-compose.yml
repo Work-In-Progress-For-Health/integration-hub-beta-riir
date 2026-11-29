@@ -201,27 +201,29 @@ services:
       - lims-to-mpi
       - lims-to-wrrs
       - lims-to-trrr
+      - lims-to-trrr-update
+      - lims-to-trrr-merge
+      - lims-to-trrr-mllp
     networks:
       integration-hub:
         aliases:
           - "lims-soap-hl7-server"
 
-  # CAV PMS SOAP ingress (upstream #463 `pms-hl7-soap-server`): the same generic pipeline as
-  # lims-soap-hl7-server, publishing to the PMS topic (assigning authority 140). Host port 8086:
-  # `just send-soap ./sample_messages/cav-pms-to-wcrs.sample.xml 8086` upstream, here a POST of
-  # the sample to http://localhost:8086/soap.
-  pms-soap-hl7-server:
-    container_name: "ihb-rs-pms-soap-hl7-server"
-    image: "ihb-rs/rest-server:${IHB_TAG:-dev}"
+  # PMS ingress (upstream #466, `8008e0d`): `hl7-server` over MLLP in place of the SOAP receiver,
+  # `phw` validation, sending application 140, publishing to the PMS topic. The old
+  # `pms-soap-hl7-server` (REST pipeline, port 8086) is gone with its profile `pms-soap-to-mpi`.
+  pms-hl7-server:
+    container_name: "ihb-rs-pms-hl7-server"
+    image: "ihb-rs/hl7-server:${IHB_TAG:-dev}"
     build:
       context: ..
       dockerfile: docker/Dockerfile
       args:
-        BIN: rest-server
+        BIN: hl7-server
     env_file:
-      - ./rest-server-pms.env
+      - ./pms-hl7-server.env
     ports:
-      - "8086:8080"
+      - "2585:2585"
     restart: on-failure
     healthcheck:
       test: ["CMD", "/usr/local/bin/health-probe"]
@@ -232,11 +234,13 @@ services:
     depends_on:
       - sb-emulator
     profiles:
+      - pms-to-mpi
       - cav-pms-to-wcrs
+      - cav-pms-to-wrrs
     networks:
       integration-hub:
         aliases:
-          - "pms-soap-hl7-server"
+          - "pms-hl7-server"
 
   phw-hl7-transformer:
     container_name: "ihb-rs-phw-hl7-transformer"
@@ -322,6 +326,34 @@ services:
       integration-hub:
         aliases:
           - "paris-mpi-hl7-sender"
+
+  # Dedicated PMS -> MPI sender (upstream #466): subscription ingress from the topic
+  # `pms-hl7-server` publishes to, delivering to the topic mock receiver.
+  pms-mpi-hl7-sender:
+    container_name: "ihb-rs-pms-mpi-hl7-sender"
+    image: "ihb-rs/hl7-sender:${IHB_TAG:-dev}"
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        BIN: hl7-sender
+    env_file:
+      - ./pms-mpi-hl7-sender.env
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/health-probe"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      - sb-emulator
+    profiles:
+      - pms-to-mpi
+    networks:
+      integration-hub:
+        aliases:
+          - "pms-mpi-hl7-sender"
 
   # PIMS moved from the shared queue to its own topic (spec/09-transformers.md
   # §5.12; upstream 04b30e7, #427).
@@ -515,8 +547,10 @@ services:
       retries: 3
       start_period: 5s
     depends_on:
-      - sb-emulator
-      - promptly-mock-receiver
+      sb-emulator:
+        condition: service_started
+      promptly-mock-receiver:
+        condition: service_healthy
     profiles:
       - wpas-to-proms
     networks:
@@ -538,6 +572,14 @@ services:
       - ./promptly-mock-receiver.env
     ports:
       - "127.0.0.1:8085:8080"
+    healthcheck:
+      # Upstream #482 probes `/health`; a distroless image has no `curl`, so the
+      # TCP probe on `PORT` stands in, as for `lookup-service`.
+      test: ["CMD", "/usr/local/bin/health-probe", "8080"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
     restart: on-failure
     depends_on:
       - sb-emulator
@@ -641,12 +683,10 @@ services:
         aliases:
           - "wcrs-idupd-dbsender"
 
-  # TRRR identifier update (spec/10-senders.md section 7.10; upstream #458, `db_sender_trrr`): the
-  # generic db-sender, NHS-ID-update instance, calling dbo.TRRRIDUpdate in Clinical_Results.
-  # `sql/init-clinical-results-db.sql` creates the database and both procedures; nothing applies it
-  # on start-up (no sqlcmd in Edge).
-  trrr-dbsender:
-    container_name: "ihb-rs-trrr-dbsender"
+  # CAV PMS -> WRRS identifier update (upstream #468): A40 merges from the PMS topic as the
+  # parameters of dbo.prQueueIdUpdate in DRS (`queue_id_update`, spec/10-senders.md section 7.8).
+  pms-wrrs-idupd-ca:
+    container_name: "ihb-rs-pms-wrrs-idupd-ca"
     image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
     build:
       context: ..
@@ -654,7 +694,7 @@ services:
       args:
         BIN: db-sender
     env_file:
-      - ./trrr-dbsender.env
+      - ./pms-wrrs-idupd-ca.env
       - ./.secrets
     restart: on-failure
     healthcheck:
@@ -667,16 +707,80 @@ services:
       - sb-emulator
       - sqledge
     profiles:
-      - lims-to-trrr
+      - cav-pms-to-wrrs
     networks:
       integration-hub:
         aliases:
-          - "trrr-dbsender"
+          - "pms-wrrs-idupd-ca"
 
-  # TRRR merge: the same image and a second subscription (every A40), TRRR_MAPPING_TYPE=MERGE,
-  # calling dbo.TRRRIDMerge. An A40 also reaches trrr-dbsender, so it results in two TRRR requests.
-  trrr-merge-dbsender:
-    container_name: "ihb-rs-trrr-merge-dbsender"
+  # LIMS -> TRRR (upstream #467; spec/09-transformers.md section 11, spec/10-senders.md section 7.10).
+  # Two mappers run the same image with a different TRRR_MAPPING_TYPE: each consumes its own LIMS topic
+  # subscription, maps the HL7 to the TRRR procedure parameters and publishes one JSON request to
+  # `local-inthub-lims-trrr-mapped`, session `lims-trrr-mapped`, which every board sender locks. They stay
+  # separate because an A40 is mapped by both (NHS-ID update and merge).
+  #
+  # One db-sender per health board handles both request types through dbo.spProcessIdUpdate. The Service
+  # Bus emulator has a hard connection quota (spec/14-buswatch.md section 6.1), so the full fan-out cannot
+  # run at once and is split, as upstream splits it:
+  #   lims-to-trrr        smoke test: both mappers and the ABMU sender
+  #   lims-to-trrr-update NHS-ID mapper and all six board senders
+  #   lims-to-trrr-merge  merge mapper and all six board senders
+  #   lims-to-trrr-mllp   the parallel MLLP copy (lims-trrr-hl7-sender, topic mock receiver)
+  # `sql/init-clinical-results-db.sql` creates the database and procedure; nothing applies it on start-up
+  # (no sqlcmd in Edge).
+  lims-trrr-nhsid-mapper:
+    container_name: "ihb-rs-lims-trrr-nhsid-mapper"
+    image: "ihb-rs/lims-trrr-mapper:${IHB_TAG:-dev}"
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        BIN: lims-trrr-mapper
+    env_file:
+      - ./lims-trrr-nhsid-mapper.env
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/health-probe"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      - sb-emulator
+    profiles:
+      - lims-to-trrr
+      - lims-to-trrr-update
+    networks:
+      integration-hub:
+        aliases:
+          - "lims-trrr-nhsid-mapper"
+
+  lims-trrr-merge-mapper:
+    container_name: "ihb-rs-lims-trrr-merge-mapper"
+    image: "ihb-rs/lims-trrr-mapper:${IHB_TAG:-dev}"
+    env_file:
+      - ./lims-trrr-merge-mapper.env
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/health-probe"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      - sb-emulator
+    profiles:
+      - lims-to-trrr
+      - lims-to-trrr-merge
+    networks:
+      integration-hub:
+        aliases:
+          - "lims-trrr-merge-mapper"
+
+  # TRRR board writers, one per health board, each on its own unfiltered subscription of the mapped
+  # topic, so one board's failure does not block another.
+  trrr-abmu-dbsender:
+    container_name: "ihb-rs-trrr-abmu-dbsender"
     image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
     build:
       context: ..
@@ -684,7 +788,7 @@ services:
       args:
         BIN: db-sender
     env_file:
-      - ./trrr-merge-dbsender.env
+      - ./trrr-abmu-dbsender.env
       - ./.secrets
     restart: on-failure
     healthcheck:
@@ -698,10 +802,157 @@ services:
       - sqledge
     profiles:
       - lims-to-trrr
+      - lims-to-trrr-update
+      - lims-to-trrr-merge
     networks:
       integration-hub:
         aliases:
-          - "trrr-merge-dbsender"
+          - "trrr-abmu-dbsender"
+
+  trrr-abhb-dbsender:
+    container_name: "ihb-rs-trrr-abhb-dbsender"
+    image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        BIN: db-sender
+    env_file:
+      - ./trrr-abhb-dbsender.env
+      - ./.secrets
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/health-probe"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      - sb-emulator
+      - sqledge
+    profiles:
+      - lims-to-trrr-update
+      - lims-to-trrr-merge
+    networks:
+      integration-hub:
+        aliases:
+          - "trrr-abhb-dbsender"
+
+  trrr-bcu-dbsender:
+    container_name: "ihb-rs-trrr-bcu-dbsender"
+    image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        BIN: db-sender
+    env_file:
+      - ./trrr-bcu-dbsender.env
+      - ./.secrets
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/health-probe"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      - sb-emulator
+      - sqledge
+    profiles:
+      - lims-to-trrr-update
+      - lims-to-trrr-merge
+    networks:
+      integration-hub:
+        aliases:
+          - "trrr-bcu-dbsender"
+
+  trrr-ct-dbsender:
+    container_name: "ihb-rs-trrr-ct-dbsender"
+    image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        BIN: db-sender
+    env_file:
+      - ./trrr-ct-dbsender.env
+      - ./.secrets
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/health-probe"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      - sb-emulator
+      - sqledge
+    profiles:
+      - lims-to-trrr-update
+      - lims-to-trrr-merge
+    networks:
+      integration-hub:
+        aliases:
+          - "trrr-ct-dbsender"
+
+  trrr-cav-dbsender:
+    container_name: "ihb-rs-trrr-cav-dbsender"
+    image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        BIN: db-sender
+    env_file:
+      - ./trrr-cav-dbsender.env
+      - ./.secrets
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/health-probe"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      - sb-emulator
+      - sqledge
+    profiles:
+      - lims-to-trrr-update
+      - lims-to-trrr-merge
+    networks:
+      integration-hub:
+        aliases:
+          - "trrr-cav-dbsender"
+
+  trrr-hd-dbsender:
+    container_name: "ihb-rs-trrr-hd-dbsender"
+    image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        BIN: db-sender
+    env_file:
+      - ./trrr-hd-dbsender.env
+      - ./.secrets
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/health-probe"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      - sb-emulator
+      - sqledge
+    profiles:
+      - lims-to-trrr-update
+      - lims-to-trrr-merge
+    networks:
+      integration-hub:
+        aliases:
+          - "trrr-hd-dbsender"
 
   # Dedicated LIMS -> TRRR sender (upstream #429): a second subscription on the LIMS topic,
   # delivering to the topic mock receiver locally.
@@ -725,7 +976,7 @@ services:
     depends_on:
       - sb-emulator
     profiles:
-      - lims-to-trrr
+      - lims-to-trrr-mllp
     networks:
       integration-hub:
         aliases:
@@ -787,9 +1038,11 @@ services:
       - sb-emulator
     profiles:
       - paris-to-mpi
+      - pms-to-mpi
       - pims-to-mpi
       - mosaiq-to-mpi
       - risp-to-mpi
+      - lims-to-trrr-mllp
     networks:
       integration-hub:
         aliases:
@@ -951,7 +1204,10 @@ services:
       retries: 3
       start_period: 5s
     depends_on:
-      - sb-emulator
+      sb-emulator:
+        condition: service_started
+      lookup-service:
+        condition: service_healthy
     profiles:
       - pims-to-mpi
     networks:
@@ -1051,7 +1307,11 @@ services:
       - phw-to-mpi
       - lims-to-mpi
       - lims-to-trrr
+      - lims-to-trrr-update
+      - lims-to-trrr-merge
+      - lims-to-trrr-mllp
       - paris-to-mpi
+      - pms-to-mpi
       - chemo-to-mpi
       - pims-to-mpi
       - mosaiq-to-mpi
@@ -1075,6 +1335,13 @@ services:
       AZURE_COSMOS_EMULATOR_ENABLE_DATA_PERSISTENCE: "true"
     volumes:
       - "cosmos-data:/tmp/cosmos/appdata"
+    healthcheck:
+      # Upstream #482: ready before anything that needs it starts.
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 10s
     restart: unless-stopped
     profiles:
       - dashboard

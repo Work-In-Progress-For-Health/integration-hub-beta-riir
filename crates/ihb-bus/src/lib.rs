@@ -96,7 +96,7 @@ pub mod sink;
 pub mod store;
 
 pub use connection::Endpoint;
-pub use error::BusError;
+pub use error::{BusError, PermanentFailures};
 pub use fake::FakeBus;
 pub use live::{LiveBus, LiveReceiver, LiveSender};
 pub use message::{Incoming, Outcome, Outgoing, Token};

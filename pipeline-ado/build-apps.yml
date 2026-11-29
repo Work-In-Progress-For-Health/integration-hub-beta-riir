@@ -37,6 +37,7 @@ parameters:
       - 'HL7 Topic Mock Receiver'
       - 'HL7 WDS Transformer'
       - 'HL7 LIMS WRRS Transformer'
+      - 'LIMS TRRR Mapper'
       - 'Database Sender'
       - 'FHIR Sender'
       - 'HL7 Core Reference Transformer'
@@ -281,6 +282,23 @@ stages:
             dockerfilePath: 'docker/Dockerfile'
             buildContext: '.'
             buildArgs: 'BIN=hl7-lims-wrrs-transformer'
+            acrName: $(acrName)
+            azureServiceConnection: $(azureServiceConnection)
+            POOL_NAME: ${{ variables.POOL_NAME }}
+            SEMANTIC_VERSION: ${{ parameters.SEMANTIC_VERSION }}
+  - ${{ if containsValue(parameters.appsToBuild, 'LIMS TRRR Mapper') }}:
+    - stage: BuildAndPush_limstrrrmapper
+      displayName: 'Build — LIMS TRRR Mapper'
+      dependsOn: CodeQuality
+      jobs:
+        - template: templates/docker-build-push-template.yml
+          parameters:
+            jobName: 'BuildPushLimsTrrrMapper'
+            displayName: 'Build and Push LIMS TRRR Mapper'
+            appName: 'limstrrrmapper'
+            dockerfilePath: 'docker/Dockerfile'
+            buildContext: '.'
+            buildArgs: 'BIN=lims-trrr-mapper'
             acrName: $(acrName)
             azureServiceConnection: $(azureServiceConnection)
             POOL_NAME: ${{ variables.POOL_NAME }}

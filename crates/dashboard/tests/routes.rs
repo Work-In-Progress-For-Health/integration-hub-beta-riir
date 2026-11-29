@@ -256,6 +256,33 @@ async fn every_route_answers_with_no_azure_configuration() {
 }
 
 #[tokio::test]
+async fn no_page_or_asset_carries_an_easter_egg() {
+    // spec/15-dashboard.md §10.7.5: upstream `eae5116` (#480) removed four
+    // easter eggs and a 603 KB Three.js bundle from the NOC wall display.
+    // This port never had them; the test keeps it that way.
+    let app = app_with(Unconfigured);
+    let markers = [
+        "konami",
+        "lego",
+        "minecraft",
+        "three.min",
+        "street lamp",
+        "iceberg",
+        "alternate_ui",
+    ];
+
+    let mut paths: Vec<&str> = ROUTES.to_vec();
+    paths.push("/static/dashboard.css");
+    for path in paths {
+        let (_, body) = app.get(path).await;
+        let body = body.to_lowercase();
+        for marker in markers {
+            assert!(!body.contains(marker), "{path} mentions {marker}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn every_route_answers_with_the_real_observatory_and_no_azure() {
     // spec/15-dashboard.md §1.2 and §8.1, against `LiveObservatory` rather
     // than `Unconfigured` — which is the version that actually ships.

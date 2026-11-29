@@ -30,6 +30,7 @@ ihb-runtime.workspace = true
 ihb-telemetry.workspace = true
 ihb-tls.workspace = true
 roxmltree.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tiberius.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "time", "signal"] }

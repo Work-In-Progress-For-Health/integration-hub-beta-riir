@@ -963,3 +963,91 @@ another authority, one repetition per authority; the processor cases
 properties preserved, `MSH-10` fallback, unsupported, unparseable, invalid
 UTF-8, one failed path not stopping the other and the message being
 abandoned, a retry reusing the same ids); the configuration cases.
+
+---
+
+## §11 LIMS TRRR mapper (`lims-trrr-mapper`)
+
+Reference implementation: `Integration-Hub-Beta/transformers/lims_trrr_mapper/`
+(upstream `#467`; the mapping itself is `#458`'s `identifier_mapper.py`, moved
+here from `db_sender_trrr`). Implemented by `crates/lims-trrr-mapper`.
+
+§11.1 **It maps once, so the senders need not.** A LIMS `A31`/`A40` is read
+from a filtered subscription on the LIMS topic and mapped to the parameters of
+one TRRR stored procedure, which are published as **JSON** to the TRRR mapped
+topic. The per-board `db-sender` instances
+([`10-senders.md`](10-senders.md) §7.10) read that topic and only execute the
+procedure; before `#467` each ran the HL7 mapping itself, once per board.
+Like §10 it is not the §1 runtime (the body is replaced, not transformed
+field by field) and has its own receive loop, borrowing the shared
+configuration.
+
+§11.2 **Configuration**: [`02-configuration.md`](02-configuration.md) §5,
+with a topic ingress and `EGRESS_TOPIC_NAME` **both required**, and
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TRRR_MAPPING_TYPE` | **none: required** | `NHS_ID_UPDATE` or `MERGE`, case-insensitive. Each deployment of this image is one or the other, and silently picking one would publish the wrong request type; anything else is a startup failure |
+| `EGRESS_SESSION_ID` | **none: required** | The senders' subscriptions are session-enabled and every sender locks this exact value; a missing or different one would leave the requests stuck. Locally `lims-trrr-mapped` |
+| `MAX_BATCH_SIZE` | `10` | Upstream's `or 10`; not the shared 100 |
+
+Two instances run, because an `A40` is mapped by **both**: the NHS-ID mapper
+(subscription filter `MessageType IN ('A31','A40') AND SourceSystem = '328'`)
+and the merge mapper (`MessageType = 'A40'`). **Deviation:** `WORKFLOW_ID`,
+`MICROSERVICE_ID`, `HEALTH_BOARD` and `PEER_SERVICE` are required, as for
+every transformer here (§1, `02` §5); upstream defaults them to
+`lims-to-trrr`, `lims_trrr_mapper`, `SHARED`, `TRRR`. The local environment
+files set all four.
+
+§11.3 **The mapping** (`mapping.rs`; unchanged from `#458`, so this clause is
+`10-senders.md` §7.10 as it stood, moved). A pure function from a message to
+one request, or to a refusal.
+
+| `TRRR_MAPPING_TYPE` | Accepts | Fields published |
+| --- | --- | --- |
+| `NHS_ID_UPDATE` | `A31`, `A40` | `LIMSIdentifier`, `NewIdentifier`, `NewIdentifierAssigningAuthority` (`NHS`) |
+| `MERGE` | `A40` | `OldIdentifier`, `OldIdentifierAssigningAuthority`, `NewIdentifier`, `NewIdentifierAssigningAuthority` |
+
+For `NHS_ID_UPDATE` the LIMS identifier is the `PID-3` repetition whose
+authority is **`328`** for an `A31`, and **`MSH-3.1`** for an `A40` (so one
+mapping serves several sending systems); the NHS number is the repetition with
+authority `NHS`. `MERGE` pairs `MRG-1` with the `PID-3` of the same authority.
+An authority is `CX.4.1` only (never the compacted `ID^AUTH` layout of
+`10` §7.8), authorities compare **exactly** (not case-insensitively), and an
+identifier is **never trimmed**, so a leading zero or a padded value arrives
+unchanged. ER7 and HL7 v2 XML are both read. An `A40` with no `NHS`
+identifier is refused by `NHS_ID_UPDATE` and still merged.
+
+§11.4 **Logging.** Only the `MSH` is read for logging (`msh.rs`, the
+extractor of `10` §7.5): a `PID` never reaches a log line or an event.
+
+§11.5 **Output.** One message per input: the JSON object of §11.3 as the body,
+the egress session of §11.2, and **no Service Bus `message_id`** (unlike §10.4:
+an `A40` is mapped by two mappers into one topic, and a shared id would let
+duplicate detection drop the second request; upstream sets none). The inbound
+application properties (correlation id, trace context) are forwarded, then
+`MessageControlId` (`MSH-10`) is set and `MessageType` is set **only if the
+inbound had none** (an `A40` stays `A40`), so a sender can log a request
+without its body. The inbound message is completed only after the publish.
+
+§11.6 **Failures.** A message that cannot be mapped can never succeed on
+redelivery, so it is **dead-lettered** with reason **`MappingFailed`**, the
+description being one of `Empty message body`, `Malformed XML message`,
+`Unsupported trigger event: {MSH-9.2 or UNKNOWN}`, `Multiple patient groups
+are not supported` (merge only), `Missing old identifier`, `Missing old
+assigning authority`, `Missing new identifier`, `Missing sending LIMS
+authority`, `Missing LIMS identifier`, `Missing NHS identifier` (none contains
+an identifier). A body that is not UTF-8 is dead-lettered as `InvalidEncoding`
+(upstream raises `UnicodeDecodeError` out of the handler). A **failed
+publish abandons** the message, and everything behind it in the batch (§1.7),
+for redelivery: publishing is the only side effect, so a retry is safe, and a
+message whose request was not published is never completed.
+
+§11.7 Tests: every mapping case of `#458` (kept, moved with the code), the
+JSON field names and count for both types (the contract with
+`10` §7.10), the processor cases (published into the session with the
+forwarded and added properties and no message id; merge carries
+`OldIdentifier`; `MessageType` filled only when absent; unmappable
+dead-lettered with nothing published; failed publish abandons; invalid UTF-8;
+a dead letter not stopping the batch), the configuration cases (no default
+mapping type, session required). **Not run** against a broker.

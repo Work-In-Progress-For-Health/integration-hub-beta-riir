@@ -259,7 +259,13 @@ impl Observatory for LiveObservatory {
         workflow_id: Option<&str>,
     ) -> Series {
         let bin = bin_for(hours);
-        let query = kql::throughput(hours, bin, health_board, workflow_id);
+        let query = kql::throughput(
+            hours,
+            bin,
+            health_board,
+            workflow_id,
+            self.resource_id.as_deref(),
+        );
 
         let mut series = Series {
             timespan: format!("{hours}h"),
@@ -357,11 +363,34 @@ impl Observatory for LiveObservatory {
         &self,
         workflow_ids: &[String],
     ) -> Option<BTreeMap<String, OffsetDateTime>> {
-        let query = kql::alarm1_last_received(workflow_ids, self.resource_id.as_deref())?;
-
-        self.rows_or_none("alarm 1", &query)
+        // §10.7.3: a cheap two-day pass first, then thirty days only for
+        // the workflows it did not find. A failed first pass is unknown for
+        // everyone; a failed second pass leaves the missing ones absent, as
+        // any workflow with no message in thirty days already is.
+        let query = kql::alarm1_last_received(
+            workflow_ids,
+            kql::ALARM1_FAST_LOOKBACK_DAYS,
+            self.resource_id.as_deref(),
+        )?;
+        let mut found = self
+            .rows_or_none("alarm 1", &query)
             .await
-            .map(|rows| timestamps(&rows, "last_message"))
+            .map(|rows| timestamps(&rows, "last_message"))?;
+
+        let missing: Vec<String> = workflow_ids
+            .iter()
+            .filter(|id| !found.contains_key(id.as_str()))
+            .cloned()
+            .collect();
+        if let Some(query) = kql::alarm1_last_received(
+            &missing,
+            kql::ALARM1_FULL_LOOKBACK_DAYS,
+            self.resource_id.as_deref(),
+        ) && let Some(rows) = self.rows_or_none("alarm 1 fallback", &query).await
+        {
+            found.extend(timestamps(&rows, "last_message"));
+        }
+        Some(found)
     }
 
     async fn last_sent(&self, workflow_ids: &[String]) -> Option<BTreeMap<String, OffsetDateTime>> {

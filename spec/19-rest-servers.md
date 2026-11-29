@@ -54,6 +54,15 @@ of the previous request that did not time out, or `"Never"`), `version`,
 local time. It performs no dependency check; it reports the sender as
 configured because the process does not start otherwise.
 
+§1.3.1 When the check's own response time exceeds the 100 ms threshold
+(`timeout` is `true`), `/status` MUST answer HTTP `503` with `status` `503`
+in the body, so a probe that reads only the status line agrees with the body.
+Upstream `#472` (`57cbc17`) added this. It also answers `503` when the
+Service Bus sender is not initialised; that case has no Rust counterpart,
+because the sender is a constructor argument of the processor and the process
+exits before listening if it cannot be built (§1.3). Test:
+`a_slow_status_check_answers_503` in `crates/hl7-rest-server/src/http.rs`.
+
 ---
 
 ## §2 `POST /hl7MessageReceiver`

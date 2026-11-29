@@ -5,9 +5,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::iteration::apply_iteration;
-use crate::model::{Endpoint, EndpointKind, Message, Project};
-use crate::sender::{SendResult, send, url_host_port};
+use crate::iteration::apply_iterations;
+use crate::model::{Endpoint, EndpointKind, Message, MllpMode, Project};
+use crate::sender::{MllpStreamSession, SendResult, send, url_host_port};
 
 /// Something the loop reports while it runs. Borrowed so a front end can
 /// print without cloning the (possibly large) result.
@@ -34,11 +34,12 @@ pub struct Summary {
 /// applied, or the reason it cannot be.
 fn prepare(message: &Message, repeat: u32) -> Result<Message, String> {
     let mut outgoing = message.clone();
-    if let Some(spec) = &message.iteration {
+    let specs = message.all_iterations();
+    if !specs.is_empty() {
         let index =
             usize::try_from(repeat).map_err(|_| "the repeat number is out of range".to_string())?;
         outgoing.content =
-            apply_iteration(&message.content, spec, index).map_err(|error| error.to_string())?;
+            apply_iterations(&message.content, &specs, index).map_err(|error| error.to_string())?;
     }
     Ok(outgoing)
 }
@@ -124,6 +125,150 @@ pub fn send_messages(
     summary
 }
 
+/// Send over one persistent MLLP connection (`§7.2a`, `§8.5`).
+///
+/// `Stream` sends a message and reads its ACK before the next. `Pipelined`
+/// prepares every send first, writes every frame, then reads every ACK in
+/// order. A connect or write failure in pipelined mode is one failed result,
+/// labelled with the first message. Cancellation is checked before each send
+/// and each ACK read.
+fn send_streamed(
+    endpoint: &Endpoint,
+    messages: &[&Message],
+    repeat_count: u32,
+    delay_ms: u64,
+    cancel: &AtomicBool,
+    sink: &mut dyn FnMut(Event<'_>),
+) -> Summary {
+    let repeat_count = repeat_count.max(1);
+    let destination = describe_destination(endpoint);
+    let pipelined = endpoint.mllp_mode.effective() == MllpMode::Pipelined;
+    let mut summary = Summary::default();
+    let record = |summary: &mut Summary,
+                  label: &str,
+                  result: &SendResult,
+                  sink: &mut dyn FnMut(Event<'_>)| {
+        sink(Event::Result(label, result));
+        summary.sent = tally(summary.sent);
+        if !result.ok {
+            summary.failed = tally(summary.failed);
+        }
+    };
+    let mut planned: Vec<(String, Message)> = Vec::new();
+    let mut session = MllpStreamSession::new(endpoint);
+    if pipelined {
+        for (repeat, ordinal) in (0..repeat_count).zip(1..=repeat_count) {
+            for message in messages {
+                let label = format!("{} [{}/{}]", message.name, ordinal, repeat_count);
+                match prepare(message, repeat) {
+                    Ok(outgoing) => planned.push((label, outgoing)),
+                    Err(reason) => {
+                        let result = SendResult::failure(0.0, String::new(), reason);
+                        record(&mut summary, &label, &result, sink);
+                    }
+                }
+            }
+        }
+        let Some((first_label, _)) = planned.first() else {
+            return summary;
+        };
+        sink(Event::Info(format!(
+            "Pipelining {} MLLP frame(s) on 1 stream to {destination}",
+            planned.len()
+        )));
+        let first_label = first_label.clone();
+        let mut written = Ok(());
+        for (_, outgoing) in &planned {
+            if cancel.load(Ordering::Relaxed) {
+                summary.cancelled = true;
+                session.close();
+                return summary;
+            }
+            written = session.send_frame(outgoing);
+            if written.is_err() {
+                break;
+            }
+        }
+        if let Err(e) = written {
+            let result = SendResult::failure(0.0, String::new(), e.to_string());
+            record(&mut summary, &first_label, &result, sink);
+            session.close();
+            sink(Event::Info(format!(
+                "Closed pipelined MLLP stream to {destination}"
+            )));
+            return summary;
+        }
+        for (label, _) in &planned {
+            if cancel.load(Ordering::Relaxed) {
+                summary.cancelled = true;
+                break;
+            }
+            let result = session.read_next_ack(std::time::Instant::now());
+            record(&mut summary, label, &result, sink);
+        }
+        session.close();
+        sink(Event::Info(format!(
+            "Closed pipelined MLLP stream to {destination}"
+        )));
+        return summary;
+    }
+
+    sink(Event::Info(format!(
+        "Opening persistent MLLP stream to {destination}"
+    )));
+    'run: for (repeat, ordinal) in (0..repeat_count).zip(1..=repeat_count) {
+        for message in messages {
+            if cancel.load(Ordering::Relaxed) {
+                summary.cancelled = true;
+                break 'run;
+            }
+            let label = format!("{} [{}/{}]", message.name, ordinal, repeat_count);
+            let result = match prepare(message, repeat) {
+                Ok(outgoing) => {
+                    sink(Event::Info(format!(
+                        "Streaming {label} on persistent connection to {destination}"
+                    )));
+                    session.send_message(&outgoing)
+                }
+                Err(reason) => SendResult::failure(0.0, String::new(), reason),
+            };
+            record(&mut summary, &label, &result, sink);
+            if delay_ms > 0 {
+                std::thread::sleep(Duration::from_millis(delay_ms));
+            }
+        }
+    }
+    session.close();
+    sink(Event::Info(format!("Closed MLLP stream to {destination}")));
+    summary
+}
+
+/// Per-message sends, or one persistent stream when the MLLP endpoint's mode
+/// asks for it (`§8.5`).
+fn dispatch(
+    endpoint: &Endpoint,
+    messages: &[&Message],
+    repeat_count: u32,
+    delay_ms: u64,
+    cancel: &AtomicBool,
+    sink: &mut dyn FnMut(Event<'_>),
+) -> Summary {
+    if endpoint.kind == EndpointKind::Mllp && endpoint.mllp_mode.effective() != MllpMode::PerMessage
+    {
+        send_streamed(endpoint, messages, repeat_count, delay_ms, cancel, sink)
+    } else {
+        send_messages(
+            endpoint,
+            messages,
+            repeat_count,
+            delay_ms,
+            cancel,
+            &send,
+            sink,
+        )
+    }
+}
+
 /// Batch send of a project's enabled messages (`§8.1`).
 ///
 /// Disabled messages are skipped here but reachable by name through
@@ -142,13 +287,12 @@ pub fn send_enabled(
     if messages.is_empty() {
         return Err("No enabled messages to send".to_owned());
     }
-    Ok(send_messages(
+    Ok(dispatch(
         &project.endpoint,
         &messages,
         repeat_count,
         delay_ms,
         cancel,
-        &send,
         sink,
     ))
 }
@@ -176,13 +320,5 @@ pub fn send_selected_once(
             .ok_or_else(|| format!("No message named '{name}' in this project"))?;
         messages.push(found);
     }
-    Ok(send_messages(
-        &project.endpoint,
-        &messages,
-        1,
-        0,
-        cancel,
-        &send,
-        sink,
-    ))
+    Ok(dispatch(&project.endpoint, &messages, 1, 0, cancel, sink))
 }

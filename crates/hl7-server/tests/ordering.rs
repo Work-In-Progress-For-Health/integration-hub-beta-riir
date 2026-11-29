@@ -486,3 +486,77 @@ async fn the_mosaiq_flow_publishes_only_its_two_routing_properties() {
     assert!(!properties.contains_key("UpdateSources"));
     assert!(!properties.contains_key("AssigningAuthorities"));
 }
+
+/// The PMS deployment (upstream `8008e0d`, #466): this server in place of the
+/// SOAP receiver, `phw` validation, sending application 140.
+fn pms_pipeline() -> Harness {
+    let config = Config::from_pairs([
+        ("WORKFLOW_ID", "pms-to-mpi"),
+        ("MICROSERVICE_ID", "pms_hl7_server"),
+        ("HEALTH_BOARD", "PMS"),
+        ("PEER_SERVICE", "MPI"),
+        ("EGRESS_QUEUE_NAME", EGRESS),
+        ("EGRESS_SESSION_ID", "pms-to-mpi"),
+        ("MESSAGE_STORE_QUEUE_NAME", STORE),
+        ("HL7_VERSION", "2.5"),
+        ("SENDING_APP", "140"),
+        ("HL7_VALIDATION_FLOW", "phw"),
+    ])
+    .expect("the PMS configuration is complete");
+    let bus = FakeBus::new();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let egress = Recorder::new(&bus, EGRESS, &log);
+    let store = Recorder::new(&bus, STORE, &log);
+    (
+        Pipeline::with_mint(config, egress, Some(store), FixedMint),
+        bus,
+        log,
+    )
+}
+
+const PMS_A28: &str = "MSH|^~\\&|140|140|100|100|20260729095037||ADT^A28^ADT_A05|6778031837018553261z82215|P|2.5|||AL|NE||UTF-8\r\
+                       EVN|A28|20260729095037\r\
+                       PID|1||B0000010612^^^328^PI||Pms2val^2807261||20010909|M|||Welsh Parliament^Cardiff Bay^CARDIFF^^CF99 1SN\r\
+                       PD1|||^^UNK|UNK\r\
+                       PV1||N";
+
+const PMS_A40: &str = "MSH|^~\\&|140|140|WCRS|WCRS|20260729095037||ADT^A40^ADT_A39|6778031837018553261z82216|P|2.5|||AL|NE||UTF-8\r\
+                       EVN|A40|20260729095037\r\
+                       PID|1||U363137^^^140^PI~7025040525^^^NHS^NH||Testpatient^Merge||20010909|M\r\
+                       MRG|U692047^^^140^PI";
+
+#[tokio::test]
+async fn pms_a28_is_accepted_and_routed_with_its_source_system() {
+    // Upstream #466 `test_pms_a28_message_is_accepted_and_routed_with_source_system`.
+    let (pipeline, bus, _) = pms_pipeline();
+
+    let ack = pipeline.handle(PMS_A28).await.unwrap();
+
+    assert!(ack.contains("MSA|AA"), "{ack}");
+    let properties = &bus.all_sent(EGRESS)[0].properties;
+    assert_eq!(properties["SourceSystem"], "140");
+    assert_eq!(properties["MessageType"], "A28");
+}
+
+#[tokio::test]
+async fn pms_a40_carries_what_the_wcrs_subscription_filter_reads() {
+    // The WCRS rule is `MessageType = 'A40' AND SourceSystem = '140'`
+    // (`local/ServiceBusEmulatorConfig.json`); upstream #466.
+    let (pipeline, bus, _) = pms_pipeline();
+
+    let ack = pipeline.handle(PMS_A40).await.unwrap();
+
+    assert!(ack.contains("MSA|AA"), "{ack}");
+    let properties = &bus.all_sent(EGRESS)[0].properties;
+    assert_eq!(properties["MessageType"], "A40");
+    assert_eq!(properties["SourceSystem"], "140");
+}
+
+#[tokio::test]
+async fn pms_message_from_another_sending_application_is_refused_and_not_forwarded() {
+    let (pipeline, bus, _) = pms_pipeline();
+    let other = PMS_A28.replace("MSH|^~\\&|140|140|", "MSH|^~\\&|999|999|");
+
+    assert!(pipeline.handle(&other).await.is_err());
+    assert!(bus.all_sent(EGRESS).is_empty(), "never forward a refusal");
+}

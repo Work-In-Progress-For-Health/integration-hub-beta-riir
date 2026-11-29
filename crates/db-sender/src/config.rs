@@ -6,8 +6,6 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use ihb_config::{ConfigErrors, Reader, Secret};
 
-use crate::trrr::Mapping;
-
 /// What the service does with a message (`§7.6`, `§7.8`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcedureType {
@@ -21,9 +19,10 @@ pub enum ProcedureType {
     /// the surviving identifier are read from an `A40` and passed as three
     /// strings (`§7.9`).
     UpdateIdentifier,
-    /// A TRRR procedure (`dbo.TRRRIDUpdate` or `dbo.TRRRIDMerge`), chosen by
-    /// `TRRR_MAPPING_TYPE` (`§7.10`).
-    Trrr(Mapping),
+    /// `dbo.spProcessIdUpdate` (TRRR): the body is the JSON request
+    /// `lims-trrr-mapper` published, and its fields choose the three or four
+    /// parameters (`§7.10`).
+    Trrr,
 }
 
 impl ProcedureType {
@@ -31,7 +30,7 @@ impl ProcedureType {
     #[must_use]
     pub const fn default_database(self) -> &'static str {
         match self {
-            Self::Trrr(_) => "Clinical_Results",
+            Self::Trrr => "Clinical_Results",
             _ => "DRS",
         }
     }
@@ -41,8 +40,7 @@ impl ProcedureType {
     #[must_use]
     pub const fn identity_defaults(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Trrr(Mapping::NhsIdUpdate) => ("lims-to-trrr", "db_sender_trrr", "TRRR"),
-            Self::Trrr(Mapping::Merge) => ("lims-to-trrr", "db_sender_trrr_merge", "TRRR"),
+            Self::Trrr => ("lims-to-trrr", "db_sender_trrr", "TRRR"),
             _ => ("risp-to-wrrs", "wrrs_stmsg_dbsender", "WRRS"),
         }
     }
@@ -54,8 +52,7 @@ impl ProcedureType {
             Self::QueueMessage => "dbo.prQueueMessage",
             Self::QueueIdUpdate => "dbo.prQueueIdUpdate",
             Self::UpdateIdentifier => "dbo.spUpdateIdentifier",
-            Self::Trrr(Mapping::NhsIdUpdate) => "dbo.TRRRIDUpdate",
-            Self::Trrr(Mapping::Merge) => "dbo.TRRRIDMerge",
+            Self::Trrr => "dbo.spProcessIdUpdate",
         }
     }
 
@@ -66,7 +63,7 @@ impl ProcedureType {
             Self::QueueMessage => "queue_message",
             Self::QueueIdUpdate => "queue_id_update",
             Self::UpdateIdentifier => "update_identifier",
-            Self::Trrr(_) => "trrr",
+            Self::Trrr => "trrr",
         }
     }
 }
@@ -351,7 +348,7 @@ fn read_procedure_type(reader: &mut Reader) -> ProcedureType {
         "" | "queue_message" => ProcedureType::QueueMessage,
         "queue_id_update" => ProcedureType::QueueIdUpdate,
         "update_identifier" => ProcedureType::UpdateIdentifier,
-        "trrr" => ProcedureType::Trrr(read_trrr_mapping(reader)),
+        "trrr" => ProcedureType::Trrr,
         _ => {
             reader.invalid(
                 "DB_PROCEDURE_TYPE",
@@ -359,23 +356,6 @@ fn read_procedure_type(reader: &mut Reader) -> ProcedureType {
                 raw,
             );
             ProcedureType::QueueMessage
-        }
-    }
-}
-
-/// `TRRR_MAPPING_TYPE`: `NHS_ID_UPDATE` (the default) or `MERGE`,
-/// case-insensitive. Anything else is a startup failure, as upstream's
-/// `ValueError` (`spec/10-senders.md` §7.10).
-fn read_trrr_mapping(reader: &mut Reader) -> Mapping {
-    let Some(raw) = reader.raw("TRRR_MAPPING_TYPE").map(str::to_string) else {
-        return Mapping::NhsIdUpdate;
-    };
-    match raw.trim().to_ascii_uppercase().as_str() {
-        "" | "NHS_ID_UPDATE" => Mapping::NhsIdUpdate,
-        "MERGE" => Mapping::Merge,
-        _ => {
-            reader.invalid("TRRR_MAPPING_TYPE", "NHS_ID_UPDATE or MERGE", raw);
-            Mapping::NhsIdUpdate
         }
     }
 }
@@ -467,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn trrr_reads_its_mapping_and_takes_its_own_defaults() {
+    fn trrr_takes_its_own_defaults_and_needs_no_mapping_type() {
         let base = |extra: &[(&'static str, &'static str)]| {
             let mut pairs: Vec<_> = valid()
                 .into_iter()
@@ -478,30 +458,23 @@ mod tests {
             AppConfig::from_pairs(pairs)
         };
 
-        let update = base(&[]).unwrap();
-        assert_eq!(
-            update.procedure_type,
-            ProcedureType::Trrr(Mapping::NhsIdUpdate)
-        );
-        assert_eq!(update.db.stored_procedure, "dbo.TRRRIDUpdate");
-        assert_eq!(update.db.database, "Clinical_Results");
-        assert_eq!(update.workflow_id, "lims-to-trrr");
-        assert_eq!(update.microservice_id, "db_sender_trrr");
-        assert_eq!(update.peer_service, "TRRR");
-
-        let merge = base(&[("TRRR_MAPPING_TYPE", " merge ")]).unwrap();
-        assert_eq!(merge.procedure_type, ProcedureType::Trrr(Mapping::Merge));
-        assert_eq!(merge.db.stored_procedure, "dbo.TRRRIDMerge");
-        assert_eq!(merge.microservice_id, "db_sender_trrr_merge");
+        // `#467`: one procedure for both request types, and the request type
+        // comes from the body, so a leftover `TRRR_MAPPING_TYPE` is ignored.
+        for extra in [&[][..], &[("TRRR_MAPPING_TYPE", "MERGE")][..]] {
+            let config = base(extra).unwrap();
+            assert_eq!(config.procedure_type, ProcedureType::Trrr);
+            assert_eq!(config.db.stored_procedure, "dbo.spProcessIdUpdate");
+            assert_eq!(config.db.database, "Clinical_Results");
+            assert_eq!(config.workflow_id, "lims-to-trrr");
+            assert_eq!(config.microservice_id, "db_sender_trrr");
+            assert_eq!(config.peer_service, "TRRR");
+        }
 
         let named = base(&[("MICROSERVICE_ID", "mine"), ("DB_NAME", "Other")]).unwrap();
         assert_eq!(
             (named.microservice_id.as_str(), named.db.database.as_str()),
             ("mine", "Other")
         );
-
-        let error = base(&[("TRRR_MAPPING_TYPE", "SPLIT")]).unwrap_err();
-        assert!(error.to_string().contains("TRRR_MAPPING_TYPE"), "{error}");
     }
 
     #[test]

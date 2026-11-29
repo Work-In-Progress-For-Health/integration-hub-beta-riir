@@ -419,7 +419,7 @@ name has no separator and is not an `MSH` (no `|` is assumed).
 | `INGRESS_TOPIC_NAME`, `INGRESS_SUBSCRIPTION_NAME` | — | **Required** |
 | `INGRESS_SESSION_ID` | *(unset)* | Session; unset is a plain subscription receiver |
 | `DB_SERVER`, `DB_PORT`, `DB_NAME` | `localhost`, `1433`, `DRS` (`Clinical_Results` for `trrr`) | |
-| `DB_STORED_PROCEDURE` | `dbo.prQueueMessage`; `dbo.prQueueIdUpdate` for `queue_id_update`; `dbo.spUpdateIdentifier` for `update_identifier`; `dbo.TRRRIDUpdate` or `dbo.TRRRIDMerge` for `trrr` | One to three `.`-separated identifiers (`[A-Za-z0-9_@#$]`). Anything else is a startup failure: the name is spliced into `EXEC` |
+| `DB_STORED_PROCEDURE` | `dbo.prQueueMessage`; `dbo.prQueueIdUpdate` for `queue_id_update`; `dbo.spUpdateIdentifier` for `update_identifier`; `dbo.spProcessIdUpdate` for `trrr` (both request types) | One to three `.`-separated identifiers (`[A-Za-z0-9_@#$]`). Anything else is a startup failure: the name is spliced into `EXEC` |
 | `DB_USERNAME`, `DB_PASSWORD` | `sa`/`MSSQL_SA_PASSWORD` fallback | Both or neither |
 | `DB_ENCRYPT`, `DB_TRUST_SERVER_CERTIFICATE` | `Yes`, `No` | `Yes`/`No` only |
 | `DB_CONNECTION_TIMEOUT`, `DB_COMMAND_TIMEOUT` | `30`, `60` | Seconds, positive |
@@ -428,8 +428,7 @@ name has no separator and is not an `MSH` (no `|` is assumed).
 | `SOURCE_SYSTEM` | `328` | The authority an `A31` is taken to come from when neither the `SourceSystem` property nor `MSH-3.1` says (§7.8) |
 | `DEFAULT_IS_PRIORITY` | `0` | Non-zero sets `@IsPriority` |
 | `MAX_BATCH_SIZE` | `10` | |
-| `TRRR_MAPPING_TYPE` | `NHS_ID_UPDATE` | `trrr` only (§7.10): `NHS_ID_UPDATE` or `MERGE`, case-insensitive; anything else is a startup failure |
-| `WORKFLOW_ID`, `MICROSERVICE_ID`, `PEER_SERVICE` | `risp-to-wrrs`, `wrrs_stmsg_dbsender`, `WRRS`; for `trrr`, `lims-to-trrr`, `db_sender_trrr` (`db_sender_trrr_merge` for `MERGE`), `TRRR` | |
+| `WORKFLOW_ID`, `MICROSERVICE_ID`, `PEER_SERVICE` | `risp-to-wrrs`, `wrrs_stmsg_dbsender`, `WRRS`; for `trrr`, `lims-to-trrr`, `db_sender_trrr`, `TRRR` | |
 | `HEALTH_BOARD`, `PEER_SERVICE` | `SHARED`, `WRRS` | |
 
 `DB_ENCRYPT=Yes` (the default) makes TLS mandatory
@@ -525,44 +524,60 @@ checked:** the widths of `spUpdateIdentifier`'s parameters (§7.8.1 does for
 column may be silently truncated. Find the widths before first deployment.
 
 §7.10 **TRRR identifier update** (`DB_PROCEDURE_TYPE=trrr`; upstream `#458`,
-`senders/db_sender_trrr`). Upstream shipped this as a second image; here it
-is a fourth procedure of the same one (the design of §7: *the next database
-flow is another environment file, not another crate*). One instance applies
-the one mapping `TRRR_MAPPING_TYPE` names and **never infers it from the
-message**; the subscription does the routing, and the sender maps whatever
-arrives. Implemented by `trrr.rs`, which is deliberately not `ids.rs`: TRRR
-reads an authority as `CX.4.1` only (never the compacted `ID^AUTH` layout),
-compares authorities **exactly** (§7.8 ignores case), and never trims an
-identifier.
+reworked by `#467`, `senders/db_sender_trrr`). Upstream shipped this as a
+second image; here it is a fourth procedure of the same one (the design of
+§7: *the next database flow is another environment file, not another crate*).
 
-| `TRRR_MAPPING_TYPE` | Subscription (locally) | Accepts | Procedure | Parameters |
-| --- | --- | --- | --- | --- |
-| `NHS_ID_UPDATE` | `…-lims-trrr-db-sender-sub`: `A31`, `A40`, source `328` | `A31`, `A40` | `dbo.TRRRIDUpdate` | `LIMSIdentifier`, `NewIdentifier`, `NewIdentifierAssigningAuthority` (`NHS`) |
-| `MERGE` | `…-lims-trrr-merge-sender-sub`: every `A40` | `A40` | `dbo.TRRRIDMerge` | `OldIdentifier`, `OldIdentifierAssigningAuthority`, `NewIdentifier`, `NewIdentifierAssigningAuthority` |
+**Since `#467` this sender does no HL7.** The mapping from a LIMS message to
+procedure parameters moved to `lims-trrr-mapper`
+([`09-transformers.md`](09-transformers.md) §11), which publishes one JSON
+request per message to a topic. One `db-sender` per health board (ABMU, ABHB,
+BCU, CT, CAV, HD), each on its own **unfiltered** session subscription of that
+topic, receives **every** request, so a board's failure blocks no other. The
+request type is read from the body, never configured: only a merge carries
+`OldIdentifier`. Implemented by `trrr.rs` (reading) and
+`SqlRunner::execute_trrr`.
 
-For `NHS_ID_UPDATE` the LIMS identifier is the `PID-3` repetition whose
-authority is **`328`** for an `A31`, and **`MSH-3.1`** for an `A40` (so one
-mapping serves several sending systems); the NHS number is the repetition with
-authority `NHS`. `MERGE` pairs `MRG-1` with the `PID-3` of the same authority,
-as §7.9. **An `A40` is delivered to both subscriptions and so makes two TRRR
-calls**; an `A40` with no `NHS` identifier is dead-lettered by
-`NHS_ID_UPDATE` and still merged.
+| Request | Fields (the call order) | Call |
+| --- | --- | --- |
+| `NHS_ID_UPDATE` | `LIMSIdentifier`, `NewIdentifier`, `NewIdentifierAssigningAuthority` | `dbo.spProcessIdUpdate @P1, @P2, @P3` |
+| `MERGE` (has `OldIdentifier`) | `OldIdentifier`, `OldIdentifierAssigningAuthority`, `NewIdentifier`, `NewIdentifierAssigningAuthority` | `dbo.spProcessIdUpdate @P1, @P2, @P3, @P4` |
 
-Every refusal is dead-lettered with reason **`MappingFailed`**, before any
-call, and the description is one of: `Empty message body`, `Malformed XML
-message`, `Unsupported trigger event: {MSH-9.2 or UNKNOWN}`, `Multiple patient
-groups are not supported` (merge only), `Missing old identifier`, `Missing old
-assigning authority`, `Missing new identifier`, `Missing sending LIMS
-authority`, `Missing LIMS identifier`, `Missing NHS identifier`. None contains
-an identifier. Database failures are §7.3's, unchanged.
+**One procedure.** `dbo.spProcessIdUpdate` serves both (the default
+`DB_STORED_PROCEDURE` for `trrr`); `dbo.TRRRIDUpdate` and `dbo.TRRRIDMerge`
+of `#458` are gone. `dbo.spProcessResult` is TRRR's *results* procedure, not
+this one; the local mock created it by mistake and `sql/init-clinical-results-db.sql`
+now drops it. `TRRR_MAPPING_TYPE` is no longer read by this service
+(a leftover value is ignored, as any unknown variable is).
 
-**Deviation.** Upstream defaults to `DB_SERVER=TES06SRVSQLNOD1`,
+**The payload** must be a JSON object holding **exactly** the fields of its
+request type, each a **string**. Blank strings are allowed (`spProcessIdUpdate`
+accepts them: the source message did not map that value); a request with
+**every** field blank is refused, since it carries nothing to process. Both
+request kinds appear in the log as `request_type`; the identifiers never do.
+
+A body that is not a request is dead-lettered with reason **`InvalidPayload`**,
+before any call, with one of these descriptions: `Payload is not valid JSON`,
+`Payload must be a JSON object`, `Missing or invalid {type} fields: {names}`,
+`Unexpected fields for {type}: {names, sorted}`, `All {type} fields are
+blank`. They name fields and **never a value**, because the values include the
+NHS number. Database failures are §7.3's, unchanged.
+
+**Logging without the body.** The body is the NHS number, so nothing of it is
+logged or put in an event. The log line and the `MESSAGE_*` events carry the
+mapper's two Service Bus properties instead, `MessageControlId` (`MSH-10`) and
+`MessageType`, as `MessageControlId=…, MessageType=…`, or `UNKNOWN` for each
+absent one. (Upstream does the same: `_request_log_info`.)
+
+**Deviations.** Upstream defaults to `DB_SERVER=TES06SRVSQLNOD1`,
 `DB_USERNAME=TRRR`, `DB_PASSWORD=trrr`. Those are not defaults here: a
 credential in source is a defect, and with neither set the sender uses its
 managed identity (§7.6). The local environment files name `sa` and take the
-password from `.secrets`. **Not run:** nothing here has met a TRRR or
-`Clinical_Results` database other than the local mock; the compose flow
-(`lims-to-trrr`) has not been brought up.
+password from `.secrets`. A body that is not UTF-8 dead-letters as `InvalidEncoding`, as
+elsewhere in §7; upstream raises out of the handler. **Not run:** nothing
+here has met a TRRR or `Clinical_Results` database other than the local mock;
+the compose flows (`lims-to-trrr`, `-update`, `-merge`) have not been brought
+up.
 
 §7.7 Tests: the Python's configuration, MSH-extractor and sanitiser cases;
 the application cases against a fake procedure runner (success calls once

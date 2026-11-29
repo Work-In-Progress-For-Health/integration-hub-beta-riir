@@ -318,6 +318,19 @@ worked example.
 them, schedules a retry, and returns, so the outer `while running` loop is a
 plain loop with no error handling of its own.
 
+§5.3.2 A receive that fails with an authentication or authorisation error, a
+missing entity, or a disabled entity is **permanent**
+(`BusError::is_permanent`). A loop counts consecutive permanent failures
+(`PermanentFailures`); a good receive clears the count, a transient failure
+leaves it. At **3** the loop logs at error, stops the health check and exits
+with failure (`05-health-check.md` §3.6); below 3 it backs off per §5.4 as
+usual. From upstream `#472` (`FATAL_ERROR_THRESHOLD = 3`). Shutdown already
+interrupts a backoff sleep (`Watcher::sleep`), which is the rest of that
+change's worker-lifecycle half. Tests:
+`a_permanent_failure_is_recognised`,
+`three_permanent_failures_in_a_row_trip_the_tracker_and_a_success_clears_it`
+(`crates/ihb-bus/src/error.rs`).
+
 ### §5.4 Backoff
 
 §5.4.1 Initial delay **5 seconds**; doubled after each failure; capped at

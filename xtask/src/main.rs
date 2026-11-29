@@ -91,6 +91,7 @@ const MEMBERS: &[&str] = &[
     "xml-fhir-proms-transformer",
     "hl7-wds-transformer",
     "hl7-lims-wrrs-transformer",
+    "lims-trrr-mapper",
     "db-sender",
     "fhir-sender",
     "wrds-service",

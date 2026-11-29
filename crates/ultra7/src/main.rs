@@ -31,6 +31,7 @@ use ultra7::storage::{ProjectStore, default_projects_dir};
 /// The usage text (`§9.1`).
 const USAGE: &str = "usage: ultra7 [--dir DIR] <command>
   projects
+  presets
   send PROJECT [--repeat N] [--delay-ms N] [--only NAME]...
   export PROJECT OUT_DIR
   detect FILE
@@ -52,6 +53,7 @@ fn main() -> ExitCode {
     };
     let outcome = match command.as_str() {
         "projects" => projects(&store),
+        "presets" => Ok(presets()),
         "send" => send(&store, rest),
         "export" => export(&store, rest),
         "detect" => detect(rest),
@@ -96,6 +98,14 @@ fn projects(store: &ProjectStore) -> Result<ExitCode, Failure> {
         println!("{name}");
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// `ultra7 presets` (`§7.6`): the local-stack endpoints, one per line.
+fn presets() -> ExitCode {
+    for (label, endpoint) in ultra7::model::integration_hub_presets() {
+        println!("{label}: {}", endpoint.summary());
+    }
+    ExitCode::SUCCESS
 }
 
 /// `ultra7 send` (`§8`): flags override the project's own repeat and delay.

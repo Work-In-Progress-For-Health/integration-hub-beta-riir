@@ -402,7 +402,13 @@ fn known_differences(sample: &str) -> &'static [&'static str] {
         // The **forwarded** message keeps them: this server sends the raw
         // ER7, and the test above asserts it is byte-for-byte unchanged.
         // Only the audit rendering loses the distinction.
-        "pims-to-mpi.sample.hl7" => &[r#"XPN.3@87: rust="" python="\"\"""#],
+        // The second entry is not a converter difference: `9df2515` changed the
+        // sample's NHS status `06` to `1` (`06` has no lookup-seed row), and the
+        // Python's stored XML was made from the original sample.
+        "pims-to-mpi.sample.hl7" => &[
+            r#"CX.2@58: rust="1" python="06""#,
+            r#"XPN.3@87: rust="" python="\"\"""#,
+        ],
 
         _ => &[],
     }

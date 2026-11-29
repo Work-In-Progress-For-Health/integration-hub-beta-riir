@@ -223,12 +223,12 @@ is either a number or a string put through §4.4's sanitiser.
 | --- | --- | --- |
 | Exceptions (§2) | `AppExceptions` | `where TimeGenerated > ago({hours}h)` → `project timestamp=TimeGenerated, type=ExceptionType, outerMessage=coalesce(OuterMessage, Message), severityLevel=SeverityLevel, appName=AppRoleName, operation_Id=OperationId` → `order by timestamp desc` → `take 200` |
 | Messages today | `AppTraces` | `where TimeGenerated > startofday(now())` → `where Message == "Integration Hub Event"` → `project timestamp=TimeGenerated, name=Message, customDimensions=Properties, appName=AppRoleName` → `order by timestamp desc` → `take 500` |
-| Throughput series | `AppMetrics` | `where TimeGenerated > ago({hours}h)` → `where Name in ("messages_received", "messages_sent")` → `summarize Value = sum(Sum) by bin(TimeGenerated, {bin}), Name` → `order by TimeGenerated asc` |
+| Throughput series | `AppMetrics` | `where TimeGenerated > ago({hours}h)` → *(resource filter, §4.3.3)* → `where Name in ("messages_received", "messages_sent")` → `summarize Value = sum(Sum) by bin(TimeGenerated, {bin}), Name` → `order by TimeGenerated asc` |
 | Throughput filter options | `AppMetrics` | `where TimeGenerated > ago(30d)` → `where Name in ("messages_received", "messages_sent")` → `extend health_board = tostring(Properties["health_board"])` → `extend workflow_id = tostring(Properties["workflow_id"])` → `summarize by health_board, workflow_id` |
 | Retry delays | `AppMetrics` | `where TimeGenerated > ago({hours}h)` → `where Name == "retry_delay_seconds"` → extend `workflow_id`/`microservice_id`/`queue`/`attempt` from `Properties` → `where isnotempty(workflow_id)` → `summarize arg_max(TimeGenerated, Sum, microservice_id, queue, attempt) by workflow_id` → `where delay_seconds > {min}` |
-| Alarm 1 — last received | `AppTraces` | `where TimeGenerated > ago(30d)` → `where Message == "Integration Hub Event"` → `where Properties contains "MESSAGE_RECEIVED"` → `extend workflow_id = tostring(parse_json(Properties)["workflow_id"])` → `where workflow_id in ({ids})` → `summarize last_message = max(TimeGenerated) by workflow_id` |
-| Alarm 2 — last sent | `AppMetrics` | `where TimeGenerated > ago({days}d)` → `where Name == "messages_sent"` → `extend workflow_id = tostring(Properties["workflow_id"])` → `where workflow_id in ({ids})` → `summarize last_message = max(TimeGenerated) by workflow_id` |
-| Alarm 3 — failures | `AppTraces` | `where TimeGenerated > ago({window}m)` → `where Message has "Integration Hub Event"` → extend `workflow_id` and `event_type` from `parse_json(Properties)` → `where workflow_id in ({ids})` → `where event_type == "MESSAGE_FAILED"` → `summarize Total = count() by workflow_id` |
+| Alarm 1 — last received | `AppTraces` | `where TimeGenerated > ago({lookback}d)` (2, then 30 for the workflows not found: §10.7.3) → `where Message == "Integration Hub Event"` → `where Properties has "MESSAGE_RECEIVED"` → `where Properties has_any ({ids})` → `extend workflow_id = tostring(parse_json(Properties)["workflow_id"])` → `where workflow_id in ({ids})` → `summarize last_message = max(TimeGenerated) by workflow_id` |
+| Alarm 2 — last sent | `AppMetrics` | `where TimeGenerated > ago({days}d)` → `where Name == "messages_sent"` → `where Properties has_any ({ids})` → `extend workflow_id = tostring(Properties["workflow_id"])` → `where workflow_id in ({ids})` → `summarize last_message = max(TimeGenerated) by workflow_id` |
+| Alarm 3 — failures | `AppTraces` | `where TimeGenerated > ago({window}m)` → `where Message has "Integration Hub Event"` → `where Properties has "MESSAGE_FAILED"` → `where Properties has_any ({ids})` → one `extend props = parse_json(Properties)`, then `workflow_id` and `event_type` from `props` → `where workflow_id in ({ids})` → `where event_type == "MESSAGE_FAILED"` → `summarize Total = count() by workflow_id` |
 
 §4.3.2 Note the asymmetry, which is not a mistake to tidy: Alarm 1 reads
 **traces** for `MESSAGE_RECEIVED` while Alarm 2 reads **metrics** for
@@ -237,10 +237,9 @@ different telemetry, and a gap in one does not imply a gap in the other.
 
 §4.3.3 Every query MAY carry
 `| where _ResourceId =~ '{AZURE_APP_INSIGHTS_RESOURCE_ID}'` immediately
-after its time filter, when that variable is set. Two of them — the
-throughput series and its filter options — do not, so a workspace holding
-more than one Application Insights resource mixes them. Recorded as a defect
-rather than reproduced: see §9.2.
+after its time filter, when that variable is set. The throughput series
+carries it since upstream `5fbe60a` (§10.7.2); the throughput filter options
+query is not implemented in this port. §9.2 records the defect this fixes.
 
 §4.4 **Interpolation.** These queries are assembled by string formatting, so
 every interpolated identifier MUST be sanitised first. The Python's rule is
@@ -392,9 +391,10 @@ period. Strictly greater than, not at.
 failed.
 
 §5.3.4 Query: §4.3.1's "Alarm 1 — last received". Note it reads `AppTraces`
-and matches `Properties contains "MESSAGE_RECEIVED"` before extracting the
-workflow id, so a message whose *payload* happened to contain that string
-would match. Reproduced as-is; the alternative changes which rows count.
+and matches `Properties has "MESSAGE_RECEIVED"` before extracting the
+workflow id, so a message whose *payload* happened to contain that term
+would match; the later `workflow_id in` and the term pre-filter on the ids
+(§10.7.3) bound this. Reproduced as-is; the alternative changes which rows count.
 
 ---
 
@@ -685,7 +685,8 @@ read by no send path. `_send_alarm_email` in `alarm1.py`, `alarm2.py` and
 quiet overnight e-mails overnight. §5.2.1 implements the guard; if the Hub
 team wants the current behaviour, that clause comes out.
 
-§9.2 **Two queries ignore `AZURE_APP_INSIGHTS_RESOURCE_ID`.** The throughput
+§9.2 **Two queries ignore `AZURE_APP_INSIGHTS_RESOURCE_ID`.** *Fixed upstream
+in `5fbe60a`; the throughput series now filters (§10.7.2).* The throughput
 series and its filter options carry no `_ResourceId` filter, while every
 other query does (§4.3.3). In a workspace holding more than one Application
 Insights resource, the throughput chart mixes them and no other panel does.
@@ -1207,3 +1208,53 @@ duration row always showing are defects of the Python's configuration screens
 and of its Bootstrap markup, neither of which exists here. The seed rules of
 §5.4.4 and §5.5.5 are listed by the evaluator and are not editable in this
 port.
+
+### §10.7 Dashboard changes of 25–27 November (upstream `39d683e`, `5fbe60a`, `bb12695`, `eae5116`)
+
+§10.7.1 **Not ported: flow membership from tags, topic-to-topic flows.**
+`39d683e` (#469) reads an `integration-hub-flow` Container App tag so a
+shared publisher joins several flows, adds `WRRS_TOPIC_NAME` as an egress
+topic and `entity_to_flow_ids`; `5fbe60a` (#475) adds `post_topic`, per-topic
+subscription enrichment and display metadata for `wpas-to-proms` and
+`cav-pms-to-wrrs`. All of it is Container App environment and tag discovery,
+which §3.1 rejects, and `FLOWS` has no topic or subscription names (§10.5.6).
+The same holds for the new flows: `FLOWS` mirrors `01-architecture.md`
+§2.1, and a flow is added there first. If the Hub team wants tag-driven
+membership, the prerequisite is the one §10.5.6 names.
+
+§10.7.2 **The throughput series filters on `AZURE_APP_INSIGHTS_RESOURCE_ID`**
+(`5fbe60a`), as every other query does (§4.3.3). This ends the reproduction
+§9.2 recorded; the test that pinned the omission now pins the filter and its
+position after the time filter.
+
+§10.7.3 **Cheaper KQL, same answers** (`bb12695`). Alarm 1 runs over 2 days
+first and over 30 only for the workflows that pass did not find, so an active
+workflow scans about fifteen times less. A failed first pass is unknown for
+every workflow; a failed second pass leaves the missing ones absent, which is
+what a workflow silent for 30 days is. Alarms 1 and 2 add `Properties
+has_any ({ids})` and Alarm 3 adds `Properties has "MESSAGE_FAILED"`,
+`has_any` and a single `parse_json`; the term index discards non-matching
+rows before any JSON is parsed. The Messages page's workflow filter moves from
+`contains` to `has`, so it matches a whole term (`phw-to-mpi`), not a
+fragment of one. *Evidence:* the queries are asserted in `kql.rs`; nothing
+here has run against a Log Analytics workspace.
+
+§10.7.4 **Not ported from `bb12695`:** the response cache with singleflight
+(this crate's `cache` already collapses concurrent requests, §7), parallel
+Azure calls, pooled HTTP sessions and singleton SDK clients (one
+`reqwest`-style client and `tokio` tasks already), the e-mail thread pool,
+write-through Cosmos caches, and `DEMO_MODE` synthetic data (§1.2 makes the
+unconfigured observatory the default instead, and `observe.rs` rejects
+`DEMO_MODE`). The canvas, polling and static-fingerprint changes touch
+scripts this port does not serve.
+
+§10.7.5 **`eae5116` (#480), the UI.** Almost all of it edits Jinja templates,
+`dashboard.js`, four Canvas chart scripts and the Bootstrap stylesheet, none
+of which this port serves (its pages are server-rendered with no charts,
+theme toggle, auto-refresh or flow-group controls). Applied: the main
+navigation is labelled (`<nav aria-label>`), and a test (`routes.rs`) asserts
+no page or stylesheet carries an easter egg or the Three.js bundle that
+upstream removed. Not applicable: theme-aware charts, the pause/resume
+toggle, the stale-refresh pill, unsaved-changes modal, `prefers-reduced-motion`
+rules (this stylesheet has no animation to reduce) and the dynamic `lang`
+(§6: the shell is `en-GB`).

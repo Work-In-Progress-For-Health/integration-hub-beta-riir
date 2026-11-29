@@ -115,7 +115,7 @@ pub struct Config {
     /// Where the HTTP listener binds.
     pub listen: SocketAddr,
     /// Where the TCP health check binds.
-    pub health_check: SocketAddr,
+    pub health_check: Option<SocketAddr>,
     /// `ENVIRONMENT`, upper-cased.
     pub environment: String,
     /// `MAX_REQUEST_SIZE_BYTES`, resolved.
@@ -206,11 +206,17 @@ impl Config {
     }
 }
 
-/// `HEALTH_CHECK_HOST`/`HEALTH_CHECK_PORT` (`spec/05-health-check.md` §2.1).
-fn read_health_check(reader: &mut Reader) -> SocketAddr {
+/// `HEALTH_CHECK_HOST`/`HEALTH_CHECK_PORT` (`spec/05-health-check.md` §2.4).
+///
+/// `None` when neither is set (a blank value is not set): this server has
+/// its own HTTP `/health`, so the TCP listener is opt-in here, unlike every
+/// other service (§2.1). Setting either one turns it on, the other taking
+/// its default.
+fn read_health_check(reader: &mut Reader) -> Option<SocketAddr> {
     let port: Option<u16> = reader.optional_positive_integer("HEALTH_CHECK_PORT");
+    let configured = port.is_some() || reader.is_set("HEALTH_CHECK_HOST");
     let host = reader.string_or("HEALTH_CHECK_HOST", ihb_health::DEFAULT_HOST);
-    socket_addr(&host, port.unwrap_or(ihb_health::DEFAULT_PORT))
+    configured.then(|| socket_addr(&host, port.unwrap_or(ihb_health::DEFAULT_PORT)))
 }
 
 /// The `generic` pipeline's variables (`spec/02-configuration.md` §12).
@@ -392,6 +398,46 @@ mod tests {
             pairs.push(((*key).to_string(), (*value).to_string()));
         }
         Config::from_pairs(pairs)
+    }
+
+    #[test]
+    fn the_tcp_health_check_is_off_unless_asked_for() {
+        // spec/05-health-check.md §2.4 (upstream #472). A blank value is
+        // not set: `HEALTH_CHECK_PORT=""` neither fails nor enables it.
+        assert!(with(&[]).unwrap().health_check.is_none());
+        assert!(
+            with(&[("HEALTH_CHECK_PORT", "")])
+                .unwrap()
+                .health_check
+                .is_none()
+        );
+        assert!(
+            with(&[("HEALTH_CHECK_HOST", "  ")])
+                .unwrap()
+                .health_check
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn either_health_variable_turns_the_tcp_health_check_on() {
+        // spec/05-health-check.md §2.4
+        let port = with(&[("HEALTH_CHECK_PORT", "9100")])
+            .unwrap()
+            .health_check
+            .unwrap();
+        assert_eq!(
+            (port.ip().to_string(), port.port()),
+            ("127.0.0.1".into(), 9100)
+        );
+        let host = with(&[("HEALTH_CHECK_HOST", "0.0.0.0")])
+            .unwrap()
+            .health_check
+            .unwrap();
+        assert_eq!(
+            (host.ip().to_string(), host.port()),
+            ("0.0.0.0".into(), 9000)
+        );
     }
 
     #[test]

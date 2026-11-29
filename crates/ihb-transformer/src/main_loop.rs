@@ -121,6 +121,10 @@ pub async fn run<T: PayloadTransformer + 'static>(
             tracing::warn!(%error, "the receiver did not close cleanly");
         }
 
+        if ended_because == LoopEnd::Unhealthy {
+            health.stop().await;
+            return ExitCode::FAILURE;
+        }
         if ended_because == LoopEnd::Stopped || !watcher.is_running() {
             break;
         }
@@ -227,6 +231,9 @@ enum LoopEnd {
     Stopped,
     /// The session lock is gone; the receiver must be reopened.
     SessionLost,
+    /// Permanent Service Bus errors repeated; the health check must close
+    /// (`spec/03-message-bus.md` §5.3.2).
+    Unhealthy,
 }
 
 /// Accept the ingress session again after it was lost (§5.1.5).
@@ -256,6 +263,7 @@ async fn receive_loop<T: PayloadTransformer, E: ihb_bus::sink::MessageSink>(
     watcher: &ihb_runtime::shutdown::Watcher,
 ) -> LoopEnd {
     let mut backoff = Backoff::new();
+    let mut permanent = ihb_bus::PermanentFailures::new();
 
     while watcher.is_running() {
         let batch = match receiver
@@ -275,6 +283,12 @@ async fn receive_loop<T: PayloadTransformer, E: ihb_bus::sink::MessageSink>(
             }
             Err(error) => {
                 tracing::error!(%error, "receive failed");
+                if permanent.failed(&error) {
+                    tracing::error!(
+                        "permanent Service Bus errors repeated; closing the health check"
+                    );
+                    return LoopEnd::Unhealthy;
+                }
                 backoff.failed();
                 if !watcher.sleep(backoff.delay()).await {
                     break;
@@ -283,6 +297,7 @@ async fn receive_loop<T: PayloadTransformer, E: ihb_bus::sink::MessageSink>(
             }
         };
         backoff.succeeded();
+        permanent.succeeded();
 
         if batch.is_empty() {
             continue;

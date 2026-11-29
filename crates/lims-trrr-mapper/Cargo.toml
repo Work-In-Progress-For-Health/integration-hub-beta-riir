@@ -1,0 +1,38 @@
+[package]
+name = "lims-trrr-mapper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+description = "The LIMS TRRR mapper: maps each LIMS A31/A40 to the parameters of a TRRR stored procedure and publishes them as JSON to the TRRR mapped topic."
+
+[lib]
+name = "lims_trrr_mapper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lims-trrr-mapper"
+path = "src/main.rs"
+
+[dependencies]
+ihb-bus.workspace = true
+ihb-config.workspace = true
+ihb-fields.workspace = true
+ihb-health.workspace = true
+ihb-runtime.workspace = true
+ihb-telemetry.workspace = true
+ihb-tls.workspace = true
+ihb-transformer.workspace = true
+roxmltree.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "signal"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tokio-test.workspace = true
+
+[lints]
+workspace = true

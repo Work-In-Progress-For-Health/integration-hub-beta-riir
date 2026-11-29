@@ -116,11 +116,26 @@ pub fn resource_filter(resource_id: Option<&str>) -> String {
     })
 }
 
+/// The first, cheap Alarm 1 window (§10.7.3): about 15 times less data
+/// scanned for a workflow that is active.
+pub const ALARM1_FAST_LOOKBACK_DAYS: u32 = 2;
+/// The second Alarm 1 window (§10.7.3), for workflows silent for over 48 hours.
+pub const ALARM1_FULL_LOOKBACK_DAYS: u32 = 30;
+
 /// §4.3.1's "Alarm 1 — last received".
 ///
-/// The most recent `MESSAGE_RECEIVED` trace per workflow, over 30 days.
+/// The most recent `MESSAGE_RECEIVED` trace per workflow, over `lookback_days`.
+///
+/// The caller runs this twice (§10.7.3): over [`ALARM1_FAST_LOOKBACK_DAYS`]
+/// for every workflow, then over [`ALARM1_FULL_LOOKBACK_DAYS`] for those the
+/// first pass did not find. `has` and `has_any` are term-indexed, so they
+/// discard non-matching traces before `parse_json` touches them.
 #[must_use]
-pub fn alarm1_last_received(workflow_ids: &[String], resource_id: Option<&str>) -> Option<String> {
+pub fn alarm1_last_received(
+    workflow_ids: &[String],
+    lookback_days: u32,
+    resource_id: Option<&str>,
+) -> Option<String> {
     let ids = identifier_list(workflow_ids);
     if ids.is_empty() {
         return None;
@@ -129,9 +144,10 @@ pub fn alarm1_last_received(workflow_ids: &[String], resource_id: Option<&str>) 
     Some(format!(
         r#"
     AppTraces
-    | where TimeGenerated > ago(30d){filter}
+    | where TimeGenerated > ago({lookback_days}d){filter}
     | where Message == "Integration Hub Event"
-    | where Properties contains "MESSAGE_RECEIVED"
+    | where Properties has "MESSAGE_RECEIVED"
+    | where Properties has_any ({ids})
     | extend workflow_id = tostring(parse_json(Properties)["workflow_id"])
     | where workflow_id in ({ids})
     | summarize last_message = max(TimeGenerated) by workflow_id
@@ -160,6 +176,7 @@ pub fn alarm2_last_sent(
     AppMetrics
     | where TimeGenerated > ago({lookback_days}d){filter}
     | where Name == "messages_sent"
+    | where Properties has_any ({ids})
     | extend workflow_id = tostring(Properties["workflow_id"])
     | where workflow_id in ({ids})
     | summarize last_message = max(TimeGenerated) by workflow_id
@@ -188,8 +205,11 @@ pub fn alarm3_failures(
     AppTraces
     | where TimeGenerated > ago({window_minutes}m){filter}
     | where Message has "Integration Hub Event"
-    | extend workflow_id = tostring(parse_json(Properties)["workflow_id"]),
-             event_type  = tostring(parse_json(Properties)["event_type"])
+    | where Properties has "MESSAGE_FAILED"
+    | where Properties has_any ({ids})
+    | extend props = parse_json(Properties)
+    | extend workflow_id = tostring(props["workflow_id"]),
+             event_type  = tostring(props["event_type"])
     | where workflow_id in ({ids})
     | where event_type == "MESSAGE_FAILED"
     | summarize Total = count() by workflow_id
@@ -220,16 +240,17 @@ pub fn exceptions(hours: u32, resource_id: Option<&str>) -> String {
 
 /// §4.3.1's "Messages today".
 ///
-/// `workflow_id` is an optional substring filter on `Properties`, which is
-/// what the Python does — not an extracted-field comparison, so it matches
-/// a workflow id appearing anywhere in the properties blob.
+/// `workflow_id` is an optional term filter on `Properties` (`has`, since
+/// upstream `bb12695`; it was `contains`, §10.7.3) — not an extracted-field
+/// comparison, so it matches a workflow id appearing anywhere in the
+/// properties blob.
 #[must_use]
 pub fn messages_today(workflow_id: Option<&str>, resource_id: Option<&str>) -> String {
     let workflow_filter = workflow_id
         .map(identifier)
         .filter(|id| !id.is_empty())
         .map_or_else(String::new, |id| {
-            format!("\n    | where Properties contains \"{id}\"")
+            format!("\n    | where Properties has \"{id}\"")
         });
 
     format!(
@@ -250,14 +271,16 @@ pub fn messages_today(workflow_id: Option<&str>, resource_id: Option<&str>) -> S
 
 /// §4.3.1's "Throughput series".
 ///
-/// Note the absent resource filter: this is §9.2's finding, reproduced as-is
-/// so the numbers do not silently change.
+/// Carries the §4.3.3 resource filter like every other query. Upstream
+/// `5fbe60a` (#475) added it to this query; before that it was the omission
+/// §9.2 recorded, and this port reproduced it. §10.7.2.
 #[must_use]
 pub fn throughput(
     hours: u32,
     bin: &str,
     health_board: Option<&str>,
     workflow: Option<&str>,
+    resource_id: Option<&str>,
 ) -> String {
     let mut filters = String::new();
     if let Some(board) = health_board.map(identifier).filter(|b| !b.is_empty()) {
@@ -276,11 +299,12 @@ pub fn throughput(
     format!(
         r#"
     AppMetrics
-    | where TimeGenerated > ago({hours}h)
+    | where TimeGenerated > ago({hours}h){resource}
     | where Name in ("messages_received", "messages_sent"){filters}
     | summarize Value = sum(Sum) by bin(TimeGenerated, {bin}), Name
     | order by TimeGenerated asc
-    "#
+    "#,
+        resource = resource_filter(resource_id),
     )
 }
 
@@ -354,7 +378,7 @@ mod tests {
         // query into `unknown` for every rule in it. Not building it is
         // the difference between "no rules to check" and "every rule is
         // unknown".
-        assert!(alarm1_last_received(&[], None).is_none());
+        assert!(alarm1_last_received(&[], 30, None).is_none());
         assert!(alarm2_last_sent(&["🏥".to_string()], 7, None).is_none());
         assert!(alarm3_failures(&[], 15, None).is_none());
     }
@@ -366,7 +390,7 @@ mod tests {
         // eyeballed.
         let ids = vec!["phw-to-mpi".to_string()];
 
-        let one = alarm1_last_received(&ids, None).unwrap();
+        let one = alarm1_last_received(&ids, 30, None).unwrap();
         assert!(one.contains("AppTraces"), "{one}");
         assert!(one.contains("ago(30d)"), "{one}");
         assert!(
@@ -374,9 +398,19 @@ mod tests {
             "{one}"
         );
         assert!(
-            one.contains(r#"Properties contains "MESSAGE_RECEIVED""#),
+            one.contains(r#"Properties has "MESSAGE_RECEIVED""#),
             "{one}"
         );
+        assert!(
+            one.contains(r#"Properties has_any ("phw-to-mpi")"#),
+            "§10.7.3: the term pre-filter comes before parse_json: {one}"
+        );
+        assert!(
+            one.find("has_any").unwrap() < one.find("parse_json").unwrap(),
+            "{one}"
+        );
+        let fast = alarm1_last_received(&ids, ALARM1_FAST_LOOKBACK_DAYS, None).unwrap();
+        assert!(fast.contains("ago(2d)"), "{fast}");
         assert!(one.contains("summarize last_message = max(TimeGenerated) by workflow_id"));
         assert!(one.contains(r#"in ("phw-to-mpi")"#), "{one}");
 
@@ -398,6 +432,20 @@ mod tests {
             "{three}"
         );
         assert!(three.contains("ago(15m)"), "{three}");
+        // §10.7.3 — two cheap term filters, and one parse_json per row.
+        assert!(
+            three.contains(r#"Properties has "MESSAGE_FAILED""#),
+            "{three}"
+        );
+        assert!(
+            three.contains(r#"Properties has_any ("phw-to-mpi")"#),
+            "{three}"
+        );
+        assert_eq!(three.matches("parse_json").count(), 1, "{three}");
+        assert!(
+            two.contains(r#"Properties has_any ("phw-to-mpi")"#),
+            "{two}"
+        );
         assert!(three.contains("summarize Total = count() by workflow_id"));
     }
 
@@ -407,10 +455,11 @@ mod tests {
         assert_eq!(resource_filter(None), "");
 
         let ids = vec!["phw-to-mpi".to_string()];
-        let unfiltered = alarm1_last_received(&ids, None).unwrap();
+        let unfiltered = alarm1_last_received(&ids, 30, None).unwrap();
         assert!(!unfiltered.contains("_ResourceId"), "{unfiltered}");
 
-        let filtered = alarm1_last_received(&ids, Some("/subscriptions/abc/insights/x")).unwrap();
+        let filtered =
+            alarm1_last_received(&ids, 30, Some("/subscriptions/abc/insights/x")).unwrap();
         assert!(
             filtered.contains("| where _ResourceId =~ '/subscriptions/abc/insights/x'"),
             "{filtered}"
@@ -433,22 +482,23 @@ mod tests {
     }
 
     #[test]
-    fn the_throughput_query_carries_no_resource_filter() {
-        // §9.2's finding, reproduced deliberately. This test exists so
-        // that "fixing" it is a visible decision rather than a tidy-up:
-        // adding the filter changes which rows the chart counts.
-        let query = throughput(24, "1h", None, None);
+    fn the_throughput_query_carries_the_resource_filter_when_configured() {
+        // §10.7.2: upstream `5fbe60a` fixed §9.2's omission.
+        let without = throughput(24, "1h", None, None, None);
+        assert!(!without.contains("_ResourceId"), "{without}");
 
-        assert!(
-            !query.contains("_ResourceId"),
-            "spec/15 §9.2 says this query has no resource filter; \
-             adding one changes the numbers an operator sees: {query}"
-        );
+        let with = throughput(24, "1h", None, None, Some("/subscriptions/abc/ai"));
+        let time = with.find("ago(24h)").expect("time filter");
+        let resource = with
+            .find("_ResourceId =~ '/subscriptions/abc/ai'")
+            .expect("resource filter");
+        let name = with.find("messages_received").expect("name filter");
+        assert!(time < resource && resource < name, "{with}");
     }
 
     #[test]
     fn the_throughput_filters_are_sanitised() {
-        let query = throughput(24, "1h", Some(r#"x" or 1==1"#), Some("phw-to-mpi"));
+        let query = throughput(24, "1h", Some(r#"x" or 1==1"#), Some("phw-to-mpi"), None);
 
         assert!(query.contains(r#"["health_board"]) == "xor11""#), "{query}");
         assert!(
@@ -473,17 +523,16 @@ mod tests {
     }
 
     #[test]
-    fn messages_today_starts_at_midnight_and_filters_by_substring() {
-        // §4.3.1. The workflow filter is `Properties contains`, which is
-        // what the Python does — a substring of the whole properties blob,
-        // not an extracted field.
+    fn messages_today_starts_at_midnight_and_filters_by_term() {
+        // §4.3.1, §10.7.3. The workflow filter is `Properties has`, a term of
+        // the whole properties blob, not an extracted field.
         let all = messages_today(None, None);
         assert!(all.contains("startofday(now())"), "{all}");
-        assert!(!all.contains("Properties contains"), "{all}");
+        assert!(!all.contains("Properties has"), "{all}");
         assert!(all.contains("take 500"));
 
         let one = messages_today(Some("phw-to-mpi"), None);
-        assert!(one.contains(r#"Properties contains "phw-to-mpi""#), "{one}");
+        assert!(one.contains(r#"Properties has "phw-to-mpi""#), "{one}");
     }
 
     #[test]
@@ -492,12 +541,12 @@ mod tests {
         // double-quoted, so an odd count means something escaped.
         let ids = vec!["phw-to-mpi".to_string(), r#"bad" or 1==1"#.to_string()];
         let queries = [
-            alarm1_last_received(&ids, Some("/subs/x")).unwrap(),
+            alarm1_last_received(&ids, 2, Some("/subs/x")).unwrap(),
             alarm2_last_sent(&ids, 7, None).unwrap(),
             alarm3_failures(&ids, 15, None).unwrap(),
             exceptions(1, Some("/subs/x")),
             messages_today(Some(r#"x" //"#), None),
-            throughput(1, "5m", Some(r#"y""#), None),
+            throughput(1, "5m", Some(r#"y""#), None, Some("/subs/r")),
         ];
 
         for query in queries {

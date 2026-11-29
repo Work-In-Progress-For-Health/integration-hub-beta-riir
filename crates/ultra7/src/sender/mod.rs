@@ -8,7 +8,7 @@ mod mllp;
 use std::time::{Duration, Instant};
 
 pub use http::{send_rest, send_soap, url_host_port, wrap_in_envelope};
-pub use mllp::{extract_ack_code, send_mllp, to_er7};
+pub use mllp::{MllpStreamSession, extract_ack_code, send_mllp, to_er7};
 
 use crate::model::{Endpoint, EndpointKind, Message};
 

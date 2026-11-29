@@ -195,19 +195,33 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Hl7Http<E, S, M> {
             (last_requested, seen.last_healthy.clone())
         };
 
+        let code = status_code(timed_out);
         json(
-            StatusCode::OK,
+            code,
             &format!(
-                "{{\"application\":{},\"description\":{},\"status\":200,\"timeout\":{timed_out},\
+                "{{\"application\":{},\"description\":{},\"status\":{},\"timeout\":{timed_out},\
                  \"lastRequested\":{},\"lastHealthy\":{},\"version\":\"{VERSION}\",\"revision\":\"{REVISION}\"}}",
                 quote(APPLICATION_NAME),
                 quote(&format!(
                     "Version {VERSION}.{REVISION} API is working, response time {response_ms} ms"
                 )),
+                code.as_u16(),
                 quote(last_requested.as_deref().unwrap_or("Never")),
                 quote(last_healthy.as_deref().unwrap_or("Never")),
             ),
         )
+    }
+}
+
+/// The HTTP status `/status` answers with: `503` when the check itself was
+/// slower than [`TIMEOUT_THRESHOLD_MS`], so a platform probe reading the
+/// status line sees the same thing the body says (`spec/19-rest-servers.md`
+/// §1.3.1, upstream `#472`).
+const fn status_code(timed_out: bool) -> StatusCode {
+    if timed_out {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::OK
     }
 }
 
@@ -293,6 +307,13 @@ fn respond(status: StatusCode, content_type: &str, body: String) -> Response<Ful
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_status_check_answers_503() {
+        // spec/19-rest-servers.md §1.3.1
+        assert_eq!(status_code(false), StatusCode::OK);
+        assert_eq!(status_code(true), StatusCode::SERVICE_UNAVAILABLE);
+    }
 
     #[test]
     fn the_envelope_keeps_upstreams_key_order_and_escapes_the_nack() {

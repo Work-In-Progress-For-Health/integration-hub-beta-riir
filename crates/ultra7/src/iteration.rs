@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use time::OffsetDateTime;
 
 use crate::model::{IterationMode, IterationSpec};
+use crate::nhs_number::{generate_nhs_number, system_digits};
 
 /// Why an iteration could not be applied. Carries no content: a message under
 /// test can hold anything.
@@ -20,6 +21,8 @@ pub enum IterationError {
     ValueOutOfRange,
     /// List mode, and there are no values to cycle through.
     NoValues,
+    /// NHS-number mode, and no valid number could be produced.
+    NoNhsNumber,
 }
 
 impl std::fmt::Display for IterationError {
@@ -29,6 +32,7 @@ impl std::fmt::Display for IterationError {
             Self::NotAnInteger => "the iteration range does not hold an integer",
             Self::ValueOutOfRange => "the incremented value is out of range",
             Self::NoValues => "the iteration list has no values",
+            Self::NoNhsNumber => "no valid NHS number could be generated",
         })
     }
 }
@@ -72,6 +76,22 @@ pub fn apply_iteration_at(
     index: usize,
     now: OffsetDateTime,
 ) -> Result<String, IterationError> {
+    apply_iteration_with(content, spec, index, now, &mut system_digits())
+}
+
+/// As [`apply_iteration_at`] with the digits for NHS-number mode supplied
+/// too, so a test can be exact (`§4.4`).
+///
+/// # Errors
+///
+/// As [`apply_iteration_at`].
+pub fn apply_iteration_with(
+    content: &str,
+    spec: &IterationSpec,
+    index: usize,
+    now: OffsetDateTime,
+    digits: &mut dyn FnMut() -> u8,
+) -> Result<String, IterationError> {
     let chars: Vec<char> = content.chars().collect();
     let (true, Some(before), Some(selected), Some(after)) = (
         spec.start < spec.end,
@@ -82,7 +102,7 @@ pub fn apply_iteration_at(
         return Err(IterationError::RangeOutOfBounds);
     };
     let original: String = selected.iter().collect();
-    let replacement = compute_value(&original, spec, index, now)?;
+    let replacement = compute_value(&original, spec, index, now, digits)?;
     let mut out: String = before.iter().collect();
     out.push_str(&replacement);
     out.extend(after);
@@ -100,6 +120,7 @@ fn compute_value(
     spec: &IterationSpec,
     index: usize,
     now: OffsetDateTime,
+    digits: &mut dyn FnMut() -> u8,
 ) -> Result<String, IterationError> {
     match spec.mode {
         IterationMode::Increment => {
@@ -130,6 +151,10 @@ fn compute_value(
             .cloned()
             .ok_or(IterationError::NoValues),
         IterationMode::Timestamp => Ok(strftime(&spec.timestamp_format, now)),
+        // A spaced original gets a spaced number (`§4.4`).
+        IterationMode::NhsNumber => {
+            generate_nhs_number(digits, original.contains(' ')).ok_or(IterationError::NoNhsNumber)
+        }
     }
 }
 
@@ -179,4 +204,51 @@ pub fn strftime(format: &str, t: OffsetDateTime) -> String {
         };
     }
     out
+}
+
+/// Apply every spec to `content` for send `index`, last range first so an
+/// earlier range's offsets do not move (`§4.5`).
+///
+/// The ranges must not overlap; an overlap is refused rather than applied to
+/// text an earlier replacement changed.
+///
+/// # Errors
+///
+/// [`IterationError`] from the first spec that cannot be applied, or
+/// [`IterationError::RangeOutOfBounds`] for overlapping ranges.
+pub fn apply_iterations(
+    content: &str,
+    specs: &[IterationSpec],
+    index: usize,
+) -> Result<String, IterationError> {
+    let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
+    apply_iterations_with(content, specs, index, now, &mut system_digits())
+}
+
+/// As [`apply_iterations`] with the clock and digits supplied.
+///
+/// # Errors
+///
+/// As [`apply_iterations`].
+pub fn apply_iterations_with(
+    content: &str,
+    specs: &[IterationSpec],
+    index: usize,
+    now: OffsetDateTime,
+    digits: &mut dyn FnMut() -> u8,
+) -> Result<String, IterationError> {
+    let mut ordered: Vec<&IterationSpec> = specs.iter().collect();
+    ordered.sort_by_key(|s| std::cmp::Reverse(s.start));
+    for pair in ordered.windows(2) {
+        if let [later, earlier] = pair
+            && earlier.end > later.start
+        {
+            return Err(IterationError::RangeOutOfBounds);
+        }
+    }
+    let mut result = content.to_owned();
+    for spec in ordered {
+        result = apply_iteration_with(&result, spec, index, now, digits)?;
+    }
+    Ok(result)
 }

@@ -123,11 +123,37 @@ on a clean tree by stashing this change.
 | `#465` `SourceSystem` from the first component of `MSH-3` | **Defect found here too**: `read(msg, "MSH-3")` returns the composite (`COMP_APP^1.2.3.4^ISO`). `ihb_fields::source_system` (`MSH-3.1`, else `MSH-3`) used by `hl7-server` and `hl7-rest-server`; tests in both | `07` §6, `19` §3 |
 | `#460`/`#459` return code of the procedure | Already ported (`09cfd3b`, `check_return_code`) | `10` §7.3a |
 | `#461` dashboard performance and Cosmos fixes | Cosmos back-off only: `cosmos_store::Backoff`. The rest is Python-server specific (see the spec) | `15-dashboard.md` §5.6.4 |
-| `#463` local WCRS flow, NDR mock | Ported: the PMS topic with its two subscriptions (`local-inthub-pms-wcrs-sender-sub` filtered `MessageType = 'A40' AND SourceSystem = '140'`) in `ServiceBusEmulatorConfig.json`; `pms-soap-hl7-server` (the generic `rest-server`, `rest-server-pms.env`, host port 8086) and `wcrs-idupd-dbsender` (`wcrs-idupd-dbsender.env`) under the `cav-pms-to-wcrs` profile; `sql/init-ndr-db.sql` (NDR, `IdentifierUpdate`, `spUpdateIdentifier`); the XSD-valid sample `sample_messages/cav-pms-to-wcrs.sample.xml`. **Not run** (no Podman VM). The upstream release entry is not needed: the one `db-sender` image serves it. The `mock-db-receiver` edits do not apply: the local stack uses SQL Edge | `10-senders.md` §7.9 |
+| `#463` local WCRS flow, NDR mock | Ported (the SOAP server and XML sample here were **replaced by `hl7-server` and ER7 under `#466`**, below): the PMS topic with its two subscriptions (`local-inthub-pms-wcrs-sender-sub` filtered `MessageType = 'A40' AND SourceSystem = '140'`) in `ServiceBusEmulatorConfig.json`; `pms-soap-hl7-server` (the generic `rest-server`, `rest-server-pms.env`, host port 8086) and `wcrs-idupd-dbsender` (`wcrs-idupd-dbsender.env`) under the `cav-pms-to-wcrs` profile; `sql/init-ndr-db.sql` (NDR, `IdentifierUpdate`, `spUpdateIdentifier`); the XSD-valid sample `sample_messages/cav-pms-to-wcrs.sample.xml`. **Not run** (no Podman VM). The upstream release entry is not needed: the one `db-sender` image serves it. The `mock-db-receiver` edits do not apply: the local stack uses SQL Edge | `10-senders.md` §7.9 |
 | `#464`, `5673db8` | `#464` is the Python mock DB receiver (not applicable, SQL Edge). `5673db8`: the six `dictionary.json` files are **byte-identical** to `crates/ihb-validation/schemas/*/dictionary.json`; `hl7_mock_receiver_rust` is this workspace's `hl7-mock-receiver`; `hl7apy_fidelity` fixes an hl7apy `Decimal` re-render (`03` became `3`), which this parser does not do, pinned by `ihb-fields::numeric_looking_values_keep_their_text` | `06-validation.md` |
 
 **Not run.** The gate, the `lims-to-trrr` Compose flow and the SQL Edge tests
 (`--features sqlserver`) were not run for this batch; the unit tests of the
 touched crates were. `spUpdateIdentifier`'s parameter widths are unknown, so
 §7.8.1's truncation check is not applied to it (`10-senders.md` §7.9).
+
+
+## 23–27 November: `#466`, `#468`, `#479`, `#482` (local stack)
+
+| Upstream | Rust | Spec |
+| --- | --- | --- |
+| `#466` (`8008e0d`) PMS on `hl7_server` (MLLP) instead of the SOAP receiver | Nothing to change in `hl7-server`: the `phw` flow, `SENDING_APP=140`, and a topic egress already do it. Three tests in `crates/hl7-server/tests/ordering.rs` pin it (A28 and A40 carry `SourceSystem=140` and `MessageType`; another sender is refused and nothing is forwarded). Local: `pms-hl7-server` (port 2585, `pms-hl7-server.env`) replaces `pms-soap-hl7-server` and `rest-server-pms.env`; `pms-mpi-hl7-sender` added; profile `pms-to-mpi` (the SOAP profile name `pms-soap-to-mpi` never existed here); session id `pms-to-mpi` also in `wcrs-idupd-dbsender.env`; the two PMS samples are ER7 (`*.sample.hl7`), the XML one is deleted | `07` §3, §6 |
+| `#468` CAV PMS to WRRS | Topic subscription `local-inthub-pms-wrrs-sender-sub` (`MessageType = 'A40' AND SourceSystem = '140'`), `pms-wrrs-idupd-ca` (the one `db-sender` image, `queue_id_update` on `dbo.prQueueIdUpdate` in `DRS`), profile `cav-pms-to-wrrs`, sample `cav-pms-to-wrrs.sample.hl7`. **Not run.** The release entry is not needed | `10` §7.8 |
+| `#479` retired shared HL7 Sender in `release-apps.yml` | Not applicable: there is no `release-apps.yml` here, and the build pipelines are unchanged | none |
+| `#482` Compose fixes | Ported where this stack has the same fault: `fhir-sender` waits for `promptly-mock-receiver` to be healthy (TCP probe, not `/health`: a distroless image has no `curl`), `pims-hl7-transformer` waits for `lookup-service`, `cosmos-emulator` gets its `/ready` check, and `wpas-rest-server.env` says `PEER_SERVICE="PROMPTLY"`. **Not applicable**: the sqledge entrypoint (this stack never had it), the 8085/8086 clash (nothing else here uses 8086 now that the PMS REST server is gone), the `everything` and `rest-to-mpi` profiles (neither exists here) | `18` §5 |
+| `#474`, `#477` | CI triggers and Python quality tooling: not applicable | none |
+
+**Not run:** `podman compose` for `pms-to-mpi` and `cav-pms-to-wrrs`; only the YAML and JSON were parsed.
+
+## `#467` LIMS TRRR mapper and per-board senders (`1c2d314`)
+
+| Upstream | Rust | Spec |
+| --- | --- | --- |
+| New `transformers/lims_trrr_mapper` (two instances: NHS-ID update and merge) | New crate **`lims-trrr-mapper`** (library and binary): `mapping` (`#458`'s `trrr.rs`, moved out of `db-sender`, plus `to_json`), `msh` (copy of `db-sender`'s), `processor`, `main_loop`. Registered in the workspace, the `xtask` member list, and `pipeline-ado/limstrrrmapperrust-build.yml` plus its `build-apps.yml` stage (ACR name `limstrrrmapper`, as upstream). 35 unit and 6 doc tests. **Deviation:** `WORKFLOW_ID`, `MICROSERVICE_ID`, `HEALTH_BOARD`, `PEER_SERVICE` are required (upstream defaults them) | `09` §11 |
+| `db_sender_trrr`: body is the mapper's JSON (`request_payload.py`), one procedure `dbo.spProcessIdUpdate` for both types, logs by `MessageControlId`/`MessageType` properties | `db-sender`: `trrr.rs` is now `parse_request` (`InvalidPayload`); `ProcedureType::Trrr` carries no mapping; `TRRR_MAPPING_TYPE` and `db_sender_trrr_merge` removed; default procedure `dbo.spProcessIdUpdate`; `processor::trrr_log_info` stands in for the MSH. The `#458` mapping tests moved to the new crate | `10` §7.10 |
+| Per-board TRRR senders ABMU/ABHB/BCU/CT/CAV/HD, board subscriptions, `lims-to-trrr-update/-merge/-mllp` profiles | Topic `local-inthub-lims-trrr-mapped` with six session subscriptions; the two LIMS subscriptions renamed `…-lims-trrr-nhsid-mapper-sub` / `…-merge-mapper-sub`; `lims-trrr-{nhsid,merge}-mapper.env`, `trrr-<board>-dbsender.env`; services `lims-trrr-*-mapper`, `trrr-<board>-dbsender`; profiles as upstream (the emulator's connection quota); `lims-trrr-hl7-sender` moved to `lims-to-trrr-mllp`; `sql/init-clinical-results-db.sql` now defines `dbo.spProcessIdUpdate` and drops the old procedures. `trrr-dbsender.env`, `trrr-merge-dbsender.env` deleted | `09` §11.2, `10` §7.10 |
+| Release entries, `pr-validation`/`code-coverage` additions, unittest conversion | Not applicable: no `release-apps.yml` here; the gate covers the workspace; the board senders use the one `dbsender` image | none |
+
+**Not run:** the compose flows (`lims-to-trrr` and its three siblings), the
+SQL Edge tests, and the mapper against a real broker; the unit and doc tests
+of `lims-trrr-mapper` and `db-sender` were.
 

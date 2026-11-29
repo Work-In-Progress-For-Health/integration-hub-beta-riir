@@ -134,6 +134,9 @@ fn config() -> Result<Config, ihb_config::ConfigErrors> {
 /// loop is running, errors are logged and the loop continues, because a
 /// message store that exits on a transient broker or database fault turns
 /// that fault into a backlog.
+// One straight-line start-up and receive loop; splitting it would only move
+// the locals into a struct.
+#[allow(clippy::too_many_lines)]
 async fn run() -> ExitCode {
     let config = match config() {
         Ok(config) => config,
@@ -193,6 +196,8 @@ async fn run() -> ExitCode {
     // not stop this service starting and reporting healthy.
     let mut sql = SqlConnection::new(config.sql);
     let mut backoff = Backoff::new();
+    let mut permanent = ihb_bus::PermanentFailures::new();
+    let mut unhealthy = false;
 
     while watcher.is_running() {
         let batch = match receiver
@@ -202,6 +207,14 @@ async fn run() -> ExitCode {
             Ok(batch) => batch,
             Err(error) => {
                 tracing::error!(%error, "receive failed");
+                // `spec/03-message-bus.md` §5.3.2.
+                if permanent.failed(&error) {
+                    tracing::error!(
+                        "permanent Service Bus errors repeated; closing the health check"
+                    );
+                    unhealthy = true;
+                    break;
+                }
                 backoff.failed();
                 if !watcher.sleep(backoff.delay()).await {
                     break;
@@ -210,6 +223,7 @@ async fn run() -> ExitCode {
             }
         };
         backoff.succeeded();
+        permanent.succeeded();
 
         // An empty batch is the receive window expiring on an idle queue
         // (`spec/03-message-bus.md` §5.1.2), not a fault.
@@ -250,6 +264,9 @@ async fn run() -> ExitCode {
     }
     health.stop().await;
 
+    if unhealthy {
+        return ExitCode::FAILURE;
+    }
     tracing::info!("message-store-service stopped");
     ExitCode::SUCCESS
 }

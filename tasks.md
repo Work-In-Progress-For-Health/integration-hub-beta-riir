@@ -949,6 +949,22 @@ and gate-checked except where noted.
   dictionaries are byte-identical, the mock receiver is this workspace's own, and the
   `hl7apy` fidelity concern is pinned for this parser. `#464`/mock-db edits do not
   apply (SQL Edge). See `docs/upstream-sync-2026-10.md`.
+- [x] **`#467` LIMS TRRR mapper and per-board senders** (`1c2d314`): new crate
+  `lims-trrr-mapper` ([`spec/09`](spec/09-transformers.md) §11); `db-sender`'s
+  `trrr` now reads the mapper's JSON and calls `dbo.spProcessIdUpdate`
+  ([`spec/10`](spec/10-senders.md) §7.10); six board senders, the mapped topic
+  and the profiles `lims-to-trrr`, `-update`, `-merge`, `-mllp`; build
+  pipeline. Unit and doc tests pass. **Not run:** the gate for this batch, the
+  four compose flows, or anything against a real Service Bus or SQL Server.
+- [ ] **Open:** nothing here has run against a real Service Bus or SQL Server.
+- [x] **`#466`, `#468`, `#472`, `#475`/`#469`/`#478`/`#480`, `#471`/`#481`, `#482`** ported
+  where the Rust has a counterpart; see `docs/upstream-sync-2026-10.md`
+  §"23–27 November" and the skips recorded in `spec/15` §10.7 and
+  `spec/ultra7-test-message-sender.md` §2.3. PMS now runs on `hl7-server`
+  (profile `pms-to-mpi`), plus `cav-pms-to-wrrs`; permanent Service Bus errors
+  stop a worker after 3; `/status` answers 503 when slow. Gate green
+  (`cargo xtask gate`); **not run:** the new compose profiles, anything
+  against a real Service Bus, SQL Server or Log Analytics.
 - [ ] **Open:** nothing here has run against a real Service Bus or SQL Server.
 
 ---

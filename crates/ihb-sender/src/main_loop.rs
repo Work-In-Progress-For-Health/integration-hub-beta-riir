@@ -299,6 +299,9 @@ async fn session_loop<D: Delivery>(state: SessionLoop<'_, D>) -> bool {
             tracing::warn!(%error, "the receiver did not close cleanly");
         }
 
+        if ended_because == LoopEnd::Unhealthy {
+            return false;
+        }
         if ended_because == LoopEnd::Stopped || !watcher.is_running() {
             return true;
         }
@@ -359,6 +362,9 @@ enum LoopEnd {
     Stopped,
     /// The session lock is gone; the receiver must be reopened.
     SessionLost,
+    /// Permanent Service Bus errors repeated; the health check must close
+    /// (`spec/03-message-bus.md` §5.3.2).
+    Unhealthy,
 }
 
 /// Receive and deliver until shutdown, or until the session is lost.
@@ -368,6 +374,7 @@ enum LoopEnd {
 /// while the health check stays green (`spec/03-message-bus.md` §5.1.5).
 async fn receive_loop<D: Delivery>(state: Loop<'_, D>) -> LoopEnd {
     let mut backoff = Backoff::new();
+    let mut permanent = ihb_bus::PermanentFailures::new();
 
     // Everything that does not change between messages, assembled once.
     let context = Context {
@@ -405,6 +412,12 @@ async fn receive_loop<D: Delivery>(state: Loop<'_, D>) -> LoopEnd {
             }
             Err(error) => {
                 tracing::error!(%error, "receive failed");
+                if permanent.failed(&error) {
+                    tracing::error!(
+                        "permanent Service Bus errors repeated; closing the health check"
+                    );
+                    return LoopEnd::Unhealthy;
+                }
                 backoff.failed();
                 if !state.watcher.sleep(backoff.delay()).await {
                     break;
@@ -413,6 +426,7 @@ async fn receive_loop<D: Delivery>(state: Loop<'_, D>) -> LoopEnd {
             }
         };
         backoff.succeeded();
+        permanent.succeeded();
 
         for message in &received {
             state.metrics.message_received();

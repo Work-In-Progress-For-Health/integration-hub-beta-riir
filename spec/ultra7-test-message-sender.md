@@ -45,6 +45,20 @@ The Python tests for those widgets (`test_editor_pane`, `test_log_panel`,
 therefore not ported. The one non-widget behaviour in `send_controls`,
 the repeat/delay clamping and the send loop, is §8.
 
+§2.3 **Upstream sync, 26–27 Nov 2026 (`#471`, `#473`, `#481`).** Ported:
+multiple iteration fields and the `nhs_number` mode (§4.4, §4.5), the MLLP
+delivery modes (§7.2a, §8.5), blank-line stripping (§7.2), `is_configured`,
+the header summary and the two REST presets (§7.6). **Not ported, no
+counterpart in a headless tool:** the structure tree and HL7 dictionary,
+find and replace, the diff viewer, the PII scrubber (`anonymise.py`), the
+send preview and iteration-dialog previews (`+ Mark Field`, `Edit Field…`,
+`Manage All…`, `Clear All`, `Preview Sends…`), the response inspector, live
+batch statistics, the 15 themes and Preferences dialog (`#473`'s beach-ball
+fix is a Tk dialog defect), Help and About, and keyboard shortcuts. The
+built-in mock MLLP and HTTP receivers and the Test Connection button are also
+not ported; `http-mock-receiver` and `hl7-mock-receiver` are this workspace's
+mocks. So the two mock presets are omitted from §7.6.
+
 ---
 
 ## §3 Project files
@@ -104,6 +118,23 @@ back to UTC when the offset cannot be determined.
 
 ---
 
+§4.4 **NHS number mode** (`mode` `nhs_number`) replaces the range with a
+fresh synthetic number: `999` and six random digits, then the Modulus 11 check
+digit (weights 10 to 2, `11 - total % 11`; 11 is 0; 10 rejects that body and
+draws another). The number is spaced `999 123 4567` when the original text
+in the range contains a space. A source that yields no valid body in 1,000
+tries is an error, not a loop. The digits come from the operating system's
+random source, through v4 UUIDs.
+
+§4.5 **Several fields.** A message has `iterations`, a list of specs, and
+`iteration`, always the first by `start` (a file the older tool reads). A file
+with only `iteration` is one spec. A send applies every spec, last range first,
+so offsets before it do not move. **Deviation:** ranges that overlap are
+refused (`the iteration range is outside the message`); the Python applies
+them in turn to text the earlier replacement changed.
+
+---
+
 ## §5 Format detection and pretty-printing
 
 §5.1 `detect_format`: empty or blank is `hl7`; content starting `{` or `[`
@@ -144,6 +175,17 @@ timeout. An empty reply is the failure `No ACK received (connection closed)`.
 `MSA-1` is read from the first `MSA|` segment; `AA` and `CA` succeed, any
 other code fails with `NAK: <code>`, and a reply with no `MSA-1` succeeds.
 
+§7.2a **MLLP delivery mode.** `Endpoint.mllp_mode` is `per_message`
+(default; also what an absent or unknown value means), `stream` or
+`pipelined`. `stream` holds one TCP connection for a run and waits for each
+ACK before the next frame. `pipelined` writes every frame back to back, then
+reads every ACK in order. A reply frame ends at the first `0x1C 0x0D`, or at a
+`0x1C` followed by anything (a receiver may omit the CR); a `0x1C` that is the
+last byte so far waits for more. Leading CR and LF before a frame are dropped,
+and bytes after a frame are kept for the next. Both modes apply only to MLLP.
+`hl7-server` accepts several frames on one socket until EOF or its idle
+timeout.
+
 §7.3 **REST.** A URL is required (`URL is required`) and its scheme MUST be
 `http` or `https` (`Unsupported URL scheme: <s>`). The body is POSTed with
 `Content-Type` `application/hl7-v2`, `application/xml` or
@@ -168,6 +210,16 @@ stack and HTTP client into the build graph. An `https://` URL passes §7.3's
 scheme check and then fails with `https is not supported by this build; use
 an http:// endpoint or a local proxy`. Redirects are not followed.
 
+§7.6 **Configured endpoint and presets.** `is_configured` is true for MLLP
+with a non-blank host and a port of 1 or more, and for REST and SOAP with a
+URL whose scheme is `http` or `https` in any case, followed by something. The
+URL is never lower-cased. The summary line is `MLLP[ (Stream)| (Pipelined)] ·
+host:port`, `REST · url`, `SOAP · url`, or `No endpoint configured`. The
+presets, listed by `ultra7 presets`, are the five MLLP flows (`:2575`,
+`:2577`, `:2578`, `:2579`, `:2583`), `RISP → WRRS` at
+`http://127.0.0.1:8085/hl7MessageReceiver` and `WPAS → PROMS` at
+`http://127.0.0.1:8084/ingest`, matching `local/docker-compose.yml`.
+
 ---
 
 ## §8 Sending a project
@@ -189,12 +241,22 @@ selected`; naming one that is not in the project is an error.
 §8.4 Cancellation is checked before each send. The delay is slept after every
 send when non-zero.
 
+§8.5 **Streamed runs.** For an MLLP endpoint whose mode is not
+`per_message`, the loop of §8.1 to §8.4 runs over one connection (§7.2a). It
+announces `Opening persistent MLLP stream to <destination>` and `Streaming
+<label> on persistent connection to <destination>` per send, and `Closed MLLP
+stream to <destination>`. Pipelined prepares every send first, announces
+`Pipelining <n> MLLP frame(s) on 1 stream to <destination>`, and ends with
+`Closed pipelined MLLP stream to <destination>`; a connect or write failure
+there is one failed result labelled with the first send. Delay applies in
+`stream` only. Cancellation is checked before each send and each ACK read.
+
 ---
 
 ## §9 Command line
 
 §9.1 `ultra7 [--dir DIR] <command>`; `DIR` defaults to §3.1's. Commands:
-`projects`; `send PROJECT [--repeat N] [--delay-ms N] [--only NAME]...`;
+`projects`; `presets`; `send PROJECT [--repeat N] [--delay-ms N] [--only NAME]...`;
 `export PROJECT OUT_DIR`; `detect FILE`; `format FILE`.
 
 §9.2 Exit status is 0 on success; 1 when any send failed or a command
@@ -209,7 +271,7 @@ on stdout (§1.3).
 
 §10.1 Every Python test is ported by behaviour, in files named for the
 Python module (`tests/models.rs`, `iteration.rs`, `detect.rs`,
-`export_storage.rs`, `senders.rs`), with Rust-only cases added for
+`export_storage.rs`, `senders.rs`, and `features.rs` for the November 2026 sync), with Rust-only cases added for
 `§3.2` (a Python-written file loads), `§4.1` (character offsets), `§5.3`,
 `§7.5` and header injection. Ported: `test_models`, `test_iteration`, `test_detect`, `test_pretty_print`,
 `test_export`, `test_storage` and `test_senders` (the last against in-process

@@ -38,6 +38,7 @@ members = [
   "crates/xml-fhir-proms-transformer",
   "crates/hl7-wds-transformer",
   "crates/hl7-lims-wrrs-transformer",
+  "crates/lims-trrr-mapper",
   "crates/db-sender",
   "crates/fhir-sender",
   "crates/wrds-service",

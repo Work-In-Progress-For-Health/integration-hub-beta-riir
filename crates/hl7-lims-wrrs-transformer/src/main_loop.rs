@@ -192,6 +192,10 @@ pub async fn run(default_service: &str) -> ExitCode {
         if let Err(error) = receiver.close().await {
             tracing::warn!(%error, "the receiver did not close cleanly");
         }
+        if ended == LoopEnd::Unhealthy {
+            health.stop().await;
+            return ExitCode::FAILURE;
+        }
         if ended == LoopEnd::Stopped || !watcher.is_running() {
             break;
         }
@@ -251,6 +255,9 @@ enum LoopEnd {
     Stopped,
     /// The session lock is gone; reopen.
     SessionLost,
+    /// Permanent Service Bus errors repeated; the health check must close
+    /// (`spec/03-message-bus.md` §5.3.2).
+    Unhealthy,
 }
 
 /// Receive and process until shutdown or a lost session.
@@ -267,6 +274,7 @@ async fn receive_loop(
     watcher: &Watcher,
 ) -> LoopEnd {
     let mut backoff = Backoff::new();
+    let mut permanent = ihb_bus::PermanentFailures::new();
     while watcher.is_running() {
         let batch = match receiver
             .receive(u32::try_from(config.max_batch_size).unwrap_or(u32::MAX))
@@ -279,6 +287,12 @@ async fn receive_loop(
             }
             Err(error) => {
                 tracing::error!(%error, "receive failed");
+                if permanent.failed(&error) {
+                    tracing::error!(
+                        "permanent Service Bus errors repeated; closing the health check"
+                    );
+                    return LoopEnd::Unhealthy;
+                }
                 backoff.failed();
                 if !watcher.sleep(backoff.delay()).await {
                     break;
@@ -287,6 +301,7 @@ async fn receive_loop(
             }
         };
         backoff.succeeded();
+        permanent.succeeded();
         if batch.is_empty() {
             continue;
         }

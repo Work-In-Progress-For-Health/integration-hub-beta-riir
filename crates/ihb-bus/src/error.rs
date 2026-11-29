@@ -158,11 +158,140 @@ impl BusError {
             || reason.contains("sessionlocklost")
             || reason.contains("session lock was lost")
     }
+
+    /// Whether a receive failed for a reason that retrying will not cure:
+    /// authentication, authorisation, an entity that does not exist, or one
+    /// that is disabled (`spec/03-message-bus.md` §5.3.2).
+    ///
+    /// Matched on the text, for the reason [`BusError::is_session_lost`] is.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ihb_bus::error::BusError;
+    ///
+    /// let denied = BusError::Receive { entity: "q".into(), reason: "Unauthorized access".into() };
+    /// assert!(denied.is_permanent());
+    ///
+    /// let timeout = BusError::Receive { entity: "q".into(), reason: "timeout".into() };
+    /// assert!(!timeout.is_permanent());
+    /// ```
+    #[must_use]
+    pub fn is_permanent(&self) -> bool {
+        let Self::Receive { reason, .. } = self else {
+            return false;
+        };
+        let reason = reason.to_ascii_lowercase();
+        [
+            "unauthorized",
+            "unauthorised",
+            "authenticationerror",
+            "authorizationerror",
+            "authentication failed",
+            "forbidden",
+            "messagingentitynotfound",
+            "entity not found",
+            "messagingentitydisabled",
+            "entity is disabled",
+            "entity disabled",
+        ]
+        .iter()
+        .any(|needle| reason.contains(needle))
+    }
+}
+
+/// Counts consecutive permanent receive failures (`spec/03-message-bus.md`
+/// §5.3.2).
+///
+/// A queue that is gone or a credential that is refused will not recover on
+/// the next attempt, and a service that retries it forever reports healthy
+/// while it processes nothing. After [`PermanentFailures::THRESHOLD`] in a
+/// row the caller closes its health check so the platform restarts it.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct PermanentFailures {
+    /// Permanent failures since the last good receive.
+    consecutive: u32,
+}
+
+impl PermanentFailures {
+    /// Failures in a row that make the service unhealthy.
+    pub const THRESHOLD: u32 = 3;
+
+    /// A tracker with nothing recorded.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { consecutive: 0 }
+    }
+
+    /// Record a failed receive. Returns `true` once the threshold is reached.
+    ///
+    /// An error that is not permanent leaves the count where it was: only a
+    /// good receive ([`Self::succeeded`]) clears it.
+    pub fn failed(&mut self, error: &BusError) -> bool {
+        if error.is_permanent() {
+            // An overflow means far more than the threshold, so it is the
+            // answer, not a figure to wrap or clamp (AGENTS.md).
+            let Some(next) = self.consecutive.checked_add(1) else {
+                return true;
+            };
+            self.consecutive = next;
+        }
+        self.consecutive >= Self::THRESHOLD
+    }
+
+    /// A receive worked.
+    pub const fn succeeded(&mut self) {
+        self.consecutive = 0;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_permanent_failure_is_recognised() {
+        // spec/03-message-bus.md §5.3.2
+        for reason in [
+            "Unauthorized access",
+            "ServiceBusAuthenticationError",
+            "MessagingEntityNotFoundError",
+            "MessagingEntityDisabledError",
+        ] {
+            let error = BusError::Receive {
+                entity: "q".into(),
+                reason: reason.into(),
+            };
+            assert!(error.is_permanent(), "{reason}");
+        }
+        let timeout = BusError::Receive {
+            entity: "q".into(),
+            reason: "timed out".into(),
+        };
+        assert!(!timeout.is_permanent());
+        assert!(!BusError::NotConfigured.is_permanent());
+    }
+
+    #[test]
+    fn three_permanent_failures_in_a_row_trip_the_tracker_and_a_success_clears_it() {
+        // spec/03-message-bus.md §5.3.2
+        let denied = BusError::Receive {
+            entity: "q".into(),
+            reason: "Unauthorized".into(),
+        };
+        let timeout = BusError::Receive {
+            entity: "q".into(),
+            reason: "timed out".into(),
+        };
+        let mut tracker = PermanentFailures::new();
+        assert!(!tracker.failed(&denied));
+        assert!(!tracker.failed(&timeout)); // neither counts nor clears
+        assert!(!tracker.failed(&denied));
+        assert!(tracker.failed(&denied));
+
+        tracker.succeeded();
+        assert!(!tracker.failed(&denied));
+    }
 
     #[test]
     fn a_missing_endpoint_says_which_variables_to_set() {

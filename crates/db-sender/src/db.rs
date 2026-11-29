@@ -713,11 +713,11 @@ mod tests {
         let (association, merge) = SqlRunner::new(config.db).trrr_statements;
         assert_eq!(
             association,
-            "DECLARE @rc INT; EXEC @rc = dbo.TRRRIDUpdate @P1, @P2, @P3; SELECT @rc;"
+            "DECLARE @rc INT; EXEC @rc = dbo.spProcessIdUpdate @P1, @P2, @P3; SELECT @rc;"
         );
-        assert!(
-            merge.ends_with("@P1, @P2, @P3, @P4; SELECT @rc;"),
-            "{merge}"
+        assert_eq!(
+            merge,
+            "DECLARE @rc INT; EXEC @rc = dbo.spProcessIdUpdate @P1, @P2, @P3, @P4; SELECT @rc;"
         );
     }
 
