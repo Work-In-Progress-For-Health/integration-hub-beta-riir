@@ -622,7 +622,7 @@ favour of whichever is more convenient. It is reported.
 | Role | Crate | Status |
 | --- | --- | --- |
 | Primary | `xsd-schema` | Agrees with the Python on 24 of 24 (§9.3) |
-| Cross-check | `uppsala` | Currently defective on these schemas (§9.4) |
+| Cross-check | `uppsala` | Agrees since 0.12; 0.9 was defective on these schemas (§9.4) |
 
 ### §9.3 Differential result — `xsd-schema`
 
@@ -637,9 +637,12 @@ equivalent one.
 
 ### §9.4 Finding — `uppsala` misresolves an unprefixed type reference
 
-**Status: a defect in `uppsala` 0.9.0, the latest published version.
-Reported upstream as <https://github.com/kushaldas/uppsala/issues/39>. The cross-check
-fails until it is fixed.**
+**Status: fixed in `uppsala` 0.12** (found 2026-12-10, when the workspace
+moved from 0.9 and the §9.4.1 test failed as designed). It was a defect in
+0.9.0, reported upstream as <https://github.com/kushaldas/uppsala/issues/39>.
+The cross-check is now promoted: a conforming message must pass both engines
+(`the_uppsala_id_defect_is_fixed_and_the_engines_agree`). The history below is
+kept because it explains why the test exists.
 
 An earlier draft of this section claimed it had been reported before it
 had, while `tasks.md` P2.17 tracked the reporting as outstanding — the two
@@ -674,9 +677,10 @@ valid and all three are rejected.
 Effect on the corpus: 11 of 24 cases wrongly invalid, **including every
 `as-is` sample message**.
 
-§9.4.1 `ihb-validation` pins this with a test that asserts the disagreement.
-When the defect is fixed the test fails, and the correct response is to
-promote the cross-check — not to weaken the assertion.
+§9.4.1 `ihb-validation` pinned this with a test that asserted the
+disagreement, so that the fix would fail it and force a decision. It did, on
+`uppsala` 0.12, and the decision was to promote: the test now asserts that
+both engines accept the conforming message.
 
 ### §9.5 Cost
 
@@ -715,7 +719,8 @@ between them.
 This module is a cross-check today, not the ingest path. Before it could
 take over:
 
-1. §9.4 fixed, so the cross-check is meaningful rather than noise.
+1. ~~§9.4 fixed, so the cross-check is meaningful rather than noise.~~
+   **Done** (2026-12-10) — `uppsala` 0.12.
 2. The XSDs available as **files** in the container image. Both engines
    resolve `xs:include` by path, unlike the dictionaries of §3.2.5 which are
    embedded in the binary.
@@ -758,8 +763,7 @@ with **no ignore for either advisory** — both entries were removed from
 instead of being silently covered by an ignore nobody re-reads.
 
 §9.7.3 **This clears one of §9.6's five preconditions, not §9.6 itself.**
-Item 5 is resolved; items 1 to 4 are untouched. In particular §9.4's
-`uppsala` type-resolution defect is still open, and item 4 — a decision on
+Items 1 and 5 are resolved; items 2 to 4 are untouched. In particular item 4 — a decision on
 three behaviours whose change alters which messages reach MPI — is still
 the Hub team's to make. `xsd::validate` remains a **cross-check**, not the
 ingest path.

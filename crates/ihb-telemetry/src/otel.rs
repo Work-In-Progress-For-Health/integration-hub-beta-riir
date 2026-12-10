@@ -43,7 +43,7 @@
 
 use std::collections::BTreeMap;
 
-use opentelemetry_sdk::trace::TracerProvider;
+use opentelemetry_sdk::trace::SdkTracerProvider;
 
 /// The trace id and span id written on a record when no span is active.
 ///
@@ -335,11 +335,11 @@ pub fn configure(config: &Config) -> Outcome {
 ///
 /// ```
 /// use ihb_telemetry::otel::{Config, TraceExporter, configure_with};
-/// use opentelemetry_sdk::trace::TracerProvider;
+/// use opentelemetry_sdk::trace::SdkTracerProvider;
 ///
 /// struct Broken;
 /// impl TraceExporter for Broken {
-///     fn build(&self, _: &str) -> Result<TracerProvider, String> {
+///     fn build(&self, _: &str) -> Result<SdkTracerProvider, String> {
 ///         Err("the collector is not reachable".into())
 ///     }
 ///     fn describe(&self) -> &'static str { "broken" }
@@ -436,7 +436,7 @@ pub trait TraceExporter {
     /// A string describing the failure. §6.2 makes this non-fatal — the
     /// caller logs it and continues with export disabled — so there is no
     /// typed error to match on.
-    fn build(&self, service_name: &str) -> Result<TracerProvider, String>;
+    fn build(&self, service_name: &str) -> Result<SdkTracerProvider, String>;
 
     /// What to call this exporter in a log line.
     fn describe(&self) -> &'static str;
@@ -452,7 +452,7 @@ pub trait TraceExporter {
 pub struct Otlp;
 
 impl TraceExporter for Otlp {
-    fn build(&self, service_name: &str) -> Result<TracerProvider, String> {
+    fn build(&self, service_name: &str) -> Result<SdkTracerProvider, String> {
         use opentelemetry_otlp::WithExportConfig as _;
 
         let exporter = opentelemetry_otlp::SpanExporter::builder()
@@ -461,11 +461,13 @@ impl TraceExporter for Otlp {
             .build()
             .map_err(|error| format!("building the OTLP span exporter: {error}"))?;
 
-        Ok(TracerProvider::builder()
-            .with_batch_exporter(exporter, opentelemetry_sdk::runtime::Tokio)
-            .with_resource(opentelemetry_sdk::Resource::new([
-                opentelemetry::KeyValue::new("service.name", service_name.to_owned()),
-            ]))
+        Ok(SdkTracerProvider::builder()
+            .with_batch_exporter(exporter)
+            .with_resource(
+                opentelemetry_sdk::Resource::builder_empty()
+                    .with_service_name(service_name.to_owned())
+                    .build(),
+            )
             .build())
     }
 
@@ -489,7 +491,7 @@ const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// `tracing::subscriber::with_default`, which sets a thread-local dispatcher
 /// that takes precedence over whatever is installed globally — so this does
 /// not fight the test suite.
-fn install_subscriber(filter: &str, provider: Option<TracerProvider>) -> bool {
+fn install_subscriber(filter: &str, provider: Option<SdkTracerProvider>) -> bool {
     use opentelemetry::trace::TracerProvider as _;
     use tracing_subscriber::EnvFilter;
     use tracing_subscriber::fmt;
@@ -809,7 +811,7 @@ mod tests {
     struct Never;
 
     impl TraceExporter for Never {
-        fn build(&self, _: &str) -> Result<TracerProvider, String> {
+        fn build(&self, _: &str) -> Result<SdkTracerProvider, String> {
             Err("no exporter in tests".into())
         }
         fn describe(&self) -> &'static str {
@@ -838,7 +840,7 @@ mod tests {
         use tracing_subscriber::layer::SubscriberExt as _;
 
         // An in-memory provider: no collector, no runtime, real ids.
-        let provider = TracerProvider::builder().build();
+        let provider = SdkTracerProvider::builder().build();
         let tracer = provider.tracer("test");
         let subscriber =
             tracing_subscriber::registry().with(tracing_opentelemetry::layer().with_tracer(tracer));

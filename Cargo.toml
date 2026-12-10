@@ -75,7 +75,7 @@ authors = ["DHCW Integration Hub team"]
 # ---------------------------------------------------------------------------
 
 [workspace.dependencies.er7]
-version = "0.2.2"
+version = "0.5.1"
 
 [workspace.dependencies.hl7-2]
 version = "0.3.1"
@@ -84,7 +84,7 @@ version = "0.3.1"
 version = "0.2.1"
 
 [workspace.dependencies.hl7-2-soap]
-version = "0.2.1"
+version = "0.3.0"
 
 [workspace.dependencies.hl7-2-from-er7-into-xml]
 version = "0.7.1"
@@ -133,12 +133,12 @@ anyhow = "1"
 # --- observability ---------------------------------------------------------
 tracing = { version = "0.1", default-features = false, features = ["std", "attributes"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "env-filter", "smallvec", "ansi"] }
-opentelemetry = { version = "0.27", default-features = false, features = ["trace", "metrics"] }
-opentelemetry_sdk = { version = "0.27", default-features = false, features = ["trace", "metrics", "rt-tokio"] }
-opentelemetry-otlp = { version = "0.27", default-features = false, features = ["trace", "metrics", "grpc-tonic"] }
+opentelemetry = { version = "0.33", default-features = false, features = ["trace", "metrics"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "metrics", "rt-tokio"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "metrics", "grpc-tonic"] }
 # Bridges `tracing` spans into the OTel tracer, so `spec/04` §4.5 ids are
 # the real ones. 0.28 is the release that targets opentelemetry 0.27.
-tracing-opentelemetry = { version = "0.28", default-features = false }
+tracing-opentelemetry = { version = "0.34", default-features = false }
 
 # --- Azure -----------------------------------------------------------------
 # `rustls` because spec/17 §8.2 forbids openssl; `unsecured` because the
@@ -211,8 +211,8 @@ azure-token-lite = "0.1"
 # Cosmos DB key authentication / RS256 SHA-256 verification. Both are
 # already in the tree through the rustls and `azservicebus` stacks; named
 # here so the workspace's direct use is deliberate rather than incidental.
-sha2 = "0.10"
-base64 = "0.22"
+sha2 = "0.11"
+base64 = "0.23"
 # RS256 verification of the lookup service's Entra bearer tokens
 # (spec/20-lookup-service.md §12.2) and its CSRF token entropy. Already in the
 # tree: it is the crypto provider `tokio-rustls` is built with, so naming it
@@ -228,7 +228,7 @@ aws-lc-rs = "1"
 # failure rather than a 500 an operator finds — which is why spec/14 §8.5
 # says there is no runtime template test to write.
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "form", "json"] }
-askama = { version = "0.14", default-features = false, features = ["std", "derive", "urlencode"] }
+askama = { version = "0.16", default-features = false, features = ["std", "derive", "urlencode"] }
 tower = { version = "0.5", default-features = false }
 
 # --- SQL -------------------------------------------------------------------
@@ -248,12 +248,12 @@ tiberius = { version = "0.13", default-features = false, features = ["tds73", "t
 # --- XSD validation --------------------------------------------------------
 # Two independent XML Schema validators, run side by side and compared. See
 # spec/06-validation.md §9 for why there are two rather than one.
-uppsala = "0.9"
+uppsala = "0.12"
 # A read-only XML reader for the WPAS payload of spec/16 §2.5. Already in
 # the tree through `xsd-schema`, and read-only by construction — the PROMs
 # transformer only ever walks a document it was handed.
-roxmltree = "0.19"
-xsd-schema = "0.3.1"
+roxmltree = "0.21"
+xsd-schema = "0.4.0"
 
 # --- data ------------------------------------------------------------------
 serde = { version = "1", features = ["derive"] }
@@ -278,7 +278,7 @@ uuid = { version = "1", default-features = false, features = ["v4", "std"] }
 
 # --- test support ----------------------------------------------------------
 tokio-test = "0.4"
-criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [workspace.lints.rust]
 # Everything is documented, public or not: the Python's own comments carry

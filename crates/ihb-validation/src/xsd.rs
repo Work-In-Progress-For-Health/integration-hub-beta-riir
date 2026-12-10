@@ -46,20 +46,12 @@
 //! // The verdict is the primary engine's, and this message is valid.
 //! assert!(report.is_valid());
 //!
-//! // The engines do *not* agree here, and that is the current expected
-//! // state rather than a surprise: `uppsala` 0.9.0 misresolves HL7's own
-//! // `ID` type to the built-in `xs:ID` and rejects every ID-typed element
-//! // (`spec/06-validation.md` §9.4, reported upstream as
-//! // kushaldas/uppsala#39). The disagreement is surfaced and
-//! // attributed rather than averaged away — which is the whole point of
-//! // running two engines, and is how the defect was found.
-//! assert!(!report.engines_agreed());
-//! assert!(
-//!     report
-//!         .findings
-//!         .iter()
-//!         .all(|finding| finding.engine == xsd::Engine::Uppsala)
-//! );
+//! // Both engines agree. Until `uppsala` 0.12 they did not: 0.9 resolved
+//! // HL7's own `ID` type to the built-in `xs:ID` and rejected every
+//! // ID-typed element (`spec/06-validation.md` §9.4, kushaldas/uppsala#39).
+//! // Had they disagreed, the report would say so rather than average it away.
+//! assert!(report.engines_agreed());
+//! assert!(report.findings.is_empty());
 //! # Ok(())
 //! # }
 //! ```
@@ -86,16 +78,12 @@ pub enum Engine {
 
     /// `uppsala` — a pure-Rust XML toolkit with an XSD validator.
     ///
-    /// The **cross-check**, and currently a failing one. It resolves an
-    /// unprefixed `base="ID"` to the built-in `xs:ID` rather than to the
-    /// schema's own `ID` in its default namespace. The HL7 v2.xml schemas
-    /// define exactly such a type — `<xsd:simpleType name="ID">`, an
-    /// unconstrained string — so every `HD.3`, and every other field of HL7
-    /// type `ID`, is checked against XML's `NCName` rules and rejected.
-    ///
-    /// The effect on real messages: 11 of 24 corpus cases wrongly invalid,
-    /// including every `as-is` sample. See `spec/06-validation.md` §9.4 for
-    /// the minimal reproduction.
+    /// The **cross-check**. Before 0.12 it resolved an unprefixed
+    /// `base="ID"` to the built-in `xs:ID` rather than to the schema's own
+    /// `ID` in its default namespace, so every field of HL7 type `ID` was
+    /// checked against XML's `NCName` rules and 11 of 24 corpus cases were
+    /// wrongly invalid. 0.12 fixed it (kushaldas/uppsala#39) and the engines
+    /// now agree on a conforming message (`spec/06-validation.md` §9.4).
     Uppsala,
 }
 
@@ -665,25 +653,18 @@ mod tests {
     }
 
     #[test]
-    fn the_known_uppsala_defect_shows_up_as_a_disagreement() {
-        // spec/06-validation.md §9.4. This asserts the CURRENT state: the
-        // cross-check wrongly rejects a conforming message because it
-        // resolves the HL7 `ID` type to XML's built-in `xs:ID`.
-        //
-        // When that is fixed upstream this test will fail, and the right
-        // response is to promote the cross-check rather than to weaken the
-        // assertion.
+    fn the_uppsala_id_defect_is_fixed_and_the_engines_agree() {
+        // spec/06-validation.md §9.4.1. Until uppsala 0.12 this asserted the
+        // disagreement: the cross-check resolved the HL7 `ID` type to XML's
+        // built-in `xs:ID` and rejected a conforming message. 0.12 fixed it
+        // (kushaldas/uppsala#39), so the cross-check is promoted: a
+        // conforming message must now pass both engines, and a regression
+        // in either shows up here as a disagreement.
         let report = validate(&phw_document(), Flow::Phw, "ADT_A05").unwrap();
 
-        assert_eq!(report.primary, Verdict::Valid, "xsd-schema is right");
-        assert_eq!(
-            report.secondary,
-            Verdict::Invalid,
-            "if uppsala now agrees, its ID-resolution defect is fixed \
-             (kushaldas/uppsala#39) — promote the cross-check per §9.4.1 \
-             rather than weakening this assertion"
-        );
-        assert!(!report.engines_agreed());
+        assert_eq!(report.primary, Verdict::Valid, "xsd-schema");
+        assert_eq!(report.secondary, Verdict::Valid, "uppsala");
+        assert!(report.engines_agreed(), "{:?}", report.findings);
     }
 
     #[test]
