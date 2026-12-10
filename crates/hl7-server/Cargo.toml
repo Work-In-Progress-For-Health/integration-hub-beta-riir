@@ -1,5 +1,7 @@
 [package]
 name = "hl7-server"
+# One integration-test binary, declared below (spec/17 §4.3a).
+autotests = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,7 +20,6 @@ name = "hl7-server"
 path = "src/main.rs"
 
 [dependencies]
-er7.workspace = true
 hl7-2.workspace = true
 hl7-2-mllp.workspace = true
 ihb-bus.workspace = true
@@ -41,3 +42,8 @@ tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
+
+# Every file in `tests/` is a module of this one binary (spec/17 §4.3a).
+[[test]]
+name = "main"
+path = "tests/main.rs"

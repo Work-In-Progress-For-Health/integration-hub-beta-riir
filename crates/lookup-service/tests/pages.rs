@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
+use crate::common;
 
 use common::{
     Field, SeedDir, app, codes_definition, get, local_config, make_row, memory, post_form,

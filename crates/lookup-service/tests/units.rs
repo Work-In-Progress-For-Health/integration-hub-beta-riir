@@ -17,7 +17,7 @@
     clippy::format_collect
 )]
 
-mod common;
+use crate::common;
 
 mod config {
     //! `test_config.py`; `spec/20-lookup-service.md` §2.

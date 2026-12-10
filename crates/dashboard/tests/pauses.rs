@@ -8,7 +8,7 @@
     clippy::needless_pass_by_value
 )]
 
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::{app, rule};

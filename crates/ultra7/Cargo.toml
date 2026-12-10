@@ -1,5 +1,7 @@
 [package]
 name = "ultra7"
+# One integration-test binary, declared below (spec/17 §4.3a).
+autotests = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,3 +28,8 @@ uuid.workspace = true
 
 [lints]
 workspace = true
+
+# Every file in `tests/` is a module of this one binary (spec/17 §4.3a).
+[[test]]
+name = "main"
+path = "tests/main.rs"

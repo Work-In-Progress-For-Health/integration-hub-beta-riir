@@ -219,6 +219,19 @@ a socket is tested over a socket.
 a feature and skip cleanly when it is absent. They MUST also run in CI,
 where those services are available.
 
+§4.3a **One integration-test binary per crate.** A crate's ordinary
+integration tests are modules of `tests/main.rs`, with `autotests = false`
+and one `[[test]] name = "main"` in its `Cargo.toml`. Each test target is a
+separate link of the crate and its whole dependency graph, so nine crates
+with 2–6 files each linked 34 binaries where 9 now do. The exception is a
+feature-gated live suite (`emulator`, `against_sql_server`, `in_compose`,
+`phw_to_mpi`): it stays a target of its own, because CI, `cargo xtask gate
+--tier stack` and §4.3.2 select it by name with `--test`. A crate with one
+ordinary test file needs no `main.rs`. Under nextest each test is still its
+own process; under `cargo test` the modules share one, so a test that
+installs process-global state (a tracing subscriber, an environment
+variable) must not assume it is alone. Introduced 2026-12-10.
+
 ### §4.4 Golden
 
 The equivalence evidence. This is the layer that makes the rewrite

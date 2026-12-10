@@ -1,5 +1,7 @@
 [package]
 name = "ihb-telemetry"
+# One integration-test binary, declared below (spec/17 §4.3a).
+autotests = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -28,3 +30,8 @@ workspace = true
 [[bench]]
 name = "redaction"
 harness = false
+
+# Every file in `tests/` is a module of this one binary (spec/17 §4.3a).
+[[test]]
+name = "main"
+path = "tests/main.rs"

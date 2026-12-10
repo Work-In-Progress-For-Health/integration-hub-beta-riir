@@ -74,8 +74,8 @@ authors = ["DHCW Integration Hub team"]
 # publish, or an uncommitted [patch.crates-io]. See plan.md §6.
 # ---------------------------------------------------------------------------
 
-[workspace.dependencies.er7]
-version = "0.5.1"
+# `er7` itself is no longer named: every member reaches it through
+# `hl7_2::er7`, and cargo reported the direct entries unused (2026-12-10).
 
 [workspace.dependencies.hl7-2]
 version = "0.3.1"

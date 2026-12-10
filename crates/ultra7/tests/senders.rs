@@ -555,8 +555,12 @@ fn trimmed_hosts_and_urls_match_endpoint_validation() {
     let http_port = listener.local_addr().unwrap().port();
     thread::spawn(move || {
         let (mut conn, _) = listener.accept().unwrap();
-        let mut buf = [0_u8; 4096];
-        let _ = conn.read(&mut buf);
+        // Read the whole request before answering. Replying after one
+        // `read` and closing with the body still unread makes the kernel
+        // send a reset, which can discard the reply before the client reads
+        // it: this test failed that way under a loaded full-workspace run
+        // (2 of about 10), never alone.
+        read_whole_request(&mut conn);
         conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
             .unwrap();
     });
@@ -566,5 +570,29 @@ fn trimmed_hosts_and_urls_match_endpoint_validation() {
         timeout_seconds: 2.0,
         ..Endpoint::default()
     };
-    assert!(send_rest(&padded_rest, &Message::new("m", MessageFormat::Json, "{}")).ok);
+    let rest = send_rest(&padded_rest, &Message::new("m", MessageFormat::Json, "{}"));
+    assert!(rest.ok, "{rest:?}");
+}
+
+/// Read an HTTP/1.1 request's head and its `Content-Length` body.
+fn read_whole_request(conn: &mut std::net::TcpStream) {
+    let mut seen = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    loop {
+        if let Some(end) = seen.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&seen[..end]).to_ascii_lowercase();
+            let length: usize = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0);
+            if seen.len() >= end + 4 + length {
+                return;
+            }
+        }
+        match conn.read(&mut chunk) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => seen.extend_from_slice(&chunk[..n]),
+        }
+    }
 }
