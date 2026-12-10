@@ -1125,8 +1125,8 @@ Recorded so the omission is deliberate rather than forgotten.
 
 The three Codex audits this came from (`docs/audits/codex-2026-12-03.md`,
 `docs/audits/codex/2026-12-07.md`, `docs/audits/codex/testing.md`) were
-assessed on 2026-12-10 and then removed from the tree; read them in git
-history before the commit that deleted them. Every finding is either fixed
+assessed on 2026-12-10 and then removed from the tree; read them at
+`701a526`. Every finding is either fixed
 above or carried below with what it needs, so nothing depends on the files.
 Ordered by clinical risk first (a duplicate or a silent loss), then by how much
 the fix unblocks.
