@@ -91,10 +91,16 @@ pub use rustls_extra_roots::{
 
 use std::sync::Arc;
 
-use tokio_rustls::rustls::crypto::{CryptoProvider, ring};
+use tokio_rustls::rustls::crypto::{CryptoProvider, aws_lc_rs};
 use tokio_rustls::rustls::{ClientConfig, ConfigBuilder, ServerConfig, WantsVerifier};
 
-/// The crypto provider every TLS configuration here is built with: `ring`.
+/// The crypto provider every TLS configuration here is built with: `aws-lc-rs`.
+///
+/// `aws-lc-rs`, not `ring`, because it offers the hybrid post-quantum key
+/// exchange `X25519MLKEM768` and prefers it, so a session recorded today
+/// cannot be decrypted later by a quantum adversary; rustls 0.23.48 deprecated
+/// its `ring` provider for lacking it (`spec/17-testing-and-quality.md`
+/// §8.2a). A peer without ML-KEM negotiates classical `X25519` as before.
 ///
 /// **Named, never defaulted.** `tiberius` 0.13 depends on `tokio-rustls`
 /// with its default features, which adds `aws-lc-rs` next to `ring`. With two
@@ -105,23 +111,23 @@ use tokio_rustls::rustls::{ClientConfig, ConfigBuilder, ServerConfig, WantsVerif
 /// independent of which crates a binary happens to link.
 #[must_use]
 pub fn provider() -> Arc<CryptoProvider> {
-    Arc::new(ring::default_provider())
+    Arc::new(aws_lc_rs::default_provider())
 }
 
 /// A client configuration builder on [`provider`].
 ///
 /// # Panics
 ///
-/// Never in practice: `ring` supports the default protocol versions.
+/// Never in practice: `aws-lc-rs` supports the default protocol versions.
 #[must_use]
 #[allow(
     clippy::expect_used,
-    reason = "ring supports the default versions; a failure here is a build defect"
+    reason = "aws-lc-rs supports the default versions; a failure here is a build defect"
 )]
 pub fn client_builder() -> ConfigBuilder<ClientConfig, WantsVerifier> {
     ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
-        .expect("ring supports rustls's default protocol versions")
+        .expect("aws-lc-rs supports rustls's default protocol versions")
 }
 
 /// A client configuration trusting the Mozilla roots plus any configured bundle.
@@ -143,16 +149,16 @@ pub fn client_config() -> Result<ClientConfig, TrustError> {
 ///
 /// # Panics
 ///
-/// Never in practice: `ring` supports the default protocol versions.
+/// Never in practice: `aws-lc-rs` supports the default protocol versions.
 #[must_use]
 #[allow(
     clippy::expect_used,
-    reason = "ring supports the default versions; a failure here is a build defect"
+    reason = "aws-lc-rs supports the default versions; a failure here is a build defect"
 )]
 pub fn server_builder() -> ConfigBuilder<ServerConfig, WantsVerifier> {
     ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
-        .expect("ring supports rustls's default protocol versions")
+        .expect("aws-lc-rs supports rustls's default protocol versions")
 }
 
 #[cfg(test)]
@@ -172,6 +178,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_provider_prefers_hybrid_post_quantum_key_exchange() {
+        // `spec/17-testing-and-quality.md` §8.2a: the first key-exchange group
+        // offered is the ML-KEM hybrid, and classical X25519 remains for peers
+        // that do not support it.
+        use tokio_rustls::rustls::NamedGroup;
+        let groups: Vec<NamedGroup> = provider().kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(
+            groups.first(),
+            Some(&NamedGroup::X25519MLKEM768),
+            "{groups:?}"
+        );
+        assert!(groups.contains(&NamedGroup::X25519), "{groups:?}");
+    }
 
     #[test]
     fn the_variable_is_the_one_the_specification_names() {

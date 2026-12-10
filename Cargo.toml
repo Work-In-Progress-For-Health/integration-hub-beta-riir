@@ -156,7 +156,7 @@ hyper-util = { version = "0.1", default-features = false, features = ["tokio", "
 http-body-util = "0.1"
 # TLS termination for `spec/08-hl7-soap-server.md` §7. `rustls` because
 # spec/17 §8.2 forbids openssl.
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 # PEM parsing comes from  rather than :
 # the latter is archived and unmaintained (RUSTSEC-2025-0134), and its own
 # advisory says it is now a thin wrapper around this code.
@@ -216,8 +216,11 @@ base64 = "0.22"
 # RS256 verification of the lookup service's Entra bearer tokens
 # (spec/20-lookup-service.md §12.2) and its CSRF token entropy. Already in the
 # tree: it is the crypto provider `tokio-rustls` is built with, so naming it
-# adds no new code to the build.
-ring = "0.17"
+# adds no new code to the build. `aws-lc-rs` rather than `ring`: rustls
+# 0.23.48 deprecated its `ring` provider for want of post-quantum key
+# exchange (spec/17-testing-and-quality.md §8.2a). `ring` stays in the lock
+# only because `fe2o3-amqp` (under `azservicebus`) requires it.
+aws-lc-rs = "1"
 
 # --- Operations surfaces ---------------------------------------------------
 # `axum` for routing and `askama` for templates, per spec/14 §7.1 and

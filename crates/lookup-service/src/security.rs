@@ -43,11 +43,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use aws_lc_rs::rand::SecureRandom as _;
+use aws_lc_rs::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 use axum::http::{HeaderMap, HeaderValue, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use ring::rand::SecureRandom as _;
-use ring::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 use serde_json::Value;
 
 use crate::config::Config;
@@ -604,7 +604,7 @@ pub fn csrf_cookie_name(config: &Config) -> &'static str {
 #[allow(clippy::expect_used)] // see # Panics
 pub fn new_csrf_token() -> String {
     let mut bytes = [0_u8; 32];
-    ring::rand::SystemRandom::new()
+    aws_lc_rs::rand::SystemRandom::new()
         .fill(&mut bytes)
         .expect("the operating system's random source is available");
     URL_SAFE_NO_PAD.encode(bytes)
@@ -707,7 +707,7 @@ pub fn verify_csrf(
 
 /// Equality that does not stop at the first differing byte.
 ///
-/// `ring::constant_time::verify_slices_are_equal` is deprecated ("internal
+/// `aws_lc_rs::constant_time::verify_slices_are_equal` is deprecated ("internal
 /// function not intended for external use"), and `hmac_sha256`-style
 /// comparison would pull in a crate for ten lines. The length is compared
 /// openly: both tokens are 43 characters, so it reveals nothing.

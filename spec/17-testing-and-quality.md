@@ -403,6 +403,24 @@ referenced by members as `dep.workspace = true`.
 library and the corporate CA is a PEM file rather than a trust-store
 rebuild.
 
+§8.2a **The TLS crypto provider is `aws-lc-rs`, named, and it prefers hybrid
+post-quantum key exchange.** Every rustls configuration is built on
+`ihb_tls::provider()`, never the process default (`12-message-store.md`
+§5.8.5 records the panic a default causes when two providers are linked). The
+provider offers `X25519MLKEM768` first, so traffic recorded now cannot be
+decrypted later by a quantum adversary ("harvest now, decrypt later"), and
+keeps classical `X25519` for a peer without ML-KEM, so no endpoint loses
+connectivity. Test: `ihb-tls`
+`the_provider_prefers_hybrid_post_quantum_key_exchange`. The lookup
+service's RS256 verification and CSRF entropy use `aws-lc-rs` directly.
+*Found 2026-12-10:* rustls 0.23.48 deprecated `crypto::ring::default_provider`
+("no support for post-quantum algorithms"), which failed the gate's clippy
+step. `ring` remains in `Cargo.lock` only because `fe2o3-amqp` (under
+`azservicebus`) requires it; it provides no TLS configuration here.
+Signatures (Entra's RS256 tokens, certificates) are classical: post-quantum
+signatures depend on Entra ID and the certificate authorities, not on this
+workspace.
+
 §8.3 `cargo deny` gates licences and advisories. A new dependency with an
 unreviewed licence fails the build.
 

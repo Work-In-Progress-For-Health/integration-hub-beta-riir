@@ -20,6 +20,8 @@ use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256, RsaKeyPair};
 use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
@@ -34,8 +36,6 @@ use lookup_service::security::{
     constant_time_eq, parse_easy_auth_principal, rsa_public_key_der,
 };
 use lookup_service::web::AppState;
-use ring::rand::SystemRandom;
-use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use serde_json::{Value, json};
 
 /// See the module documentation. Not a secret.
@@ -74,7 +74,7 @@ struct TestKeys;
 impl SigningKeys for TestKeys {
     fn signing_key(&self, kid: &str) -> Result<Vec<u8>, KeysError> {
         match kid {
-            "k1" => Ok(key_pair().public().as_ref().to_vec()),
+            "k1" => Ok(key_pair().public_key().as_ref().to_vec()),
             "down" => Err(KeysError::Unavailable),
             _ => Err(KeysError::Unknown),
         }
@@ -88,7 +88,7 @@ fn b64(value: &Value) -> String {
 /// Sign `claims` with `header`.
 fn sign(header: &Value, claims: &Value) -> String {
     let input = format!("{}.{}", b64(header), b64(claims));
-    let mut signature = vec![0_u8; key_pair().public().modulus_len()];
+    let mut signature = vec![0_u8; key_pair().public_key().modulus_len()];
     key_pair()
         .sign(
             &RSA_PKCS1_SHA256,
@@ -437,10 +437,10 @@ mod verifier {
     #[test]
     fn the_der_of_the_real_key_round_trips_through_a_jwk() {
         let pair = key_pair();
-        let components: ring::rsa::PublicKeyComponents<Vec<u8>> = pair.public().into();
+        let components: aws_lc_rs::rsa::PublicKeyComponents<Vec<u8>> = pair.public_key().into();
         assert_eq!(
             rsa_public_key_der(&components.n, &components.e).as_deref(),
-            Some(pair.public().as_ref())
+            Some(pair.public_key().as_ref())
         );
     }
 
@@ -1207,7 +1207,7 @@ mod jwks {
 
     fn key_set() -> Value {
         let pair = key_pair();
-        let components: ring::rsa::PublicKeyComponents<Vec<u8>> = pair.public().into();
+        let components: aws_lc_rs::rsa::PublicKeyComponents<Vec<u8>> = pair.public_key().into();
         json!({"keys": [
             {"kty": "RSA", "kid": "k1", "use": "sig",
              "n": URL_SAFE_NO_PAD.encode(&components.n),
