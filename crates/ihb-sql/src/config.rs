@@ -3,7 +3,7 @@
 //! Implements `spec/12-message-store.md` §5.4 and §5.5, and
 //! `spec/02-configuration.md` §7.1.
 
-use ihb_config::{ConfigErrors, Reader, Secret};
+use ihb_config::{ConfigErrors, Reader, Secret, yes_or_no};
 
 /// How the service authenticates.
 ///
@@ -82,6 +82,8 @@ impl Auth {
 pub struct SqlConfig {
     /// `SQL_SERVER`.
     pub server: String,
+    /// `SQL_PORT`, default 1433.
+    pub port: u16,
     /// `SQL_DATABASE`.
     pub database: String,
     /// How to authenticate.
@@ -162,6 +164,7 @@ impl SqlConfig {
 
         Ok(Self {
             server,
+            port: reader.optional_positive_integer("SQL_PORT").unwrap_or(1433),
             database,
             auth,
             // §5.5 — `Yes`/`No`, case-insensitive. Encryption defaults on
@@ -170,27 +173,6 @@ impl SqlConfig {
             encrypt: yes_or_no(reader, "SQL_ENCRYPT", true),
             trust_server_certificate: yes_or_no(reader, "SQL_TRUST_SERVER_CERTIFICATE", false),
         })
-    }
-}
-
-/// A `Yes`/`No` variable (§5.5).
-///
-/// Not [`Reader::bool_or`], which follows `spec/02-configuration.md` §1.5 —
-/// "any non-blank value that is not `false`/`0`/`no`/`off` is true". These
-/// two variables are documented as `Yes`/`No`, and a typo like `Ues` must
-/// not silently enable certificate trust.
-fn yes_or_no(reader: &mut Reader, name: &str, default: bool) -> bool {
-    let Some(value) = reader.raw(name).map(str::to_string) else {
-        return default;
-    };
-
-    match value.to_ascii_lowercase().as_str() {
-        "yes" | "true" | "1" => true,
-        "no" | "false" | "0" => false,
-        _ => {
-            reader.invalid(name, "Yes or No", value);
-            default
-        }
     }
 }
 
@@ -314,5 +296,16 @@ mod tests {
         let rendered = format!("{config:?}");
         assert!(!rendered.contains("hunter2"), "{rendered}");
         assert!(rendered.contains("sa"), "the username is not a secret");
+    }
+
+    #[test]
+    fn port_defaults_to_1433_and_rejects_zero_or_garbage() {
+        // spec/02-configuration.md §7.1.
+        assert_eq!(with(&[]).unwrap().port, 1433);
+        assert_eq!(with(&[("SQL_PORT", "1435")]).unwrap().port, 1435);
+        for bad in ["0", "abc"] {
+            let errors = with(&[("SQL_PORT", bad)]).unwrap_err();
+            assert!(errors.to_string().contains("SQL_PORT"), "{bad}: {errors}");
+        }
     }
 }

@@ -15,7 +15,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
 use hyper::header::{CONTENT_TYPE, HOST};
 use hyper::{Request, Uri};
@@ -30,6 +30,76 @@ use crate::Error;
 
 /// The content type §9.2 requires.
 pub(crate) const CONTENT_TYPE_VALUE: &str = "text/xml; charset=utf-8";
+
+/// Maximum WRDS SOAP response body size accepted (16 MiB).
+const MAX_RESPONSE_BYTES: usize = 16_777_216;
+
+/// Split a WRDS endpoint URL into `(secure, connect_host, port, host_header, path_and_query)`.
+fn parse_endpoint(endpoint: &str) -> Result<(bool, String, u16, String, String), Error> {
+    let trimmed = endpoint.trim();
+    if trimmed.contains(char::is_whitespace) {
+        return Err(Error::Connection(
+            "the endpoint URL is invalid: contains whitespace".to_string(),
+        ));
+    }
+    let uri: Uri = trimmed
+        .parse()
+        .map_err(|error| Error::Connection(format!("the endpoint URL is invalid: {error}")))?;
+    let authority = uri
+        .authority()
+        .ok_or_else(|| Error::Connection("the endpoint URL names no host".to_string()))?;
+    if authority.as_str().contains('@') {
+        return Err(Error::Connection(
+            "the endpoint URL must not include userinfo".to_string(),
+        ));
+    }
+    let raw_host = uri
+        .host()
+        .ok_or_else(|| Error::Connection("the endpoint URL names no host".to_string()))?;
+    let secure = match uri.scheme_str() {
+        Some(scheme) if scheme.eq_ignore_ascii_case("https") => true,
+        Some(scheme) if scheme.eq_ignore_ascii_case("http") => false,
+        _ => {
+            return Err(Error::Connection(
+                "the endpoint URL is not http or https".to_string(),
+            ));
+        }
+    };
+    let connect_host = raw_host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(raw_host)
+        .to_string();
+    if connect_host.is_empty() {
+        return Err(Error::Connection(
+            "the endpoint URL names no host".to_string(),
+        ));
+    }
+    let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
+    let formatted_host = if connect_host.contains(':') && !raw_host.starts_with('[') {
+        format!("[{connect_host}]")
+    } else {
+        raw_host.to_string()
+    };
+    let host_header = match uri.port_u16() {
+        Some(explicit) => format!("{formatted_host}:{explicit}"),
+        None => formatted_host,
+    };
+    let path_and_query = uri
+        .path_and_query()
+        .map_or_else(|| "/".to_string(), |p| p.as_str().to_string());
+    Ok((secure, connect_host, port, host_header, path_and_query))
+}
+
+/// Validate that `endpoint` is a well-formed `http://` or `https://` URL
+/// without embedded credentials (`spec/09-transformers.md` §8.7).
+///
+/// # Errors
+///
+/// [`Error::Connection`] if `endpoint` cannot be parsed or specifies userinfo.
+pub fn validate_endpoint_url(endpoint: &str) -> Result<(), Error> {
+    parse_endpoint(endpoint).map(|_| ())
+}
 
 /// A TLS connector over the workspace trust roots, presenting a client
 /// certificate when one is configured.
@@ -86,32 +156,24 @@ pub(crate) async fn post(
     tls: Option<&TlsConnector>,
     body: String,
 ) -> Result<String, Error> {
-    let uri: Uri = endpoint
-        .parse()
-        .map_err(|error| Error::Connection(format!("the endpoint URL is invalid: {error}")))?;
-    let host = uri
-        .host()
-        .ok_or_else(|| Error::Connection("the endpoint URL names no host".to_string()))?
-        .to_string();
-    let secure = uri.scheme_str() == Some("https");
-    let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
+    let (secure, connect_host, port, host_header, path_and_query) = parse_endpoint(endpoint)?;
 
-    let tcp = TcpStream::connect((host.as_str(), port))
+    let tcp = TcpStream::connect((connect_host.as_str(), port))
         .await
         .map_err(|error| Error::Connection(error.to_string()))?;
 
     let request = Request::builder()
         .method("POST")
-        .uri(uri.path_and_query().map_or("/", |p| p.as_str()))
+        .uri(&path_and_query)
         .header(CONTENT_TYPE, CONTENT_TYPE_VALUE)
-        .header(HOST, &host)
+        .header(HOST, &host_header)
         .body(Full::new(Bytes::from(body)))
         .map_err(|error| Error::Connection(error.to_string()))?;
 
     if secure {
         let connector =
             tls.ok_or_else(|| Error::Tls("an https endpoint needs a TLS connector".to_string()))?;
-        let name = ServerName::try_from(host)
+        let name = ServerName::try_from(connect_host)
             .map_err(|error| Error::Connection(format!("invalid server name: {error}")))?;
         let stream = connector
             .connect(name, tcp)
@@ -145,8 +207,7 @@ where
     if status != 200 {
         return Err(Error::Status(status));
     }
-    let bytes = response
-        .into_body()
+    let bytes = Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
         .collect()
         .await
         .map_err(|error| Error::Connection(error.to_string()))?
@@ -238,6 +299,68 @@ mod tests {
         assert!(
             matches!(&error, Error::Tls(m) if m.contains("needs a TLS connector")),
             "{error:?}"
+        );
+    }
+
+    #[test]
+    fn endpoint_parsing_preserves_host_header_and_strips_ipv6_brackets() {
+        assert_eq!(
+            parse_endpoint("http://127.0.0.1:8080/wrds?v=1").unwrap(),
+            (
+                false,
+                "127.0.0.1".to_string(),
+                8080,
+                "127.0.0.1:8080".to_string(),
+                "/wrds?v=1".to_string()
+            )
+        );
+        assert_eq!(
+            parse_endpoint("https://[::1]:8090/wrds").unwrap(),
+            (
+                true,
+                "::1".to_string(),
+                8090,
+                "[::1]:8090".to_string(),
+                "/wrds".to_string()
+            )
+        );
+        assert_eq!(
+            parse_endpoint("  HTTP://127.0.0.1:8080/wrds?v=1  ").unwrap(),
+            (
+                false,
+                "127.0.0.1".to_string(),
+                8080,
+                "127.0.0.1:8080".to_string(),
+                "/wrds?v=1".to_string()
+            )
+        );
+        assert_eq!(
+            parse_endpoint("HTTPS://[::1]:8090/wrds").unwrap(),
+            (
+                true,
+                "::1".to_string(),
+                8090,
+                "[::1]:8090".to_string(),
+                "/wrds".to_string()
+            )
+        );
+        assert!(matches!(
+            parse_endpoint("ftp://wrds.example/wrds"),
+            Err(Error::Connection(m)) if m.contains("not http or https")
+        ));
+        assert!(matches!(
+            parse_endpoint("https://user:pass@wrds.example/wrds"),
+            Err(Error::Connection(m)) if m.contains("userinfo")
+        ));
+        assert_eq!(
+            parse_endpoint("https://[::1]/wrds").unwrap(),
+            (
+                true,
+                "::1".to_string(),
+                443,
+                "[::1]".to_string(),
+                "/wrds".to_string()
+            )
         );
     }
 }

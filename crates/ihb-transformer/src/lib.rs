@@ -213,6 +213,23 @@ pub trait PayloadTransformer: Send {
     fn processed_audit_text_for(&self, _outgoing: &str) -> String {
         format!("Message processed for {} transformation", self.name())
     }
+
+    /// Transform one payload for the runtime loop, returning
+    /// `(outgoing_body, egress_properties, processed_audit_text)`
+    /// (`spec/09-transformers.md` §1.3, §1.5).
+    ///
+    /// # Errors
+    ///
+    /// As [`PayloadTransformer::transform_payload`].
+    fn transform_for_runtime(
+        &mut self,
+        body: &str,
+        incoming: &Properties,
+    ) -> Result<(String, Properties, String), TransformError> {
+        let (mapped, properties) = self.transform_payload_with_properties(body, incoming)?;
+        let audit = self.processed_audit_text_for(&mapped);
+        Ok((mapped, properties, audit))
+    }
 }
 
 /// Every ER7 transformer is a payload transformer.
@@ -251,18 +268,32 @@ impl<T: Transformer> PayloadTransformer for T {
         Ok((transformed.to_er7(), properties))
     }
 
+    fn transform_for_runtime(
+        &mut self,
+        body: &str,
+        incoming: &Properties,
+    ) -> Result<(String, Properties, String), TransformError> {
+        let parsed = ihb_validation::parse(body)
+            .map_err(|error| TransformError::Unexpected(error.to_string()))?;
+        let transformed = Transformer::transform(self, &parsed)?;
+        let properties = Transformer::egress_properties(self, incoming, &transformed);
+        let audit = Transformer::processed_audit_text(self, &parsed);
+        Ok((transformed.to_er7(), properties, audit))
+    }
+
     fn received_audit_text(&self) -> String {
         Transformer::received_audit_text(self)
     }
 
-    fn processed_audit_text_for(&self, _outgoing: &str) -> String {
-        // The ER7 form takes the *parsed incoming* message, which this
-        // signature does not carry. Re-parsing the outgoing body to
-        // describe it would be work for a log line, so the default text is
-        // used; no current transformer overrides it.
-        format!(
-            "Message processed for {} transformation",
-            Transformer::name(self)
+    fn processed_audit_text_for(&self, outgoing: &str) -> String {
+        ihb_validation::parse(outgoing).map_or_else(
+            |_| {
+                format!(
+                    "{} transformation applied for SENDING_APP: UNKNOWN",
+                    Transformer::name(self)
+                )
+            },
+            |parsed| Transformer::processed_audit_text(self, &parsed),
         )
     }
 }

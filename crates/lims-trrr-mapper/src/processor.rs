@@ -119,6 +119,17 @@ pub async fn process_one<E: MessageSink>(
     let correlation = correlation_id_for_event(&values.correlation_id);
     let mapping_name = mapping.as_str();
 
+    if let Some(body_error) = &message.body_error {
+        tracing::error!(correlation_id = %values.correlation_id, "message body is unreadable: {body_error}");
+        return Disposition::DeadLetter {
+            reason: ENCODING_REASON.into(),
+            description: format!(
+                "Message body could not be read - CorrelationId: {}",
+                values.correlation_id
+            ),
+        };
+    }
+
     let Ok(body) = std::str::from_utf8(&message.body) else {
         tracing::error!(correlation_id = %values.correlation_id, "message body is not valid UTF-8");
         return Disposition::DeadLetter {
@@ -365,6 +376,22 @@ mod tests {
         let sink = bus.sender("mapped");
 
         let outcome = process_one(&message, &sink, SESSION, Mapping::Merge, &events()).await;
+
+        assert!(
+            matches!(outcome, Disposition::DeadLetter { ref reason, .. } if reason == "InvalidEncoding")
+        );
+        assert!(bus.all_sent("mapped").is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_amqp_body_is_dead_lettered_without_a_publish() {
+        let bus = FakeBus::new();
+        let mut message = inbound(&bus, A31);
+        message.body.clear();
+        message.body_error = Some("AMQP body could not be read as binary data".to_string());
+        let sink = bus.sender("mapped");
+
+        let outcome = process_one(&message, &sink, SESSION, Mapping::NhsIdUpdate, &events()).await;
 
         assert!(
             matches!(outcome, Disposition::DeadLetter { ref reason, .. } if reason == "InvalidEncoding")

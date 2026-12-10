@@ -447,6 +447,23 @@ Four layers, all required (see `spec/17-testing-and-quality.md`):
   asserts a known PII string does not appear in a rendered error.
 - Binaries use `anyhow` for context and exit non-zero with a single
   human-readable line.
+- **A refusal never names a thing the caller chose.** The same rule at the
+  HTTP edge: a 4xx body states what was wrong in fixed words (the REST
+  servers' faults already do, and the 413 interpolates only the configured
+  limit). The `roadmaps` API reached it as CHO-047 after a 422 echoed an
+  unknown key the caller had sent. Reviewed November 2026: two faults do
+  repeat a caller-chosen routing identifier, by wire contract
+  ([`spec/19`](spec/19-rest-servers.md) §11.1); every other refusal was
+  tested and does not.
+
+### Reviewing sibling DHCW repositories
+
+`roadmaps` (Python, TypeScript; a different product) was reviewed on
+2026-11-29 for practices that transfer. Adopted: the no-fixed-pause rule
+(`spec/17` §5.3) and the scheduled advisory run (§8.5). Considered and not
+adopted: OIDC sessions, tenancy, ADR-per-decision, and its agent
+retro/skill machinery, none of which this workspace has a use for;
+`AGENTS.md` and the spec-clause-per-defect habit already do that job here.
 
 ---
 
@@ -553,6 +570,12 @@ and each is specified in the relevant `spec/` section.
     value is normative here, so the two pages will not match. Flagged
     rather than silently reconciled. Recorded at
     `spec/14-buswatch.md` §7.2.1.
+14. **`lims-trrr-mapper` refuses multi-PID/multi-MRG messages in both `MERGE` and `NHS_ID_UPDATE`.**
+    Python only rejected multiple `PID`/`MRG` segments on `MERGE` and scanned
+    all `PID-3` repetitions flatly on `NHS_ID_UPDATE`; Rust scopes `PID.3` to
+    `<PID>` and refuses `pid_segments > 1 || mrg_segments > 1` on both
+    mappings so an association never silently pairs one patient's LIMS id with
+    another patient's NHS number (`spec/09-transformers.md` §11.3, §11.6).
 
 ---
 

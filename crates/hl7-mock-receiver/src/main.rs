@@ -69,7 +69,10 @@ async fn run(local_offset_found: bool) -> ExitCode {
         }
     };
 
-    let telemetry = ihb_telemetry::otel::configure(&telemetry_config());
+    let telemetry = ihb_telemetry::otel::configure(&ihb_telemetry::otel::Config::from_env(
+        "hl7-mock-receiver",
+        "INFO",
+    ));
 
     // `spec/18-deployment.md` §4.3 — a configured CA bundle that cannot be
     // used stops the service here, rather than becoming a TLS failure in
@@ -174,24 +177,4 @@ async fn connect(config: &Config) -> Result<ihb_bus::live::LiveSender, ExitCode>
             tracing::error!(%error, queue = %config.egress_queue_name, "could not open the sender");
             ExitCode::FAILURE
         })
-}
-
-/// Telemetry configuration, read straight from the environment.
-fn telemetry_config() -> ihb_telemetry::otel::Config {
-    let read = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    };
-
-    ihb_telemetry::otel::Config {
-        service_name: read("OTEL_SERVICE_NAME")
-            .or_else(|| read("MICROSERVICE_ID"))
-            .unwrap_or_else(|| "hl7-mock-receiver".to_string()),
-        log_level: read("LOG_LEVEL").unwrap_or_else(|| "INFO".to_string()),
-        azure_log_level: read("AZURE_LOG_LEVEL").unwrap_or_else(|| "WARN".to_string()),
-        rust_log: read("RUST_LOG"),
-        connection_string: read("APPLICATIONINSIGHTS_CONNECTION_STRING"),
-    }
 }

@@ -694,4 +694,37 @@ mod tests {
 
         assert_eq!(status.kpis.total_active_messages, None);
     }
+
+    #[test]
+    fn a_flow_populates_its_pre_and_post_queue_pair_when_matched() {
+        // spec/15-dashboard.md §2.3.1a.
+        let paired = depths(&[
+            (
+                "local-phw-to-mpi-transformer-ingress",
+                QueueDepths::known(4, 1),
+            ),
+            ("local-phw-to-mpi-sender-ingress", QueueDepths::known(2, 0)),
+        ]);
+
+        let status = built(&paired, &[], true);
+        let phw = status.flows.iter().find(|f| f.id == "phw-to-mpi").unwrap();
+
+        assert!(phw.pre_queue.exists);
+        assert_eq!(
+            phw.pre_queue.name.as_deref(),
+            Some("local-phw-to-mpi-transformer-ingress")
+        );
+        assert_eq!(phw.pre_queue.active, 4);
+        assert_eq!(phw.pre_queue.dlq, 1);
+        assert_eq!(phw.pre_queue.health, "critical");
+
+        assert!(phw.post_queue.exists);
+        assert_eq!(
+            phw.post_queue.name.as_deref(),
+            Some("local-phw-to-mpi-sender-ingress")
+        );
+        assert_eq!(phw.post_queue.active, 2);
+        assert_eq!(phw.post_queue.dlq, 0);
+        assert_eq!(phw.post_queue.health, "healthy");
+    }
 }

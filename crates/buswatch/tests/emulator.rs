@@ -112,8 +112,9 @@ fn marker(label: &str) -> String {
         "BW{label}{}",
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|since| since.as_nanos() % 1_000_000)
-            .unwrap_or_default()
+            .expect("the clock is after the epoch")
+            .as_nanos()
+            % 1_000_000
     )
 }
 
@@ -282,7 +283,7 @@ async fn a_queue_that_does_not_exist_is_an_error_rather_than_a_panic() {
     let snapshot = reader.snapshot("local-inthub-no-such-queue", 25).await;
 
     assert!(snapshot.error.is_some(), "a missing queue read as fine");
-    assert!(snapshot.messages.is_empty());
+    assert!(snapshot.messages.is_empty(), "{:?}", snapshot.messages);
     assert_eq!(snapshot.queue, "local-inthub-no-such-queue");
 
     reader.close().await.expect("closed");

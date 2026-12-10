@@ -426,6 +426,117 @@ async fn an_allowed_structure_with_no_schema_is_a_500_configuration_fault() {
     server.stop().await;
 }
 
+// ---- A refusal never names what the caller chose --------------------------
+
+/// A string no fixture or fault message contains.
+const MARK: &str = "ZQXMARK7";
+
+// Two refusals repeat a caller-chosen routing identifier BY CONTRACT:
+// `Assigning authority '{a}' is not authorised` and `Unsupported HL7
+// message structure '{s}'` (spec/08 §3, spec/19 §9.5, §11.1). They are
+// exempt from the no-echo rule, and pinned here so that the exemption
+// is two named cases and cannot widen unnoticed.
+const ECHOED_BY_CONTRACT: [&str; 2] = ["authority value", "structure name"];
+
+#[tokio::test]
+async fn a_refusal_never_repeats_what_the_caller_chose() {
+    // spec/17 §6.1 and plan.md §7 "Errors": the same rule at the HTTP edge.
+    // The marker travels in every place a caller chooses: the path, a query
+    // key, a header name, an element name, a field value, the authority and
+    // the structure. Every refusal is checked, body and headers.
+    let server = start(SOAP_PROFILE, &[]).await;
+    let a = server.address;
+
+    let in_name = LIMS.replace("ns0:PID", &format!("ns0:{MARK}"));
+    let in_value = LIMS.replacen(
+        "<ns0:HD.1>328</ns0:HD.1>",
+        &format!("<ns0:HD.1>{MARK}</ns0:HD.1>"),
+        1,
+    );
+    let in_structure = LIMS.replace("ns0:ADT_A05", &format!("ns0:{MARK}"));
+    let in_text = LIMS.replacen("<ns0:MSH.10>", &format!("<ns0:MSH.10>{MARK}"), 1);
+    let header = format!(
+        "POST /soap HTTP/1.1\r\nHost: test\r\n{MARK}: {MARK}\r\nContent-Length: 8\r\nConnection: close\r\n\r\n<not-xml"
+    );
+
+    let cases: Vec<(&str, Answer)> = vec![
+        (
+            "unknown path",
+            request(a, "POST", &format!("/{MARK}"), b"<x/>").await,
+        ),
+        (
+            "query key",
+            request(a, "POST", &format!("/soap?{MARK}=1"), b"<not-xml").await,
+        ),
+        (
+            "bad method",
+            request(a, "DELETE", &format!("/soap?{MARK}"), b"").await,
+        ),
+        ("header name", raw(a, header.as_bytes()).await),
+        (
+            "malformed body",
+            request(a, "POST", "/soap", format!("<{MARK}").as_bytes()).await,
+        ),
+        (
+            "element name",
+            request(a, "POST", "/soap", in_name.as_bytes()).await,
+        ),
+        (
+            "authority value",
+            request(a, "POST", "/soap", in_value.as_bytes()).await,
+        ),
+        (
+            "structure name",
+            request(a, "POST", "/soap", in_structure.as_bytes()).await,
+        ),
+        (
+            "field text",
+            request(a, "POST", "/soap", in_text.as_bytes()).await,
+        ),
+    ];
+
+    for (what, answer) in &cases {
+        if ECHOED_BY_CONTRACT.contains(what) {
+            assert!(
+                answer.body.contains(MARK),
+                "{what}: the contract says this fault names the identifier: {}",
+                answer.body
+            );
+        }
+    }
+
+    let mut leaks = Vec::new();
+    for (what, answer) in &cases {
+        if !ECHOED_BY_CONTRACT.contains(what)
+            && answer.status >= 400
+            && (answer.body.contains(MARK) || answer.headers.contains(MARK))
+        {
+            leaks.push(format!("{what}: {} {}", answer.status, answer.body));
+        }
+    }
+    assert!(
+        leaks.is_empty(),
+        "a refusal repeated the marker:\n{}",
+        leaks.join("\n")
+    );
+
+    // The cases that should be refusals are refusals, so the loop above
+    // could not pass by every request succeeding.
+    for (what, answer) in &cases {
+        if matches!(
+            *what,
+            "unknown path" | "malformed body" | "element name" | "bad method"
+        ) {
+            assert!(
+                answer.status >= 400,
+                "{what} was not refused: {}",
+                answer.status
+            );
+        }
+    }
+    server.stop().await;
+}
+
 // ---- PIPELINE=hl7 through the same listener -------------------------------
 
 #[tokio::test]
@@ -504,5 +615,18 @@ async fn er7_posted_to_the_hl7_pipeline_is_forwarded_untouched() {
         server.bus.all_sent("egress-queue")[0].text().unwrap(),
         ER7_A28
     );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn health_endpoint_rejects_non_get_with_405() {
+    // spec/19-rest-servers.md §9 — any non-GET method on `/health` is `405`.
+    let server = start(RAW_PROFILE, &[]).await;
+    let get = request(server.address, "GET", "/health", b"").await;
+    assert_eq!(get.status, 200);
+
+    let post = request(server.address, "POST", "/health", b"").await;
+    assert_eq!(post.status, 405, "{}", post.body);
+    assert_eq!(post.body, "{\"detail\":\"Method Not Allowed\"}");
     server.stop().await;
 }

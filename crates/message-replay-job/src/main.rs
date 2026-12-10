@@ -53,6 +53,7 @@ fn main() -> ExitCode {
 }
 
 /// This job's configuration (`spec/02-configuration.md` §7.2).
+#[derive(Debug)]
 struct Config {
     /// `REPLAY_BATCH_ID` — the one batch this execution replays (§1.2).
     batch_id: Uuid,
@@ -64,24 +65,23 @@ struct Config {
     batch_size: i32,
     /// `PRIORITY_QUEUE_NAME` — where replayed messages go.
     priority_queue_name: String,
-    /// `SERVICE_BUS_CONNECTION_STRING`.
-    connection_string: Option<ihb_config::Secret>,
-    /// `SERVICE_BUS_NAMESPACE`.
-    namespace: Option<String>,
+    /// Resolved Service Bus endpoint (connection string or namespace).
+    endpoint: Endpoint,
     /// The database settings of `spec/12-message-store.md` §5.
     sql: SqlConfig,
 }
 
-/// `REPLAY_BATCH_SIZE`: positive, or a startup failure; blank is the default.
+/// `REPLAY_BATCH_SIZE`: positive `i32`, or a startup failure; blank is the default.
 ///
 /// `spec/02-configuration.md` §7.2. The Python rejects zero too
 /// (`app_config.py`, `_read_replay_batch_size`): a zero-row page would
 /// fetch nothing and exit 0 as "complete", which is the worst possible
-/// answer for a replay.
-fn replay_batch_size(reader: &mut Reader) -> usize {
+/// answer for a replay. Out-of-range values (`> i32::MAX`) are refused
+/// rather than clamped (`spec/02-configuration.md` §1.6, `AGENTS.md`).
+fn replay_batch_size(reader: &mut Reader) -> i32 {
     reader
-        .optional_positive_integer("REPLAY_BATCH_SIZE")
-        .unwrap_or(100_usize)
+        .optional_positive_integer::<i32>("REPLAY_BATCH_SIZE")
+        .unwrap_or(100_i32)
 }
 
 /// Read everything, reporting every problem at once
@@ -92,8 +92,11 @@ fn replay_batch_size(reader: &mut Reader) -> usize {
 /// Every unusable variable, together; a `REPLAY_BATCH_ID` that is not a
 /// UUID is among them (§7.2 of that spec).
 fn config() -> Result<Config, ihb_config::ConfigErrors> {
-    let mut reader = Reader::from_env();
+    config_from(Reader::from_env())
+}
 
+/// Parse configuration from an explicit [`Reader`], accumulated for §1.4.
+fn config_from(mut reader: Reader) -> Result<Config, ihb_config::ConfigErrors> {
     // §7.2 — a value that is not a UUID is a startup failure. A job pointed
     // at a batch that cannot exist would report "nothing to replay" and
     // exit 0, which is the worst possible answer.
@@ -101,19 +104,32 @@ fn config() -> Result<Config, ihb_config::ConfigErrors> {
     let priority_queue_name = reader.required_string("PRIORITY_QUEUE_NAME");
     let batch_size = replay_batch_size(&mut reader);
 
-    let sql = SqlConfig::read(&mut reader)?;
-
-    let config = Config {
-        batch_id,
-        batch_size: i32::try_from(batch_size).unwrap_or(i32::MAX),
-        priority_queue_name,
-        connection_string: reader.optional_secret("SERVICE_BUS_CONNECTION_STRING"),
-        namespace: reader.optional_string("SERVICE_BUS_NAMESPACE"),
-        sql,
+    let connection_string = reader.optional_secret("SERVICE_BUS_CONNECTION_STRING");
+    let namespace = reader.optional_string("SERVICE_BUS_NAMESPACE");
+    let resolved_endpoint = match Endpoint::from_config(
+        connection_string.as_ref().map(ihb_config::Secret::expose),
+        namespace.as_deref(),
+    ) {
+        Ok(endpoint) => Some(endpoint),
+        Err(error) => {
+            reader.conflict(error.to_string());
+            None
+        }
     };
 
+    let sql = SqlConfig::read(&mut reader)?;
     reader.finish()?;
-    Ok(config)
+
+    // Unreachable None: `Err` above recorded a conflict on `reader`, so `finish()` exited early.
+    let endpoint = resolved_endpoint.unwrap_or_else(|| Endpoint::Namespace(String::new()));
+
+    Ok(Config {
+        batch_id,
+        batch_size,
+        priority_queue_name,
+        endpoint,
+        sql,
+    })
 }
 
 /// Everything after the runtime exists.
@@ -135,7 +151,9 @@ async fn run() -> ExitCode {
     // The outcome is not inspected here: this is a batch job, and
     // `spec/04-observability.md` §6.2 makes a telemetry failure non-fatal,
     // so there is nothing to branch on.
-    let _telemetry = ihb_telemetry::otel::configure(&telemetry_config());
+    let _telemetry = ihb_telemetry::otel::configure(
+        &ihb_telemetry::otel::Config::from_env_standalone("message_replay_job", "INFO"),
+    );
 
     // `spec/18-deployment.md` §4.3 — a configured CA bundle that cannot be
     // used stops the service here, rather than becoming a TLS failure in
@@ -151,21 +169,7 @@ async fn run() -> ExitCode {
         "message-replay-job starting"
     );
 
-    let endpoint = match Endpoint::from_config(
-        config
-            .connection_string
-            .as_ref()
-            .map(ihb_config::Secret::expose),
-        config.namespace.as_deref(),
-    ) {
-        Ok(endpoint) => endpoint,
-        Err(error) => {
-            tracing::error!(%error, "Service Bus is not configured");
-            return ExitCode::FAILURE;
-        }
-    };
-
-    let bus = match LiveBus::connect(&endpoint).await {
+    let bus = match LiveBus::connect(&config.endpoint).await {
         Ok(bus) => bus,
         Err(error) => {
             tracing::error!(%error, "could not reach Service Bus");
@@ -173,6 +177,15 @@ async fn run() -> ExitCode {
         }
     };
 
+    let outcome = run_with_bus(&bus, &config).await;
+    if let Err(error) = bus.close().await {
+        tracing::warn!(%error, "Service Bus client did not close cleanly");
+    }
+    outcome
+}
+
+/// Execute the fetch-send-mark loop against `bus` so callers close `bus` on every exit.
+async fn run_with_bus(bus: &LiveBus, config: &Config) -> ExitCode {
     let sink = match bus.sender(&config.priority_queue_name).await {
         Ok(sender) => sender,
         Err(error) => {
@@ -181,7 +194,7 @@ async fn run() -> ExitCode {
         }
     };
 
-    let mut sql = SqlConnection::new(config.sql);
+    let mut sql = SqlConnection::new(config.sql.clone());
     let mut page_number = 0_usize;
 
     // §1.3 — fetch, send, mark, repeat, until a fetch returns nothing.
@@ -230,32 +243,26 @@ async fn run() -> ExitCode {
     }
 }
 
-/// Telemetry configuration, read straight from the environment.
-///
-/// Outside the validated [`config`] so telemetry is up before the rest of
-/// the configuration can fail, and a bad value there can be logged.
-fn telemetry_config() -> ihb_telemetry::otel::Config {
-    let read = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    };
-
-    ihb_telemetry::otel::Config {
-        service_name: read("OTEL_SERVICE_NAME").unwrap_or_else(|| "message_replay_job".to_string()),
-        log_level: read("LOG_LEVEL").unwrap_or_else(|| "INFO".to_string()),
-        azure_log_level: read("AZURE_LOG_LEVEL").unwrap_or_else(|| "WARN".to_string()),
-        rust_log: read("RUST_LOG"),
-        connection_string: read("APPLICATIONINSIGHTS_CONNECTION_STRING"),
-    }
-}
-
 #[cfg(test)]
 // Tests may unwrap: a panic is the failure report.
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    fn minimal_pairs() -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("REPLAY_BATCH_ID", "550e8400-e29b-41d4-a716-446655440000"),
+            ("PRIORITY_QUEUE_NAME", "local-inthub-priority-messagequeue"),
+            (
+                "SERVICE_BUS_CONNECTION_STRING",
+                "Endpoint=sb://localhost;SharedAccessKeyName=k;SharedAccessKey=SECRET_SB_NEEDLE;UseDevelopmentEmulator=true",
+            ),
+            ("SQL_SERVER", "127.0.0.1"),
+            ("SQL_DATABASE", "IntegrationHub"),
+            ("SQL_USERNAME", "sa"),
+            ("MSSQL_SA_PASSWORD", "SECRET_SQL_NEEDLE"),
+        ]
+    }
 
     #[test]
     fn a_blank_batch_size_is_the_default_of_one_hundred() {
@@ -277,9 +284,39 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_size_above_i32_max_is_rejected_not_clamped() {
+        // spec/02-configuration.md §1.6 and AGENTS.md.
+        let mut pairs = minimal_pairs();
+        pairs.push(("REPLAY_BATCH_SIZE", "5000000000"));
+        let errors = config_from(Reader::from_pairs(pairs)).unwrap_err();
+        assert!(errors.to_string().contains("REPLAY_BATCH_SIZE"), "{errors}");
+    }
+
+    #[test]
     fn a_positive_batch_size_is_used() {
         let mut reader = Reader::from_pairs([("REPLAY_BATCH_SIZE", "25")]);
         assert_eq!(replay_batch_size(&mut reader), 25);
         reader.finish().unwrap();
+    }
+
+    #[test]
+    fn invalid_uuid_and_missing_fields_are_accumulated() {
+        // spec/02-configuration.md §1.4, §2.1.1, §7.2.
+        let errors =
+            config_from(Reader::from_pairs([("REPLAY_BATCH_ID", "not-a-uuid")])).unwrap_err();
+        let rendered = errors.to_string();
+        assert!(rendered.contains("REPLAY_BATCH_ID"), "{rendered}");
+        assert!(rendered.contains("PRIORITY_QUEUE_NAME"), "{rendered}");
+        assert!(rendered.contains("SQL_SERVER"), "{rendered}");
+        assert!(rendered.contains("Service Bus"), "{rendered}");
+    }
+
+    #[test]
+    fn debug_output_redacts_secrets() {
+        // spec/02-configuration.md §10.4.
+        let cfg = config_from(Reader::from_pairs(minimal_pairs())).unwrap();
+        let debug = format!("{cfg:?}");
+        assert!(!debug.contains("SECRET_SB_NEEDLE"), "{debug}");
+        assert!(!debug.contains("SECRET_SQL_NEEDLE"), "{debug}");
     }
 }

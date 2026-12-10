@@ -22,6 +22,9 @@
 //! podman compose -f local/docker-compose.yml up -d
 //! MSSQL_SA_PASSWORD=... cargo test -p message-replay-job --features sqlserver
 //! ```
+//!
+//! Optional overrides when SQL Edge is published elsewhere: `MSSQL_TEST_HOST`
+//! (default `127.0.0.1`) and `MSSQL_TEST_PORT` (default `1433`).
 
 #![cfg(feature = "sqlserver")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -55,6 +58,28 @@ const DATABASE: &str = "IntegrationHub";
 /// `CREATE DATABASE` cannot run inside the database it creates.
 const BOOTSTRAP_DATABASE: &str = "master";
 
+/// Host for the SQL Edge test container (`MSSQL_TEST_HOST`, default `127.0.0.1`).
+fn test_host() -> String {
+    std::env::var("MSSQL_TEST_HOST")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "127.0.0.1".to_string())
+}
+
+/// TCP port for the SQL Edge test container (`MSSQL_TEST_PORT`, default `1433`).
+fn test_port() -> u16 {
+    std::env::var("MSSQL_TEST_PORT")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map_or(1433, |value| {
+            value
+                .parse::<u16>()
+                .expect("MSSQL_TEST_PORT must be a valid port")
+        })
+}
+
 /// A connection to `master`, for applying the schema.
 ///
 /// The schema's first statement is `CREATE DATABASE IntegrationHub`, which
@@ -62,10 +87,13 @@ const BOOTSTRAP_DATABASE: &str = "master";
 fn bootstrap_connection() -> SqlConnection {
     let password = std::env::var("MSSQL_SA_PASSWORD")
         .expect("MSSQL_SA_PASSWORD; see this file's documentation");
+    let host = test_host();
+    let port = test_port().to_string();
 
     SqlConnection::new(
         SqlConfig::from_pairs([
-            ("SQL_SERVER", "127.0.0.1"),
+            ("SQL_SERVER", host.as_str()),
+            ("SQL_PORT", port.as_str()),
             ("SQL_DATABASE", BOOTSTRAP_DATABASE),
             ("SQL_USERNAME", "sa"),
             ("MSSQL_SA_PASSWORD", password.as_str()),
@@ -80,10 +108,13 @@ fn bootstrap_connection() -> SqlConnection {
 fn connection() -> SqlConnection {
     let password = std::env::var("MSSQL_SA_PASSWORD")
         .expect("MSSQL_SA_PASSWORD; see this file's documentation");
+    let host = test_host();
+    let port = test_port().to_string();
 
     SqlConnection::new(
         SqlConfig::from_pairs([
-            ("SQL_SERVER", "127.0.0.1"),
+            ("SQL_SERVER", host.as_str()),
+            ("SQL_PORT", port.as_str()),
             ("SQL_DATABASE", DATABASE),
             ("SQL_USERNAME", "sa"),
             ("MSSQL_SA_PASSWORD", password.as_str()),

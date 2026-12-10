@@ -5,8 +5,8 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use http_body_util::{BodyExt, Full};
-use hyper::body::{Bytes, Incoming};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::CONTENT_TYPE;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
@@ -61,6 +61,12 @@ where
 
             () = watcher.wait() => break,
 
+            Some(joined) = connections.join_next(), if !connections.is_empty() => {
+                if let Err(error) = joined {
+                    tracing::warn!(%error, "connection task panicked");
+                }
+            }
+
             accepted = listener.accept() => match accepted {
                 Ok((stream, peer)) => {
                     let receiver = Arc::clone(&receiver);
@@ -88,6 +94,34 @@ where
     Ok(())
 }
 
+/// Maximum request body size buffered by the mock receiver
+/// (`spec/11-mock-receivers.md` §1.2, §2.7).
+pub const MAX_REQUEST_BYTES: usize = 16_777_216;
+
+/// Reject a request whose body exceeded [`MAX_REQUEST_BYTES`].
+fn payload_too_large(is_process_message: bool) -> Response<Full<Bytes>> {
+    if is_process_message {
+        fhir_response(&crate::fhir::MockResponse {
+            status: 413,
+            body: Some(crate::fhir::operation_outcome(
+                "error",
+                "too-costly",
+                "Request body exceeds maximum size",
+            )),
+            headers: vec![],
+        })
+    } else {
+        respond(
+            crate::soap::Version::OneOne,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            fault(
+                crate::soap::Version::OneOne,
+                "Request body exceeds maximum size",
+            ),
+        )
+    }
+}
+
 /// Answer one request.
 ///
 /// # Errors
@@ -98,6 +132,21 @@ async fn handle<S: MessageSink>(
     request: Request<Incoming>,
     receiver: Arc<Receiver<S>>,
 ) -> Result<Response<Full<Bytes>>, std::convert::Infallible> {
+    handle_with_limit(request, receiver, MAX_REQUEST_BYTES).await
+}
+
+/// Answer one request with a caller-supplied body cap (`MAX_REQUEST_BYTES` in production).
+async fn handle_with_limit<S, B>(
+    request: Request<B>,
+    receiver: Arc<Receiver<S>>,
+    max_request_bytes: usize,
+) -> Result<Response<Full<Bytes>>, std::convert::Infallible>
+where
+    S: MessageSink,
+    B: Body + Send + 'static,
+    B::Data: Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     // §3.10 — the Promptly mock lives beside the SOAP endpoint.
     let path = request.uri().path().to_string();
     let is_process_message =
@@ -121,8 +170,22 @@ async fn handle<S: MessageSink>(
         return Ok(fhir_response(&result));
     }
 
-    let collected = match request.into_body().collect().await {
+    let collected = match Limited::new(request.into_body(), max_request_bytes)
+        .collect()
+        .await
+    {
         Ok(collected) => collected.to_bytes(),
+        Err(error)
+            if error
+                .downcast_ref::<http_body_util::LengthLimitError>()
+                .is_some() =>
+        {
+            tracing::warn!(
+                max_request_bytes,
+                "request body exceeds maximum size; rejecting"
+            );
+            return Ok(payload_too_large(is_process_message));
+        }
         Err(error) => {
             tracing::warn!(%error, "could not read the request body");
             Bytes::new()
@@ -268,4 +331,46 @@ fn fhir_response(result: &crate::fhir::MockResponse) -> Response<Full<Bytes>> {
         *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
         response
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ihb_bus::fake::FakeSender;
+
+    fn empty_receiver() -> Arc<Receiver<FakeSender>> {
+        Arc::new(Receiver {
+            sink: None,
+            session_id: None,
+            fhir: crate::fhir::FhirMock::new(),
+        })
+    }
+
+    #[tokio::test]
+    async fn oversized_soap_and_fhir_bodies_return_413() {
+        // spec/11-mock-receivers.md §1.2, §2.7.
+        let soap_req = Request::builder()
+            .method("POST")
+            .uri("/soap")
+            .body(Full::new(Bytes::from(vec![b'a'; 64])))
+            .unwrap();
+        let soap_resp = handle_with_limit(soap_req, empty_receiver(), 32)
+            .await
+            .unwrap();
+        assert_eq!(soap_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let soap_body = soap_resp.into_body().collect().await.unwrap().to_bytes();
+        assert!(String::from_utf8_lossy(&soap_body).contains("Fault"));
+
+        let fhir_req = Request::builder()
+            .method("POST")
+            .uri("/fhir/r4/$process-message")
+            .body(Full::new(Bytes::from(vec![b'b'; 64])))
+            .unwrap();
+        let fhir_resp = handle_with_limit(fhir_req, empty_receiver(), 32)
+            .await
+            .unwrap();
+        assert_eq!(fhir_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let fhir_body = fhir_resp.into_body().collect().await.unwrap().to_bytes();
+        assert!(String::from_utf8_lossy(&fhir_body).contains("OperationOutcome"));
+    }
 }

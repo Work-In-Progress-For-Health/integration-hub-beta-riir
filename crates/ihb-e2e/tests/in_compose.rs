@@ -791,23 +791,47 @@ fn sql_password() -> String {
         .expect("local/.secrets sets MSSQL_SA_PASSWORD")
 }
 
+/// The SQL Server host to inspect (`MSSQL_TEST_HOST`, defaulting to `127.0.0.1`).
+fn sql_host() -> String {
+    std::env::var("MSSQL_TEST_HOST")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "127.0.0.1".to_string())
+}
+
+/// The SQL Server port to inspect (`MSSQL_TEST_PORT`, defaulting to `1433`).
+fn sql_port() -> u16 {
+    std::env::var("MSSQL_TEST_PORT")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map_or(1433, |value| {
+            value
+                .parse::<u16>()
+                .expect("MSSQL_TEST_PORT must be a valid u16 port")
+        })
+}
+
 /// A raw client to the compose stack's SQL, retried until it will log in
 /// (the port opens before the server accepts a login, as the emulator's does).
 async fn sql_client(
     database: &str,
 ) -> tiberius::Client<tokio_util::compat::Compat<tokio::net::TcpStream>> {
     use tokio_util::compat::TokioAsyncWriteCompatExt;
+    let host = sql_host();
+    let port = sql_port();
     let started = Instant::now();
     loop {
         let mut config = tiberius::Config::new();
-        config.host("127.0.0.1");
-        config.port(1433);
+        config.host(&host);
+        config.port(port);
         config.database(database);
         config.encryption(tiberius::EncryptionLevel::NotSupported);
         config.authentication(tiberius::AuthMethod::sql_server("sa", sql_password()));
         config.trust_cert();
         let attempt = async {
-            let stream = TcpStream::connect("127.0.0.1:1433").await.ok()?;
+            let stream = TcpStream::connect((host.as_str(), port)).await.ok()?;
             stream.set_nodelay(true).ok()?;
             tiberius::Client::connect(config, stream.compat_write())
                 .await

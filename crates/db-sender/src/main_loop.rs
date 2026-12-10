@@ -41,26 +41,12 @@ pub async fn run(default_service: &str) -> ExitCode {
         }
     };
 
-    let read = |name: &str, default: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| default.to_string())
-    };
-    let telemetry = ihb_telemetry::otel::configure(&ihb_telemetry::otel::Config {
-        service_name: read("OTEL_SERVICE_NAME", &config.microservice_id),
+    let telemetry = ihb_telemetry::otel::configure(&ihb_telemetry::otel::Config::from_env(
+        &config.microservice_id,
         // INFO, unlike the transformers' ERROR: upstream `db_sender` logs
         // at INFO by default.
-        log_level: read("LOG_LEVEL", "INFO"),
-        azure_log_level: read("AZURE_LOG_LEVEL", "WARN"),
-        rust_log: std::env::var("RUST_LOG")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-        connection_string: std::env::var("APPLICATIONINSIGHTS_CONNECTION_STRING")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-    });
+        "INFO",
+    ));
 
     // `spec/18-deployment.md` §4.3.
     if !ihb_tls::startup_check() {

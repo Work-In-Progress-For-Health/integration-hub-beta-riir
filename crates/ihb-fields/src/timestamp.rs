@@ -82,3 +82,31 @@ fn format_hl7(at: OffsetDateTime) -> String {
     at.format(&HL7)
         .unwrap_or_else(|_| "19700101000000".to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use time::macros::datetime;
+
+    use super::*;
+
+    #[test]
+    fn format_hl7_uses_fourteen_digits_without_zone_or_separators() {
+        // spec/07-hl7-server.md §4 (MSH-7) and spec/index.md §0.7:
+        // local wall-clock time formatted %Y%m%d%H%M%S, zero-padded with no offset.
+        assert_eq!(
+            format_hl7(datetime!(2026-07-04 09:05:03 UTC)),
+            "20260704090503"
+        );
+        assert_eq!(
+            format_hl7(datetime!(2026-01-09 00:08:07 +01:00)),
+            "20260109000807"
+        );
+    }
+
+    #[test]
+    fn timestamp_returns_fourteen_ascii_digits() {
+        let now = timestamp();
+        assert_eq!(now.len(), 14, "{now}");
+        assert!(now.bytes().all(|b| b.is_ascii_digit()), "{now}");
+    }
+}

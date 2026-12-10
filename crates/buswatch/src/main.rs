@@ -78,7 +78,9 @@ async fn run() -> ExitCode {
         }
     };
 
-    let telemetry = ihb_telemetry::otel::configure(&telemetry_config());
+    let telemetry = ihb_telemetry::otel::configure(
+        &ihb_telemetry::otel::Config::from_env_standalone("buswatch", "INFO"),
+    );
 
     // `spec/18-deployment.md` §4.3 — a configured CA bundle that cannot be
     // used stops the service here, rather than becoming a TLS failure in
@@ -126,7 +128,7 @@ async fn run() -> ExitCode {
         "buswatch starting"
     );
 
-    let endpoint = match Endpoint::from_config(Some(&config.connection_string), None) {
+    let endpoint = match Endpoint::from_config(Some(config.connection_string.expose()), None) {
         Ok(endpoint) => endpoint,
         Err(error) => {
             tracing::error!(%error, "Service Bus is not configured");
@@ -192,27 +194,5 @@ async fn run() -> ExitCode {
             tracing::error!(%error, "buswatch stopped with an error");
             ExitCode::FAILURE
         }
-    }
-}
-
-/// Telemetry settings, read from the environment.
-///
-/// A failure here is not a startup failure: BusWatch is a developer tool,
-/// and refusing to start because a trace exporter is misconfigured helps
-/// nobody.
-fn telemetry_config() -> ihb_telemetry::otel::Config {
-    let read = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    };
-
-    ihb_telemetry::otel::Config {
-        service_name: read("OTEL_SERVICE_NAME").unwrap_or_else(|| "buswatch".to_string()),
-        log_level: read("LOG_LEVEL").unwrap_or_else(|| "INFO".to_string()),
-        azure_log_level: read("AZURE_LOG_LEVEL").unwrap_or_else(|| "WARN".to_string()),
-        rust_log: read("RUST_LOG"),
-        connection_string: read("APPLICATIONINSIGHTS_CONNECTION_STRING"),
     }
 }

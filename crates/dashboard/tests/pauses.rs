@@ -261,3 +261,54 @@ async fn the_alarm_page_links_to_the_pauses_and_counts_them() {
     assert!(page.contains("1 paused / 0 scheduled"), "{page}");
     assert!(page.contains("/alarms/pauses"));
 }
+
+#[tokio::test]
+async fn rule_pauses_render_outgoing_and_unknown_workflow_options_and_reject_bad_json() {
+    // spec/15-dashboard.md §10.2.
+    let store = InMemory::new();
+    rule(&store, Partition::Alarm2, "legacy-out", "legacy-flow");
+    let app = app(store);
+
+    let (status, options) = app.get_json("/api/alarm-pauses/options").await;
+    assert_eq!(status, StatusCode::OK, "{options}");
+    assert!(
+        options["flow_options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["id"] == "legacy-flow"),
+        "{options}"
+    );
+    assert_eq!(
+        options["rule_options"][0]["label"],
+        "Outgoing: legacy-out name"
+    );
+
+    let body = create_body(serde_json::json!({
+        "scope_type": "rule",
+        "targets": [{"alarm_type": "alarm2", "rule_id": "legacy-out"}],
+    }));
+    let (status, created) = app.json_request("POST", "/api/alarm-pauses", &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    let (_, listed) = app.get_json("/api/alarm-pauses").await;
+    assert_eq!(
+        listed["groups"]["active"][0]["target_labels"][0],
+        "Outgoing: legacy-out name"
+    );
+
+    let (status, page) = app.get("/alarms/pauses").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("Outgoing: legacy-out name"), "{page}");
+
+    let (status, invalid) = app
+        .send(
+            "POST",
+            "/api/alarm-pauses",
+            Some("application/json"),
+            b"{bad".to_vec(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
+    assert!(invalid.contains("Expected a JSON object."), "{invalid}");
+}

@@ -97,10 +97,10 @@ changing those emulator-backed tests, which need a broker (`01-architecture.md`
 
 ## Known pre-existing gate failures (not caused by this work)
 
-`cargo clippy --workspace --all-targets -- -D warnings` fails on the
-current toolchain (1.99) with `assert!(x.is_empty())` lints in
-`ihb-bus` (`fake.rs`) and `ihb-transformer` (`tests/runtime.rs`). Confirmed
-on a clean tree by stashing this change.
+*(Resolved: those `assert_is_empty` lints and the later `--all-features`
+Clippy lints in `db-sender`, `message-store-service` and `buswatch` are fixed,
+so `cargo clippy --workspace --all-targets --all-features -- -D warnings` passes
+cleanly.)*
 
 ## Port of `9e797ac..HEAD`: lookup service, PIMS and style leftovers
 
@@ -152,7 +152,7 @@ touched crates were. `spUpdateIdentifier`'s parameter widths are unknown, so
 
 | Upstream | Rust | Spec |
 | --- | --- | --- |
-| New `transformers/lims_trrr_mapper` (two instances: NHS-ID update and merge) | New crate **`lims-trrr-mapper`** (library and binary): `mapping` (`#458`'s `trrr.rs`, moved out of `db-sender`, plus `to_json`), `msh` (copy of `db-sender`'s), `processor`, `main_loop`. Registered in the workspace, the `xtask` member list, and `pipeline-ado/limstrrrmapperrust-build.yml` plus its `build-apps.yml` stage (ACR name `limstrrrmapper`, as upstream). 35 unit and 6 doc tests. **Deviation:** `WORKFLOW_ID`, `MICROSERVICE_ID`, `HEALTH_BOARD`, `PEER_SERVICE` are required (upstream defaults them) | `09` §11 |
+| New `transformers/lims_trrr_mapper` (two instances: NHS-ID update and merge) | New crate **`lims-trrr-mapper`** (library and binary): `mapping` (`#458`'s `trrr.rs`, moved out of `db-sender`, plus `to_json`), `msh` (shared in `ihb_fields::msh`), `processor`, `main_loop`. Registered in the workspace, the `xtask` member list, and `pipeline-ado/limstrrrmapperrust-build.yml` plus its `build-apps.yml` stage (ACR name `limstrrrmapper`, as upstream). 35 unit and 6 doc tests. **Deviation:** `WORKFLOW_ID`, `MICROSERVICE_ID`, `HEALTH_BOARD`, `PEER_SERVICE` are required (upstream defaults them) | `09` §11 |
 | `db_sender_trrr`: body is the mapper's JSON (`request_payload.py`), one procedure `dbo.spProcessIdUpdate` for both types, logs by `MessageControlId`/`MessageType` properties | `db-sender`: `trrr.rs` is now `parse_request` (`InvalidPayload`); `ProcedureType::Trrr` carries no mapping; `TRRR_MAPPING_TYPE` and `db_sender_trrr_merge` removed; default procedure `dbo.spProcessIdUpdate`; `processor::trrr_log_info` stands in for the MSH. The `#458` mapping tests moved to the new crate | `10` §7.10 |
 | Per-board TRRR senders ABMU/ABHB/BCU/CT/CAV/HD, board subscriptions, `lims-to-trrr-update/-merge/-mllp` profiles | Topic `local-inthub-lims-trrr-mapped` with six session subscriptions; the two LIMS subscriptions renamed `…-lims-trrr-nhsid-mapper-sub` / `…-merge-mapper-sub`; `lims-trrr-{nhsid,merge}-mapper.env`, `trrr-<board>-dbsender.env`; services `lims-trrr-*-mapper`, `trrr-<board>-dbsender`; profiles as upstream (the emulator's connection quota); `lims-trrr-hl7-sender` moved to `lims-to-trrr-mllp`; `sql/init-clinical-results-db.sql` now defines `dbo.spProcessIdUpdate` and drops the old procedures. `trrr-dbsender.env`, `trrr-merge-dbsender.env` deleted | `09` §11.2, `10` §7.10 |
 | Release entries, `pr-validation`/`code-coverage` additions, unittest conversion | Not applicable: no `release-apps.yml` here; the gate covers the workspace; the board senders use the one `dbsender` image | none |
@@ -165,5 +165,9 @@ touched crates were. `spUpdateIdentifier`'s parameter widths are unknown, so
 - `ihb-bus --features emulator`: 8 of 8 pass (506 s).
 - The A40 envelope was the old CAV merge sample with `MSH-3` and both identifiers' authority set to `328`, since this repository has no LIMS A40 sample.
 
-**Still not run:** `ihb-sql` and `db-sender` `--features sqlserver`, which hardcode `127.0.0.1:1433` (here another container's port, so they were not pointed at it); anything against real Azure Service Bus or Log Analytics (no credentials); the dashboard's new KQL.
+**Still not run:** `ihb-sql`, `message-store-service`, `message-replay-job` and
+`db-sender` `--features sqlserver` against a live database (`MSSQL_TEST_HOST` /
+`MSSQL_TEST_PORT` and `SQL_PORT` on `ihb-sql` now allow pointing them at a
+non-1433 port when port 1433 is occupied); anything against real Azure Service
+Bus or Log Analytics (no credentials); the dashboard's new KQL.
 

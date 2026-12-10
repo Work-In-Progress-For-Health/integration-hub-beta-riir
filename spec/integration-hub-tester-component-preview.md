@@ -224,8 +224,9 @@ their descriptions.
 §6.2 `integration-hub-tester samples <id>` lists a plugin's samples.
 
 §6.3 `integration-hub-tester run <id> [--sample NAME | --file PATH]` reads
-the input from the sample, the file, or standard input, in that order of
-precedence. `NAME` matches a sample case-insensitively, exactly or as a
+the input from `--sample`, from `--file`, or from standard input when neither
+is given; passing both `--sample` and `--file` is a usage error (exit `2`,
+§6.5). `NAME` matches a sample case-insensitively, exactly or as a
 unique substring.
 
 §6.4 `--output PATH` also writes the output text to `PATH`. Without it,

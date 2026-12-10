@@ -204,7 +204,11 @@ impl Phw {
         if has_segment(message, "PID") {
             copy_range(message, &mut out, "PID", 1, 28)?;
 
-            let source_death = read(message, "PID-29.1");
+            let source_death = if ihb_fields::is_explicit_null(message, "PID-29.1") {
+                crate::datetime::EXPLICIT_NULL.to_string()
+            } else {
+                read(message, "PID-29.1")
+            };
             if !source_death.trim().is_empty() {
                 let mapped = date_of_death(&source_death);
                 set(&mut out, "PID-29.1", &mapped)?;
@@ -317,21 +321,90 @@ fn copy_segment(source: &Message, target: &mut Message, name: &str) -> Result<()
 }
 
 /// Copy every segment this transformer does not map by name, in source
-/// order. Never fails: a copy error is logged as a warning (§4.6.1) and the
-/// segment is skipped, because the required mapping has already completed.
+/// order. Each occurrence of a repeating segment (e.g. `AL1`, `OBX`, `NK1`)
+/// is written to its corresponding occurrence in `target`.
 fn copy_other_segments(source: &Message, target: &mut Message) {
+    let mut occurrences: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     for segment in source.segments() {
-        let name = segment.name.clone();
-        if HANDLED.contains(&name.as_str()) {
+        if HANDLED.contains(&segment.name.as_str()) {
             continue;
         }
-        // A whole-segment copy, which `ihb_fields::copy` addresses
-        // repetition by repetition per §2.2.1.
-        if let Err(error) = copy_segment(source, target, &name) {
-            // §4.6.1's rule, which PHW inherits: the required mapping has
-            // already completed, so a non-specific segment must not fail
-            // the transform.
-            tracing::warn!(segment = %name, %error, "Error copying segment {name}: {error}");
+        let count = occurrences.entry(segment.name.clone()).or_insert(0);
+        let Some(occurrence) = count.checked_add(1) else {
+            continue;
+        };
+        *count = occurrence;
+
+        let mut fields = segment.fields.clone();
+        while fields
+            .last()
+            .is_some_and(|field| field.repetitions.is_empty())
+        {
+            fields.pop();
         }
+        if let Some(target_segment) = target.raw_mut().segment_at_mut(&segment.name, occurrence) {
+            target_segment.fields = fields;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeating_non_handled_segments_keep_every_occurrence() {
+        // spec/09-transformers.md §3 — all other segments keep source order and fields.
+        let er7 = "MSH|^~\\&|252|252|100|100|20250505232332||ADT^A28^ADT_A05|M1|P|2.5\r\
+                   EVN||20250505232332\r\
+                   PID|1||P1\r\
+                   AL1|1|DA|^PENICILLIN\r\
+                   AL1|2|FA|^PEANUTS";
+        let message = ihb_validation::parse(er7).unwrap();
+        let (out, _) = Phw::default().transform_reporting(&message).unwrap();
+        let rendered = out.to_er7();
+        assert!(rendered.contains("AL1|1|DA|^PENICILLIN"), "{rendered}");
+        assert!(rendered.contains("AL1|2|FA|^PEANUTS"), "{rendered}");
+    }
+
+    #[test]
+    fn inbound_explicit_null_in_pid_29_survives() {
+        // spec/09-transformers.md §2.2.2d, §3.6.
+        let er7 = "MSH|^~\\&|252|252|100|100|20250505232332||ADT^A31^ADT_A05|M1|P|2.5\r\
+                   EVN||20250505232332\r\
+                   PID|1||P1||||||||||||||||||||||||||\"\"";
+        let message = ihb_validation::parse(er7).unwrap();
+        let (out, applied) = Phw::default().transform_reporting(&message).unwrap();
+        assert_eq!(
+            applied.date_of_death.as_ref().map(|r| r.to.as_str()),
+            Some("\"\"")
+        );
+        assert!(out.to_er7().contains("|\"\""), "{}", out.to_er7());
+    }
+
+    #[test]
+    fn whitespace_only_pid_29_and_extra_subfields_are_dropped() {
+        // spec/09-transformers.md §3.6 row 1.
+        let ws = "MSH|^~\\&|252|252|100|100|20250505232332||ADT^A31^ADT_A05|M1|P|2.5\r\
+                  EVN||20250505232332\r\
+                  PID|1||P1||||||||||||||||||||||||||   |UK";
+        let (out_ws, applied_ws) = Phw::default()
+            .transform_reporting(&ihb_validation::parse(ws).unwrap())
+            .unwrap();
+        assert!(applied_ws.date_of_death.is_none());
+        assert_eq!(ihb_fields::read(&out_ws, "PID-29"), "");
+
+        let extra = "MSH|^~\\&|252|252|100|100|20250505232332||ADT^A31^ADT_A05|M1|P|2.5\r\
+                     EVN||20250505232332\r\
+                     PID|1||P1||||||||||||||||||||||||||20200101^EXTRA";
+        let (out_extra, _) = Phw::default()
+            .transform_reporting(&ihb_validation::parse(extra).unwrap())
+            .unwrap();
+        assert!(
+            !out_extra.to_er7().contains("EXTRA"),
+            "{}",
+            out_extra.to_er7()
+        );
     }
 }

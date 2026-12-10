@@ -44,7 +44,20 @@ pub async fn run<T: PayloadTransformer + 'static>(
         }
     };
 
-    let telemetry = ihb_telemetry::otel::configure(&telemetry_config(default_service));
+    run_with_config(transformer, config, default_service).await
+}
+
+/// Connect and run until shutdown using pre-validated configuration
+/// (`spec/02-configuration.md` §1.4).
+pub async fn run_with_config<T: PayloadTransformer + 'static>(
+    transformer: T,
+    config: Config,
+    default_service: &str,
+) -> ExitCode {
+    let telemetry = ihb_telemetry::otel::configure(&ihb_telemetry::otel::Config::from_env(
+        default_service,
+        "ERROR",
+    ));
 
     // `spec/18-deployment.md` §4.3 — a configured CA bundle that cannot be
     // used stops the service here, rather than becoming a TLS failure in
@@ -127,6 +140,14 @@ pub async fn run<T: PayloadTransformer + 'static>(
         }
         if ended_because == LoopEnd::Stopped || !watcher.is_running() {
             break;
+        }
+
+        if ended_because == LoopEnd::RebuildNeeded
+            && let Err(error) = bus.rebuild().await
+        {
+            tracing::error!(%error, "could not rebuild the Service Bus connection");
+            health.stop().await;
+            return ExitCode::FAILURE;
         }
 
         let Some(fresh) = reopen(&bus, &ingress, session.as_deref()).await else {
@@ -231,6 +252,8 @@ enum LoopEnd {
     Stopped,
     /// The session lock is gone; the receiver must be reopened.
     SessionLost,
+    /// The AMQP connection or link broke; rebuild the bus before reopening.
+    RebuildNeeded,
     /// Permanent Service Bus errors repeated; the health check must close
     /// (`spec/03-message-bus.md` §5.3.2).
     Unhealthy,
@@ -281,6 +304,10 @@ async fn receive_loop<T: PayloadTransformer, E: ihb_bus::sink::MessageSink>(
                 tracing::warn!(%error, "the session was lost; reopening the receiver");
                 return LoopEnd::SessionLost;
             }
+            Err(error) if error.needs_rebuild() => {
+                tracing::warn!(%error, "Service Bus connection needs rebuild; reopening receiver");
+                return LoopEnd::RebuildNeeded;
+            }
             Err(error) => {
                 tracing::error!(%error, "receive failed");
                 if permanent.failed(&error) {
@@ -315,37 +342,20 @@ async fn receive_loop<T: PayloadTransformer, E: ihb_bus::sink::MessageSink>(
             };
             if let Err(error) = receiver.settle(message, disposition).await {
                 tracing::error!(%error, "could not settle a message");
+                if error.needs_rebuild() {
+                    return LoopEnd::RebuildNeeded;
+                }
             }
         }
         for message in batch.iter().skip(outcomes.len()) {
             if let Err(error) = receiver.settle(message, Disposition::Deferred).await {
                 tracing::error!(%error, "could not abandon a message behind a failure");
+                if error.needs_rebuild() {
+                    return LoopEnd::RebuildNeeded;
+                }
             }
         }
     }
 
     LoopEnd::Stopped
-}
-
-/// Telemetry configuration, read straight from the environment, so that
-/// telemetry set-up does not depend on the rest of configuration parsing.
-fn telemetry_config(default_service: &str) -> ihb_telemetry::otel::Config {
-    let read = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    };
-
-    ihb_telemetry::otel::Config {
-        service_name: read("OTEL_SERVICE_NAME")
-            .or_else(|| read("MICROSERVICE_ID"))
-            .unwrap_or_else(|| default_service.to_string()),
-        // `spec/02-configuration.md` §5 — the Python's transformers
-        // defaulted to ERROR, unlike the servers' INFO.
-        log_level: read("LOG_LEVEL").unwrap_or_else(|| "ERROR".to_string()),
-        azure_log_level: read("AZURE_LOG_LEVEL").unwrap_or_else(|| "WARN".to_string()),
-        rust_log: read("RUST_LOG"),
-        connection_string: read("APPLICATIONINSIGHTS_CONNECTION_STRING"),
-    }
 }

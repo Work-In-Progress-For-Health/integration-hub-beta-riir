@@ -76,6 +76,12 @@ where
 
             () = watcher.wait() => break,
 
+            Some(joined) = connections.join_next(), if !connections.is_empty() => {
+                if let Err(error) = joined {
+                    tracing::warn!(%error, "connection task panicked");
+                }
+            }
+
             accepted = listener.accept() => match accepted {
                 Ok((stream, peer)) => {
                     let pipeline = std::sync::Arc::clone(&pipeline);
@@ -108,6 +114,10 @@ where
 }
 
 /// Serve one connection until it closes or misbehaves.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one read-frame-ack loop; its arms share the framer and the connection state"
+)]
 async fn handle_connection<E, S, M>(
     mut stream: TcpStream,
     pipeline: &Pipeline<E, S, M>,
@@ -126,12 +136,16 @@ where
     )
     .with_redaction(pipeline.config().redaction_enabled);
 
-    let mut framer = Framer::new().with_limit(limit);
+    // `hl7-2-mllp`'s internal 16 MiB default is disabled so `limit`
+    // (`MAX_MESSAGE_SIZE_BYTES`, 100 MiB by default per §6) always governs.
+    let mut framer = Framer::new().with_limit(usize::MAX);
     // The framer's buffer is not readable, and §2.3 needs the bytes that
     // accumulated in order to log the first thousand of them. This mirrors
-    // it: after every extraction it is trimmed to whatever the framer still
-    // holds, so the two stay in step without guessing at frame widths.
+    // it: after every extraction or skipped inter-frame whitespace it is
+    // trimmed to whatever the framer still holds, so the two stay in step
+    // without guessing at frame widths.
     let mut accumulated: Vec<u8> = Vec::new();
+    let mut saw_first_frame = false;
     let mut chunk = vec![0_u8; 8192];
 
     loop {
@@ -170,28 +184,40 @@ where
 
         // `read` never exceeds the buffer; a `Read` that says otherwise is an
         // error, not a panic (RCA-LEN-2).
-        let received = chunk
+        let mut received = chunk
             .get(..read)
             .ok_or_else(|| io::Error::other("a read reported more than the buffer"))?;
-        accumulated.extend_from_slice(received);
-
-        // §2.3 — checked before framing, so the limit is this server's
-        // rather than the framer's, and so the accumulated bytes are still
-        // here to be logged.
-        if accumulated.len() > limit {
-            report_oversize(&events, &accumulated, limit);
-            send_generic_nack(
-                &mut stream,
-                &format!(
-                    "Message size ({} bytes) exceeds maximum allowed size ({limit} bytes)",
-                    accumulated.len()
-                ),
-            )
-            .await;
-            return Ok(());
+        // §2.6.1 — ignore `<CR>`/`<LF>` between complete frames, while still
+        // rejecting leading junk before the first frame (`§2.4`).
+        if saw_first_frame && accumulated.is_empty() {
+            let ws = received
+                .iter()
+                .take_while(|b| matches!(**b, b'\r' | b'\n'))
+                .count();
+            received = received.get(ws..).unwrap_or(&[]);
+            if received.is_empty() {
+                continue;
+            }
         }
-
+        let was_empty = accumulated.is_empty();
+        let prev_ended_with_fs = accumulated.last().copied() == Some(0x1c);
+        accumulated.extend_from_slice(received);
         framer.push(received);
+
+        // `hl7_2_mllp::Framer::next_frame` scans the full buffer linearly per
+        // call. When mid-frame (`!was_empty`), only `<FS>` (0x1c), `<VT>` (0x0b),
+        // or the `<CR>` completing a trailing `<FS>` can change `Ok(None)`;
+        // otherwise `accumulated` cannot yield a frame or framing error yet, and
+        // we still enforce `limit` right away.
+        let need_frame_scan =
+            was_empty || prev_ended_with_fs || received.iter().any(|b| matches!(*b, 0x1c | 0x0b));
+        if !need_frame_scan {
+            if accumulated.len() > limit {
+                reject_oversize(&mut stream, &events, &accumulated, limit, accumulated.len()).await;
+                return Ok(());
+            }
+            continue;
+        }
 
         // §2.5 — every frame in this read gets its own reply. The Python
         // read until its buffer *ended* with <FS><CR> and so answered two
@@ -199,6 +225,7 @@ where
         loop {
             match framer.next_frame() {
                 Ok(Some(frame)) => {
+                    saw_first_frame = true;
                     // Keep `accumulated` aligned with what the framer still
                     // holds, which is exactly its tail.
                     // The framer cannot hold more than was read; if it claims
@@ -208,13 +235,49 @@ where
                         .len()
                         .checked_sub(framer.buffered())
                         .ok_or_else(|| io::Error::other("the framer holds more than was read"))?;
+
+                    // §2.3 — check framed wire size (`<VT>` + payload + `<FS><CR>`)
+                    // per frame so pipelined valid frames in one read never
+                    // trip the limit together.
+                    let framed_size = frame.len().checked_add(3);
+                    if framed_size.is_none_or(|size| size > limit) {
+                        let raw_frame = accumulated.get(..consumed).unwrap_or(&accumulated);
+                        let reported_size = framed_size.unwrap_or(raw_frame.len());
+                        reject_oversize(&mut stream, &events, raw_frame, limit, reported_size)
+                            .await;
+                        return Ok(());
+                    }
+
                     accumulated.drain(..consumed);
+                    // Drain any `<CR>`/`<LF>` separator before the next frame in the same read (§2.6.1).
+                    let inter_ws = accumulated
+                        .iter()
+                        .take_while(|b| matches!(**b, b'\r' | b'\n'))
+                        .count();
+                    if inter_ws > 0 {
+                        accumulated.drain(..inter_ws);
+                        framer = Framer::new().with_limit(usize::MAX);
+                        framer.push(&accumulated);
+                    }
 
                     if !serve_frame(&mut stream, pipeline, &events, &frame).await? {
                         return Ok(());
                     }
                 }
-                Ok(None) => break,
+                Ok(None) => {
+                    if accumulated.len() > limit {
+                        reject_oversize(
+                            &mut stream,
+                            &events,
+                            &accumulated,
+                            limit,
+                            accumulated.len(),
+                        )
+                        .await;
+                        return Ok(());
+                    }
+                    break;
+                }
                 Err(FramingError::LeadingBytes(count)) => {
                     // §2.4 — closed without a reply **and without an
                     // event**. This is a peer speaking something that is
@@ -231,6 +294,24 @@ where
             }
         }
     }
+}
+
+/// Log an oversize failure and send a generic `AE` NACK (`spec/07-hl7-server.md` §2.3).
+async fn reject_oversize(
+    stream: &mut TcpStream,
+    events: &EventLogger,
+    bytes: &[u8],
+    limit: usize,
+    reported_size: usize,
+) {
+    report_oversize(events, bytes, limit, reported_size);
+    send_generic_nack(
+        stream,
+        &format!(
+            "Message size ({reported_size} bytes) exceeds maximum allowed size ({limit} bytes)"
+        ),
+    )
+    .await;
 }
 
 /// Run one frame through the pipeline and write whatever comes back.
@@ -311,12 +392,10 @@ async fn write_nack(stream: &mut TcpStream, nack: &str, code: &str) {
 }
 
 /// §2.3 — the log line and the event for an oversized message.
-fn report_oversize(events: &EventLogger, accumulated: &[u8], limit: usize) {
-    let size = accumulated.len();
-
+fn report_oversize(events: &EventLogger, accumulated: &[u8], limit: usize, reported_size: usize) {
     // The wording is normative — operators match on it.
     tracing::error!(
-        "Message size ({size} bytes) exceeds maximum allowed size ({limit} bytes). \
+        "Message size ({reported_size} bytes) exceeds maximum allowed size ({limit} bytes). \
          Connection will be closed."
     );
 
@@ -324,7 +403,9 @@ fn report_oversize(events: &EventLogger, accumulated: &[u8], limit: usize) {
 
     events.log_message_failed(
         &partial,
-        &format!("Message size ({size} bytes) exceeds maximum allowed size ({limit} bytes)"),
+        &format!(
+            "Message size ({reported_size} bytes) exceeds maximum allowed size ({limit} bytes)"
+        ),
         Some(SIZE_LIMIT_EXCEEDED),
         None,
     );

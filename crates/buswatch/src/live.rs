@@ -191,9 +191,15 @@ impl LiveReader {
     /// Peek `limit` messages, with the session handling of §4.4.
     ///
     /// Peek does not lock or settle anything, so delivery counts and
-    /// visibility to the real consumers are unchanged (§1.1).
+    /// visibility to the real consumers are unchanged (§1.1). An idle
+    /// session-enabled entity with no available session returns `Ok(Vec::new())`
+    /// (§3.3.1, §4.4), while real broker or quota errors still surface.
     async fn peek(&self, queue: &str, limit: u32) -> Result<Vec<Peeked>, BusError> {
-        let receiver = self.receiver_for(queue).await?;
+        let receiver = match self.receiver_for(queue).await {
+            Ok(receiver) => receiver,
+            Err(error) if no_session_available(&error) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
         let peeked = receiver.peek(limit, None).await;
         // Close before returning the result, so a failed peek does not leak
         // a link against §6.1's quota.
@@ -206,6 +212,31 @@ impl LiveReader {
             (Err(error), _) => Err(error),
         }
     }
+}
+
+/// Whether `error` represents an idle session-enabled queue/subscription
+/// having no unlocked session available (`spec/14-buswatch.md` §3.3.1, §4.4.3).
+///
+/// Permanent configuration failures and `ConnectionsQuotaExceeded` (§6.1) MUST
+/// return `false` so real errors never appear as an empty queue.
+fn no_session_available(error: &BusError) -> bool {
+    let BusError::Receive { reason, .. } = error else {
+        return false;
+    };
+    if error.is_permanent() || crate::error::quota_hint(reason).is_some() {
+        return false;
+    }
+    let lowered = reason.to_ascii_lowercase();
+    [
+        "timeout",
+        "timed out",
+        "elapsed",
+        "no session",
+        "session-cannot-be-locked",
+        "sessioncannotbelocked",
+    ]
+    .iter()
+    .any(|marker| lowered.contains(marker))
 }
 
 impl QueueReader for LiveReader {
@@ -258,10 +289,13 @@ impl QueueReader for LiveReader {
             return self.clear_sessions(queue).await;
         }
 
-        let receiver = self
-            .receiver_for(queue)
-            .await
-            .map_err(|error| error.to_string())?;
+        let receiver = match self.plain(queue).await {
+            Ok(receiver) => receiver,
+            Err(error) if needs_a_session(&error.to_string()) => {
+                return self.clear_sessions(queue).await;
+            }
+            Err(error) => return Err(error.to_string()),
+        };
 
         let cleared = drain(&receiver).await;
         // Best effort: the messages are already settled, so a failure to
@@ -277,15 +311,22 @@ impl LiveReader {
     ///
     /// The broker hands out one session lock at a time, so one receiver
     /// clears one session. Clearing the queue means accepting sessions
-    /// until there is no next one -- at which point the acceptance fails,
-    /// and that failure is the **success** condition rather than an error.
+    /// until there is no next one -- at which point that no-session answer
+    /// is the **success** condition rather than an error, whereas permanent
+    /// errors and quota failures (§6.1) are surfaced.
     async fn clear_sessions(&self, queue: &str) -> Result<usize, String> {
         let mut cleared = 0_usize;
 
         for _ in 0..CLEAR_SESSIONS {
-            let Ok(receiver) = self.next_session(queue).await else {
-                // No session left, which is what an empty queue looks like.
-                break;
+            let receiver = match self.next_session(queue).await {
+                Ok(receiver) => receiver,
+                Err(error) if no_session_available(&error) => break,
+                Err(error) => {
+                    if cleared == 0 {
+                        return Err(error.to_string());
+                    }
+                    return Err(format!("{error} (after clearing {cleared})"));
+                }
             };
 
             let drained = drain(&receiver).await;
@@ -459,6 +500,7 @@ mod tests {
     fn peeked(body: &[u8]) -> Peeked {
         Peeked {
             body: body.to_vec(),
+            body_error: None,
             sequence: 42,
             enqueued_at: "2026-08-21T09:15:00Z".to_string(),
             message_id: Some("m-1".to_string()),
@@ -516,5 +558,45 @@ mod tests {
         assert_eq!(summary.sequence, 42);
         assert_eq!(summary.size, 20);
         assert!(summary.preview.starts_with("MSH|"), "{}", summary.preview);
+    }
+
+    #[test]
+    fn no_session_available_distinguishes_idle_sessions_from_real_errors() {
+        // spec/14-buswatch.md §3.3.1, §4.4.3, §6.1.
+        let timed_out = BusError::Receive {
+            entity: "q".into(),
+            reason: "operation timed out while accepting session".into(),
+        };
+        assert!(no_session_available(&timed_out));
+
+        let locked = BusError::Receive {
+            entity: "q".into(),
+            reason: "com.microsoft:session-cannot-be-locked".into(),
+        };
+        assert!(no_session_available(&locked));
+
+        let quota = BusError::Receive {
+            entity: "q".into(),
+            reason: "ConnectionsQuotaExceeded: timeout waiting on quota".into(),
+        };
+        assert!(!no_session_available(&quota));
+
+        let missing = BusError::Receive {
+            entity: "q".into(),
+            reason: "MessagingEntityNotFound".into(),
+        };
+        assert!(!no_session_available(&missing));
+
+        let unauth = BusError::Receive {
+            entity: "q".into(),
+            reason: "Unauthorized access".into(),
+        };
+        assert!(!no_session_available(&unauth));
+
+        let connect = BusError::Connect {
+            namespace: "ns".into(),
+            reason: "timed out".into(),
+        };
+        assert!(!no_session_available(&connect));
     }
 }

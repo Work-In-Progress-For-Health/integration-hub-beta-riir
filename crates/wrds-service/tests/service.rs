@@ -73,6 +73,10 @@ async fn a_round_trip_returns_the_rows_and_sends_the_right_request() {
         "{request}"
     );
     assert!(
+        request.to_ascii_lowercase().contains("host: 127.0.0.1:"),
+        "{request}"
+    );
+    assert!(
         request
             .to_ascii_lowercase()
             .contains("content-type: text/xml; charset=utf-8"),
@@ -99,6 +103,8 @@ async fn a_server_that_never_answers_times_out() {
     let endpoint = format!("http://{}/x", listener.local_addr().unwrap());
     let _hold = tokio::spawn(async move {
         let _connection = listener.accept().await;
+        // pause-ok: the server that stays silent until the client gives up
+        // is the stimulus (spec/17 §5.3).
         tokio::time::sleep(Duration::from_secs(30)).await;
     });
 
@@ -223,4 +229,21 @@ fn to_code_takes_the_first_matching_row() {
         row(&[("FromCode", "1"), ("Type", "Sex"), ("ToCode", "X")]),
     ];
     assert_eq!(to_code(&rows, "1", "Sex"), "M");
+}
+
+#[test]
+fn client_new_trims_url_and_handles_uppercase_https_scheme() {
+    let client = Client::new(
+        " HTTPS://wrds.example/soap ",
+        Duration::from_secs(5),
+        None,
+        None,
+    )
+    .unwrap();
+    let rendered = format!("{client:?}");
+    assert!(
+        rendered.contains("endpoint: \"HTTPS://wrds.example/soap\""),
+        "{rendered}"
+    );
+    assert!(rendered.contains("tls: true"), "{rendered}");
 }

@@ -131,12 +131,18 @@ impl ProjectStore {
     /// A filesystem or serialisation error.
     pub fn save(&self, project: &Project) -> Result<(), StoreError> {
         fs::create_dir_all(&self.dir)?;
-        let path = self.path(&project.name)?;
-        let tmp = path.with_extension("json.tmp");
+        let file_name = project_filename(&project.name)?;
+        let path = self.dir.join(&file_name);
+        let tmp = self
+            .dir
+            .join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
         let text =
             serde_json::to_string_pretty(project).map_err(|e| StoreError::Parse(e.to_string()))?;
         fs::write(&tmp, text)?;
-        fs::rename(&tmp, &path)?;
+        if let Err(err) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err.into());
+        }
         Ok(())
     }
 

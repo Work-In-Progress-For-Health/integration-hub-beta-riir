@@ -34,10 +34,14 @@ pub struct Destination {
 }
 
 impl Destination {
-    /// `host:port`, for connecting and for log lines.
+    /// `host:port` (bracketing bare IPv6 literals), for connecting and for log lines.
     #[must_use]
     pub fn address(&self) -> String {
-        format!("{}:{}", self.host, self.port)
+        if self.host.contains(':') && !self.host.starts_with('[') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
     }
 }
 
@@ -251,13 +255,20 @@ mod tests {
 
     #[test]
     fn a_destination_renders_as_host_and_port() {
-        let destination = Destination {
-            host: "mpi.example".to_string(),
-            port: 2575,
-            ack_timeout: Duration::from_secs(30),
-        };
+        for (host, expected) in [
+            ("mpi.example", "mpi.example:2575"),
+            ("127.0.0.1", "127.0.0.1:2575"),
+            ("::1", "[::1]:2575"),
+            ("[::1]", "[::1]:2575"),
+        ] {
+            let destination = Destination {
+                host: host.to_string(),
+                port: 2575,
+                ack_timeout: Duration::from_secs(30),
+            };
 
-        assert_eq!(destination.address(), "mpi.example:2575");
+            assert_eq!(destination.address(), expected);
+        }
     }
 
     #[test]

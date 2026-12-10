@@ -22,7 +22,6 @@ default = []
 sqlserver = []
 
 [dependencies]
-futures-util.workspace = true
 ihb-bus.workspace = true
 ihb-config.workspace = true
 ihb-sql.workspace = true
@@ -33,10 +32,6 @@ tiberius.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "sync", "time"] }
 tracing.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
-tokio = { workspace = true, features = ["sync"] }
-tokio-test.workspace = true
 
 [lints]
 workspace = true

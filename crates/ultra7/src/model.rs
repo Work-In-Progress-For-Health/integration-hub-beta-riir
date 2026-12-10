@@ -288,7 +288,12 @@ impl Endpoint {
                     _ => "",
                 };
                 let port = self.port.map_or_else(String::new, |p| p.to_string());
-                format!("MLLP{tag} · {}:{port}", self.host)
+                let host = if self.host.contains(':') && !self.host.starts_with('[') {
+                    format!("[{}]", self.host)
+                } else {
+                    self.host.clone()
+                };
+                format!("MLLP{tag} · {host}:{port}")
             }
             EndpointKind::Rest => format!("REST · {}", self.url),
             EndpointKind::Soap => format!("SOAP · {}", self.url),

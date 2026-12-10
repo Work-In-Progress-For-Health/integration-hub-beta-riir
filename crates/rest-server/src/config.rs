@@ -152,18 +152,9 @@ impl Config {
     fn read(mut reader: Reader) -> Result<Self, ConfigErrors> {
         let identity = Identity::read(&mut reader);
 
-        let endpoint_path = reader.string_or("ENDPOINT_PATH", DEFAULT_PATH);
-        if !endpoint_path.starts_with('/') {
-            reader.invalid(
-                "ENDPOINT_PATH",
-                "a path beginning with \"/\"",
-                endpoint_path.clone(),
-            );
-        }
-
         let pipeline_name = reader.string_or("PIPELINE", "generic");
         let pipeline = match pipeline_name.as_str() {
-            "generic" => read_generic(&mut reader, endpoint_path).map(Pipeline::Generic),
+            "generic" => read_generic(&mut reader).map(Pipeline::Generic),
             "hl7" => {
                 // `spec/02-configuration.md` §12.1 — a misapplied setting is
                 // a startup failure, never a silent no-op.
@@ -220,68 +211,103 @@ fn read_health_check(reader: &mut Reader) -> Option<SocketAddr> {
 }
 
 /// The `generic` pipeline's variables (`spec/02-configuration.md` §12).
-fn read_generic(reader: &mut Reader, endpoint_path: String) -> Option<Generic> {
+fn read_generic(reader: &mut Reader) -> Option<Generic> {
+    let endpoint_path = reader.string_or("ENDPOINT_PATH", DEFAULT_PATH);
+    if !endpoint_path.starts_with('/') {
+        reader.invalid(
+            "ENDPOINT_PATH",
+            "a path beginning with \"/\"",
+            endpoint_path.clone(),
+        );
+    }
+
     let adapter_name = reader.required_one_of("CONTENT_ADAPTER", &CONTENT_ADAPTERS);
     let validator_name = reader.required_one_of("VALIDATOR_TYPE", &VALIDATOR_TYPES);
     let output_name = reader.required_one_of("OUTPUT_FORMAT", &OUTPUT_FORMATS);
 
     let validation_schema = reader.optional_string("VALIDATION_SCHEMA");
     let allowed_structures = reader.list_or("ALLOWED_HL7_STRUCTURES", DEFAULT_STRUCTURES);
+    let source_identifier_path = read_path(reader, "SOURCE_IDENTIFIER_LOCATOR");
+    let message_control_id_path = read_path(reader, "MESSAGE_CONTROL_ID_LOCATOR");
+    let allowed_source_identifiers = reader.list("ALLOWED_SOURCE_IDENTIFIERS");
+    let allowed_trigger_events = reader.list("ALLOWED_TRIGGER_EVENTS");
+    let wrrs = read_secondary_wrrs(reader);
+    let wrrs_trigger_events = reader.list_or("WRRS_TRIGGER_EVENTS", DEFAULT_WRRS_TRIGGERS);
+
+    if matches!(validator_name.as_deref(), Some("hl7-xsd" | "hl7apy"))
+        && allowed_structures.is_empty()
+    {
+        reader.invalid(
+            "ALLOWED_HL7_STRUCTURES",
+            "at least one HL7 structure",
+            reader
+                .optional_string("ALLOWED_HL7_STRUCTURES")
+                .unwrap_or_default(),
+        );
+    }
+
+    #[expect(
+        clippy::option_if_let_else,
+        clippy::single_match_else,
+        reason = "both arms record a diagnostic on `reader`; closures for map_or_else cannot both borrow it"
+    )]
+    let validator = match validator_name.as_deref() {
+        Some("hl7-xsd") => match validation_schema {
+            None => {
+                reader.conflict("VALIDATION_SCHEMA is required when VALIDATOR_TYPE is 'hl7-xsd'.");
+                None
+            }
+            Some(group) => match group.parse::<Flow>() {
+                Ok(flow) => Some(Validator::Hl7Xsd {
+                    flow,
+                    allowed_structures,
+                }),
+                Err(_) => {
+                    let known: Vec<&str> = Flow::ALL.iter().map(|flow| flow.as_str()).collect();
+                    reader.invalid(
+                        "VALIDATION_SCHEMA",
+                        format!("one of {}", known.join(", ")),
+                        group,
+                    );
+                    None
+                }
+            },
+        },
+        Some("hl7apy") => Some(Validator::Hl7Standard { allowed_structures }),
+        Some("xsd") => match validation_schema {
+            None => {
+                reader.conflict("VALIDATION_SCHEMA is required when VALIDATOR_TYPE is 'xsd'.");
+                None
+            }
+            Some(path) => Some(Validator::Xsd {
+                path: PathBuf::from(path),
+            }),
+        },
+        Some(_) => Some(Validator::None),
+        None => None,
+    };
 
     let adapter = match adapter_name.as_deref()? {
         "soap" => ContentAdapter::Soap,
         _ => ContentAdapter::XmlRaw {
-            source_identifier_path: read_path(reader, "SOURCE_IDENTIFIER_LOCATOR"),
-            message_control_id_path: read_path(reader, "MESSAGE_CONTROL_ID_LOCATOR"),
+            source_identifier_path,
+            message_control_id_path,
         },
-    };
-
-    let validator = match validator_name.as_deref()? {
-        "hl7-xsd" => {
-            let Some(group) = validation_schema else {
-                reader.conflict("VALIDATION_SCHEMA is required when VALIDATOR_TYPE is 'hl7-xsd'.");
-                return None;
-            };
-            let Ok(flow) = group.parse::<Flow>() else {
-                let known: Vec<&str> = Flow::ALL.iter().map(|flow| flow.as_str()).collect();
-                reader.invalid(
-                    "VALIDATION_SCHEMA",
-                    format!("one of {}", known.join(", ")),
-                    group,
-                );
-                return None;
-            };
-            Validator::Hl7Xsd {
-                flow,
-                allowed_structures,
-            }
-        }
-        "hl7apy" => Validator::Hl7Standard { allowed_structures },
-        "xsd" => {
-            let Some(path) = validation_schema else {
-                reader.conflict("VALIDATION_SCHEMA is required when VALIDATOR_TYPE is 'xsd'.");
-                return None;
-            };
-            Validator::Xsd {
-                path: PathBuf::from(path),
-            }
-        }
-        _ => Validator::None,
     };
 
     Some(Generic {
         endpoint_path,
         adapter,
-        validator,
-        allowed_source_identifiers: reader.list("ALLOWED_SOURCE_IDENTIFIERS"),
-        allowed_trigger_events: reader.list("ALLOWED_TRIGGER_EVENTS"),
+        validator: validator?,
+        allowed_source_identifiers,
+        allowed_trigger_events,
         output_format: if output_name.as_deref()? == "er7" {
             OutputFormat::Er7
         } else {
             OutputFormat::Raw
         },
-        wrrs: read_secondary_wrrs(reader),
-        wrrs_trigger_events: reader.list_or("WRRS_TRIGGER_EVENTS", DEFAULT_WRRS_TRIGGERS),
+        wrrs,
+        wrrs_trigger_events,
     })
 }
 
@@ -300,21 +326,27 @@ fn read_secondary_wrrs(reader: &mut Reader) -> Option<Wrrs> {
     let session = reader.optional_string("WRRS_EGRESS_SESSION_ID");
     let workflow = reader.optional_string("WRRS_WORKFLOW_ID");
 
-    let egress = match (queue, topic) {
-        (None, None) => return None,
-        (Some(_), Some(_)) => {
-            reader.conflict("Cannot specify both WRRS_QUEUE_NAME and WRRS_TOPIC_NAME.");
-            return None;
-        }
-        (Some(queue), None) => Egress::Queue(queue),
-        (None, Some(topic)) => Egress::Topic(topic),
-    };
+    if queue.is_none() && topic.is_none() {
+        return None;
+    }
+
     if session.is_none() {
         reader.conflict("WRRS destination requires WRRS_EGRESS_SESSION_ID to be provided.");
     }
     if workflow.is_none() {
         reader.conflict("WRRS destination requires WRRS_WORKFLOW_ID to be provided.");
     }
+
+    let egress = match (queue, topic) {
+        (Some(_), Some(_)) => {
+            reader.conflict("Cannot specify both WRRS_QUEUE_NAME and WRRS_TOPIC_NAME.");
+            return None;
+        }
+        (Some(queue), None) => Egress::Queue(queue),
+        (None, Some(topic)) => Egress::Topic(topic),
+        (None, None) => return None,
+    };
+
     Some(Wrrs {
         egress,
         session_id: session?,
@@ -773,5 +805,30 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("PIPELINE"), "{error}");
+    }
+
+    #[test]
+    fn endpoint_path_is_ignored_when_pipeline_is_hl7() {
+        let cfg = hl7(&[("ENDPOINT_PATH", "relative/path")]).unwrap();
+        assert!(matches!(cfg.pipeline, Pipeline::Hl7(_)));
+    }
+
+    #[test]
+    fn empty_allowed_hl7_structures_is_rejected_and_errors_accumulate() {
+        // spec/02-configuration.md §1.4, §1.7, §12.
+        let err = with(&[
+            ("CONTENT_ADAPTER", "bogus"),
+            ("VALIDATOR_TYPE", "hl7-xsd"),
+            ("ALLOWED_HL7_STRUCTURES", ","),
+            ("WRRS_QUEUE_NAME", "q"),
+            ("WRRS_TOPIC_NAME", "t"),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("CONTENT_ADAPTER"), "{err}");
+        assert!(err.contains("ALLOWED_HL7_STRUCTURES"), "{err}");
+        assert!(err.contains("VALIDATION_SCHEMA"), "{err}");
+        assert!(err.contains("WRRS_EGRESS_SESSION_ID"), "{err}");
+        assert!(err.contains("WRRS_WORKFLOW_ID"), "{err}");
     }
 }

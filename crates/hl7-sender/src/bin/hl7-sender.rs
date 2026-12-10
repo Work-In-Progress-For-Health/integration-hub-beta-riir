@@ -7,10 +7,25 @@
 //! is shared, because `spec/10-senders.md` §5.1 says the variants differ
 //! only in where they read from.
 
-use std::process::ExitCode;
-use std::time::Duration;
+// Checked arithmetic (`rust-checked-arithmetic`, RCA-ENF-3): see `lib.rs`.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::arithmetic_side_effects,
+        clippy::as_conversions,
+        clippy::indexing_slicing,
+        clippy::string_slice,
+        clippy::integer_division,
+        clippy::unreachable,
+        clippy::float_arithmetic,
+        clippy::float_cmp,
+        clippy::lossy_float_literal
+    )
+)]
 
-use hl7_sender::{Destination, MllpClient};
+use std::process::ExitCode;
+
+use hl7_sender::MllpClient;
 use ihb_sender::config::Variant;
 
 fn main() -> ExitCode {
@@ -31,34 +46,9 @@ fn main() -> ExitCode {
         |_config| {
             // The MLLP destination is this service's own configuration
             // rather than the shared sender's, so it is read here.
-            let host = read("RECEIVER_MLLP_HOST")
-                .ok_or_else(|| "missing required configuration: RECEIVER_MLLP_HOST".to_string())?;
-            let port = read("RECEIVER_MLLP_PORT")
-                .ok_or_else(|| "missing required configuration: RECEIVER_MLLP_PORT".to_string())?
-                .parse::<u16>()
-                .map_err(|error| format!("RECEIVER_MLLP_PORT is not a port: {error}"))?;
-            let ack_timeout =
-                match read("ACK_TIMEOUT_SECONDS") {
-                    None => ihb_sender::config::DEFAULT_ACK_TIMEOUT,
-                    Some(value) => Duration::from_secs(value.parse().map_err(|error| {
-                        format!("ACK_TIMEOUT_SECONDS is not a number: {error}")
-                    })?),
-                };
-
-            Ok(MllpClient::new(Destination {
-                host,
-                port,
-                ack_timeout,
-            }))
+            hl7_sender::config::destination_from_env()
+                .map(MllpClient::new)
+                .map_err(|error| error.to_string())
         },
     ))
-}
-
-/// An environment variable, treating blank as absent
-/// (`spec/02-configuration.md` §1.1).
-fn read(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
 }

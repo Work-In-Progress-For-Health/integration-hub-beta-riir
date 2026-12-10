@@ -469,7 +469,7 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Pipeline<E, S, M> {
 /// [`Pipeline::nack`] without a pipeline, for the listener's own failures.
 fn nack_for(raw: &str, rejection: &Rejection, now: &str) -> String {
     match ihb_validation::parse(raw) {
-        Ok(message) if !read(&message, "MSH-10").is_empty() => {
+        Ok(message) if message.raw().segment("MSH").is_some() => {
             ack::build_nack(&message, rejection.ack_code, &rejection.reason, now)
         }
         // §2.6.2 — echo the sender's own MSH-10 when it can still be read.
@@ -478,5 +478,24 @@ fn nack_for(raw: &str, rejection: &Rejection, now: &str) -> String {
             ack::sniff_control_id(raw).as_deref(),
             now,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parsed_rejection_with_empty_msh_10_still_builds_ar_nack_with_swapped_header() {
+        // spec/07-hl7-server.md §4.3.1 — validation rejections must return `AR`
+        // (and swapped MSH-3..6) even when MSH-10 is empty.
+        let raw = "MSH|^~\\&|SEND_APP|SEND_FAC|RECV_APP|RECV_FAC|20260101120000||ADT^A28^ADT_A05||P|2.5\rEVN|A28\rPID|1||P1";
+        let rejection = Rejection::validation("Missing MSH-10");
+        let nack = nack_for(raw, &rejection, "20260101120001");
+        assert!(nack.contains("\rMSA|AR||Missing MSH-10"), "{nack}");
+        assert!(
+            nack.contains("|RECV_APP|RECV_FAC|SEND_APP|SEND_FAC|"),
+            "{nack}"
+        );
     }
 }

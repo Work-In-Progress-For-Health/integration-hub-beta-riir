@@ -51,6 +51,7 @@ mod arithmetic;
 mod counting;
 mod gate;
 mod hooks;
+mod pauses;
 mod schedule;
 mod stack;
 
@@ -184,6 +185,7 @@ fn main() -> ExitCode {
         Some("gate") => gate::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("verify-pipelines") => verify_pipelines(),
         Some("check-arithmetic") => arithmetic::run(),
+        Some("check-pauses") => pauses::run(),
         Some(other) => {
             eprintln!("xtask: unknown task {other:?}");
             usage();
@@ -208,7 +210,7 @@ fn main() -> ExitCode {
 fn usage() {
     eprintln!(
         "usage: cargo xtask \
-         <build-dictionaries|verify-dictionaries|fmt|fmt-check|msrv|verify-pipelines|check-arithmetic|gate|install-hooks|stack>"
+         <build-dictionaries|verify-dictionaries|fmt|fmt-check|msrv|verify-pipelines|check-arithmetic|check-pauses|gate|install-hooks|stack>"
     );
 }
 

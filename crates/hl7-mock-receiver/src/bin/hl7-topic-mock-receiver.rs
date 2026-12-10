@@ -10,6 +10,21 @@
 // Startup calls `azservicebus` through `ihb-bus`, whose futures are ~32 KB.
 // `ihb_bus::live` records why that is allowed rather than boxed away.
 #![allow(clippy::large_futures)]
+// Checked arithmetic (`rust-checked-arithmetic`, RCA-ENF-3): see `lib.rs`.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::arithmetic_side_effects,
+        clippy::as_conversions,
+        clippy::indexing_slicing,
+        clippy::string_slice,
+        clippy::integer_division,
+        clippy::unreachable,
+        clippy::float_arithmetic,
+        clippy::float_cmp,
+        clippy::lossy_float_literal
+    )
+)]
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -49,7 +64,8 @@ async fn run(local_offset_found: bool) -> ExitCode {
         }
     };
 
-    let telemetry = ihb_telemetry::otel::configure(&telemetry_config());
+    let telemetry =
+        ihb_telemetry::otel::configure(&ihb_telemetry::otel::Config::from_env(NAME, "INFO"));
 
     // `spec/18-deployment.md` §4.3.
     if !ihb_tls::startup_check() {
@@ -110,7 +126,7 @@ async fn run(local_offset_found: bool) -> ExitCode {
                  messages will be acknowledged and logged, not forwarded"
             );
         } else {
-            tracing::warn!(
+            tracing::info!(
                 "Service Bus not configured (EGRESS_TOPIC_NAME unset); \
                  messages will be acknowledged and logged, not forwarded"
             );
@@ -161,24 +177,4 @@ async fn connect(config: &TopicConfig, topic: &str) -> Result<ihb_bus::live::Liv
         tracing::error!(%error, %topic, "could not open the sender");
         ExitCode::FAILURE
     })
-}
-
-/// Telemetry configuration, read straight from the environment.
-fn telemetry_config() -> ihb_telemetry::otel::Config {
-    let read = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    };
-
-    ihb_telemetry::otel::Config {
-        service_name: read("OTEL_SERVICE_NAME")
-            .or_else(|| read("MICROSERVICE_ID"))
-            .unwrap_or_else(|| NAME.to_string()),
-        log_level: read("LOG_LEVEL").unwrap_or_else(|| "INFO".to_string()),
-        azure_log_level: read("AZURE_LOG_LEVEL").unwrap_or_else(|| "WARN".to_string()),
-        rust_log: read("RUST_LOG"),
-        connection_string: read("APPLICATIONINSIGHTS_CONNECTION_STRING"),
-    }
 }

@@ -1,8 +1,6 @@
 //! WPAS XML into a FHIR R4B message Bundle for Promptly.
 //!
-//! Implements [`spec/16-proms-transformer.md`].
-//!
-//! [`spec/16-proms-transformer.md`]: ../../../spec/16-proms-transformer.md
+//! Implements `spec/16-proms-transformer.md`.
 //!
 //! Where it fits: the PROMs flow is WPAS (the Welsh patient administration
 //! system) XML in, a FHIR `message` Bundle out to Promptly. The data path is
@@ -88,21 +86,46 @@ impl Proms {
     /// `PROMPTLY_DESTINATION_ENDPOINT` override of §10.3.
     #[must_use]
     pub fn from_env() -> Self {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// Read overrides from explicit key/value pairs, for tests
+    /// (`spec/16-proms-transformer.md` §5.2 and §10.3;
+    /// `spec/02-configuration.md` §1.1 and §1.2).
+    #[must_use]
+    pub fn from_pairs<I, K, V>(pairs: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        let map: std::collections::BTreeMap<String, String> = pairs
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        Self::from_lookup(|name| map.get(name).cloned())
+    }
+
+    /// Shared body of [`Self::from_env`] and [`Self::from_pairs`].
+    fn from_lookup<F>(get: F) -> Self
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let read = |name: &str| {
+            get(name)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+
         let endpoints = source_system::SOURCE_SYSTEMS
             .iter()
             .filter_map(|board| {
-                let value = std::env::var(format!("WPAS_SOURCE_ENDPOINT_{}", board.system_id))
-                    .ok()
-                    .map(|v| v.trim().to_string())
-                    .filter(|v| !v.is_empty())?;
+                let value = read(&format!("WPAS_SOURCE_ENDPOINT_{}", board.system_id))?;
                 Some((board.system_id.to_string(), value))
             })
             .collect();
 
-        let destination_endpoint = std::env::var(fhir::PROMPTLY_DESTINATION_ENDPOINT_ENV_VAR)
-            .ok()
-            .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty());
+        let destination_endpoint = read(fhir::PROMPTLY_DESTINATION_ENDPOINT_ENV_VAR);
 
         Self {
             endpoints,
@@ -135,5 +158,82 @@ impl ihb_transformer::PayloadTransformer for Proms {
                 "the bundle could not be serialised: {error}"
             ))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ihb_transformer::{PayloadTransformer, TransformError};
+
+    use super::*;
+
+    const REFERRAL_XML: &str = concat!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>"#,
+        r#"<PromsEventRequest>"#,
+        r#"<system_id>149</system_id>"#,
+        r#"<hbCode>X98</hbCode>"#,
+        r#"<eventCode>REFERRAL</eventCode>"#,
+        r#"<eventDate>2024-06-15</eventDate>"#,
+        r#"<pathway>7A1000001</pathway>"#,
+        r#"<nhsNumber>9434765919</nhsNumber>"#,
+        r#"</PromsEventRequest>"#,
+    );
+
+    #[test]
+    fn from_pairs_applies_trimmed_overrides_and_ignores_blanks() {
+        // spec/16-proms-transformer.md §5.2, §10.3 and spec/02-configuration.md §1.1, §1.2.
+        let mut transformer = Proms::from_pairs([
+            (
+                "WPAS_SOURCE_ENDPOINT_149",
+                " https://source.example.nhs.wales/wpas ",
+            ),
+            (
+                "PROMPTLY_DESTINATION_ENDPOINT",
+                " https://promptly.example.nhs.wales/fhir/ ",
+            ),
+        ]);
+
+        let (body, _, audit_text) = transformer
+            .transform_for_runtime(REFERRAL_XML, &std::collections::BTreeMap::new())
+            .unwrap();
+        assert_eq!(audit_text, "Message processed for PROMs transformation");
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let header = &parsed["entry"][0]["resource"];
+        assert_eq!(
+            header["source"]["endpoint"],
+            "https://source.example.nhs.wales/wpas"
+        );
+        assert_eq!(
+            header["destination"][0]["endpoint"],
+            "https://promptly.example.nhs.wales/fhir/"
+        );
+
+        let mut blank_overrides = Proms::from_pairs([
+            ("WPAS_SOURCE_ENDPOINT_149", "   "),
+            ("PROMPTLY_DESTINATION_ENDPOINT", "\t"),
+        ]);
+        let default_json = blank_overrides.transform_payload(REFERRAL_XML).unwrap();
+        let default_parsed: serde_json::Value = serde_json::from_str(&default_json).unwrap();
+        let default_header = &default_parsed["entry"][0]["resource"];
+        assert_ne!(
+            default_header["destination"][0]["endpoint"],
+            "https://promptly.example.nhs.wales/fhir/"
+        );
+    }
+
+    #[test]
+    fn malformed_or_unroutable_xml_maps_to_parse_error() {
+        let mut proms = Proms::default();
+        assert_eq!(proms.name(), "PROMs");
+        assert!(matches!(
+            proms.transform_payload("<PromsEventRequest>"),
+            Err(TransformError::Parse(_))
+        ));
+        assert!(matches!(
+            proms.transform_payload(
+                "<PromsEventRequest><eventCode>UNKNOWN</eventCode></PromsEventRequest>"
+            ),
+            Err(TransformError::Parse(_))
+        ));
     }
 }

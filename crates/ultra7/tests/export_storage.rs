@@ -69,9 +69,14 @@ fn save_and_load_round_trip() {
     let tmp = Tmp::new();
     let store = ProjectStore::new(tmp.0.join("projects"));
     store.save(&Project::new("Demo")).unwrap();
+    store.save(&Project::new("HL7 v2.5")).unwrap();
     assert_eq!(store.load("Demo").unwrap().name, "Demo");
+    assert_eq!(store.load("HL7 v2.5").unwrap().name, "HL7 v2.5");
     // No temp file is left behind by the atomic write (`§3.4`).
-    assert!(!tmp.0.join("projects/Demo.json.tmp").exists());
+    assert_eq!(
+        std::fs::read_dir(tmp.0.join("projects")).unwrap().count(),
+        2
+    );
 }
 
 #[test]

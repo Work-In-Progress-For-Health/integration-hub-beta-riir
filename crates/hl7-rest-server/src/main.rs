@@ -39,6 +39,9 @@ use ihb_bus::live::LiveBus;
 use ihb_runtime::shutdown::Shutdown;
 
 fn main() -> ExitCode {
+    // Before Tokio spawns any thread; see `ihb_fields::timestamp`.
+    ihb_fields::timestamp::capture_local_offset();
+
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -166,21 +169,14 @@ async fn run() -> ExitCode {
 
 /// Telemetry configuration, read straight from the environment.
 fn telemetry_config() -> ihb_telemetry::otel::Config {
-    let read = |name: &str| {
-        std::env::var(name)
+    let mut config = ihb_telemetry::otel::Config::from_env("hl7-rest-server", "INFO");
+    if config.connection_string.is_none()
+        && let Some(alt) = std::env::var("APPLICATION_INSIGHTS_CONNECTION_STRING")
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
-    };
-
-    ihb_telemetry::otel::Config {
-        service_name: read("OTEL_SERVICE_NAME")
-            .or_else(|| read("MICROSERVICE_ID"))
-            .unwrap_or_else(|| "hl7-rest-server".to_string()),
-        log_level: read("LOG_LEVEL").unwrap_or_else(|| "INFO".to_string()),
-        azure_log_level: read("AZURE_LOG_LEVEL").unwrap_or_else(|| "WARN".to_string()),
-        rust_log: read("RUST_LOG"),
-        connection_string: read("APPLICATION_INSIGHTS_CONNECTION_STRING")
-            .or_else(|| read("APPLICATIONINSIGHTS_CONNECTION_STRING")),
+    {
+        config.connection_string = Some(alt);
     }
+    config
 }

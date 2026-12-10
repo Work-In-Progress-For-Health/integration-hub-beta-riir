@@ -47,8 +47,11 @@ impl<E: MessageSink, S: MessageSink, M: Mint> GenericHttp<E, S, M> {
         let path = request.uri().path().to_string();
         let method = request.method().clone();
 
-        if path == HEALTH_PATH && method == Method::GET {
-            return json(StatusCode::OK, "{\"status\":\"ok\"}");
+        if path == HEALTH_PATH {
+            if method == Method::GET {
+                return json(StatusCode::OK, "{\"status\":\"ok\"}");
+            }
+            return detail(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed");
         }
         if path != self.processor.endpoint_path() {
             return detail(StatusCode::NOT_FOUND, "Not Found");

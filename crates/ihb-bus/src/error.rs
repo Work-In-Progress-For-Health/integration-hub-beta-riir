@@ -198,6 +198,19 @@ impl BusError {
         .iter()
         .any(|needle| reason.contains(needle))
     }
+
+    /// Whether the failure indicates a stale or closed AMQP link/connection that
+    /// requires rebuilding the Service Bus connection (`spec/03-message-bus.md` §1.4).
+    #[must_use]
+    pub fn needs_rebuild(&self) -> bool {
+        match self {
+            Self::Send { disposition, .. } => *disposition == Disposition::Rebuild,
+            Self::Receive { reason, .. } | Self::Disposition { reason, .. } => {
+                crate::retry::classify(reason) == Disposition::Rebuild
+            }
+            Self::NotConfigured | Self::Connect { .. } | Self::MessageTooLarge { .. } => false,
+        }
+    }
 }
 
 /// Counts consecutive permanent receive failures (`spec/03-message-bus.md`
@@ -370,5 +383,34 @@ mod tests {
             let rendered = error.to_string();
             assert!(!rendered.contains("MSH|"), "{rendered}");
         }
+    }
+
+    #[test]
+    fn rebuild_errors_are_detected_across_send_receive_and_disposition() {
+        assert!(
+            BusError::Send {
+                destination: "q".into(),
+                attempts: 1,
+                reason: "link".into(),
+                disposition: Disposition::Rebuild,
+            }
+            .needs_rebuild()
+        );
+        assert!(
+            BusError::Receive {
+                entity: "q".into(),
+                reason: "Link Is Closed".into(),
+            }
+            .needs_rebuild()
+        );
+        assert!(
+            BusError::Disposition {
+                action: "complete",
+                entity: "q".into(),
+                reason: "no attribute create_receiver_link".into(),
+            }
+            .needs_rebuild()
+        );
+        assert!(!BusError::NotConfigured.needs_rebuild());
     }
 }

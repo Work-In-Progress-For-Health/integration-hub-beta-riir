@@ -93,10 +93,9 @@ fn steps(tier: Tier, msrv_version: &str) -> Vec<Step> {
             doc.env.push(("RUSTDOCFLAGS", "-D warnings".to_string()));
             vec![
                 cargo("fmt-check", &["xtask", "fmt-check"]),
-                // Without `--all-features`: the emulator and sqlserver
-                // features need services tier 1 does not have (they are
-                // tier 2), and `buswatch`'s all-features tests carry a
-                // lint the gate has never covered.
+                // Without `--all-features`: the `emulator` and `sqlserver`
+                // features need services tier 1 does not have and belong to
+                // tier 2 (`spec/17` §1, `spec/21` §2.3).
                 cargo(
                     "clippy",
                     &[
@@ -111,6 +110,8 @@ fn steps(tier: Tier, msrv_version: &str) -> Vec<Step> {
                 // The calls the checked-arithmetic rule bans and Clippy cannot
                 // see (`spec/17` §2.4, RCA-ENF-5): cheap, so before the tests.
                 cargo("checked-arithmetic", &["xtask", "check-arithmetic"]),
+                // A test waits on state, not a guess (`spec/17` §5.3.1).
+                cargo("test-pauses", &["xtask", "check-pauses"]),
                 // `cargo nextest` runs the tests of every binary in parallel;
                 // `cargo test` runs one binary at a time and was about three
                 // times slower for the same tests. It does not run doctests,
@@ -491,6 +492,7 @@ mod tests {
                 "fmt-check",
                 "clippy",
                 "checked-arithmetic",
+                "test-pauses",
                 "test",
                 "doctest",
                 "doc",

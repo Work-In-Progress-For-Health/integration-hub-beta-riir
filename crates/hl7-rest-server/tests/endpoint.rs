@@ -346,6 +346,96 @@ async fn a_body_that_is_not_the_expected_json_is_a_400() {
     server.stop().await;
 }
 
+/// A string no fixture or fault message contains.
+const MARK: &str = "ZQXMARK7";
+
+#[tokio::test]
+async fn a_refusal_never_repeats_what_the_caller_chose() {
+    // spec/17 §6.1 and plan.md §7 "Errors": the same rule at the HTTP edge,
+    // and the twin of `rest-server`'s test (spec/19 §11.1). The marker is
+    // never put in MSH-10: the NACK's MSA-2 returns the control id by HL7's
+    // own rule, which is the one echo a NACK exists to make.
+    let version_mismatch = start(&[("HL7_VERSION", "2.9")], 1_048_576).await;
+    let a = version_mismatch.address;
+
+    let in_sender = VALID.replacen("252|252", &format!("{MARK}|{MARK}"), 1);
+    let in_name = VALID.replace("SMITH^JOHN", &format!("{MARK}^{MARK}"));
+    let in_structure = VALID.replace("ADT^A28^ADT_A05", &format!("ADT^A28^{MARK}"));
+    let junk = format!("this is not an HL7 message {MARK}");
+    let xml = format!("<{MARK}/>");
+    let json_key = format!("{{\"{MARK}\":\"x\"}}");
+
+    let cases: Vec<(&str, Answer)> = vec![
+        ("sender", post(&version_mismatch, &in_sender).await),
+        ("patient name", post(&version_mismatch, &in_name).await),
+        ("structure", post(&version_mismatch, &in_structure).await),
+        ("junk", post(&version_mismatch, &junk).await),
+        ("xml element", post(&version_mismatch, &xml).await),
+        (
+            "json key",
+            request(a, "POST", "/hl7MessageReceiver", &json_key).await,
+        ),
+        ("path", request(a, "POST", &format!("/{MARK}"), "{}").await),
+        (
+            "query key",
+            request(a, "POST", &format!("/hl7MessageReceiver?{MARK}=1"), "x").await,
+        ),
+        (
+            "method",
+            request(a, "DELETE", &format!("/hl7MessageReceiver?{MARK}"), "").await,
+        ),
+    ];
+    version_mismatch.stop().await;
+
+    // The bus-failure refusal is not here: its NACK carries the broker's
+    // error text by contract (spec/19 §11.1).
+
+    // An ACK is addressed back to its sender, so it carries the sending
+    // application and facility as MSH-5 and MSH-6. That is the protocol, as
+    // MSA-2 is; those two fields of the "sender" case are the only echo
+    // allowed, and nothing else in any refusal.
+    let without_ack_address = |what: &str, text: &str| -> String {
+        if what != "sender" {
+            return text.to_string();
+        }
+        let mut fields: Vec<&str> = text.split('|').collect();
+        for field in fields.iter_mut().skip(4).take(2) {
+            *field = "";
+        }
+        fields.join("|")
+    };
+    let sender = cases.iter().find(|(what, _)| *what == "sender").unwrap();
+    assert!(
+        sender.1.body.contains(&format!("|{MARK}|{MARK}|")),
+        "the ACK is addressed to the sender: {}",
+        sender.1.body
+    );
+
+    let mut leaks = Vec::new();
+    for (what, answer) in &cases {
+        if answer.status >= 400
+            && (without_ack_address(what, &answer.body).contains(MARK)
+                || answer.headers.contains(MARK))
+        {
+            leaks.push(format!("{what}: {} {}", answer.status, answer.body));
+        }
+    }
+    assert!(
+        leaks.is_empty(),
+        "a refusal repeated the marker:\n{}",
+        leaks.join("\n")
+    );
+
+    // The loop above cannot pass by every request succeeding.
+    for (what, answer) in &cases {
+        assert!(
+            answer.status >= 400,
+            "{what} was not refused: {}",
+            answer.status
+        );
+    }
+}
+
 #[tokio::test]
 async fn unknown_paths_are_404_and_wrong_methods_405() {
     // test_unknown_route_returns_404; spec/19 §1.
@@ -414,7 +504,14 @@ async fn a_service_bus_failure_is_a_500_and_there_is_no_ack() {
     let shutdown = Shutdown::new();
     let watcher = shutdown.watcher();
     let task = tokio::spawn(async move { serve(address, handler, None, watcher).await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Wait for the listener, not for a guess at how long binding takes
+    // (spec/17 §5.3).
+    for _ in 0..200 {
+        if TcpStream::connect(address).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 
     bus.fail_next_send(BusError::Send {
         destination: "egress-queue".into(),
@@ -426,6 +523,8 @@ async fn a_service_bus_failure_is_a_500_and_there_is_no_ack() {
     let answer = request(address, "POST", "/hl7MessageReceiver", &body).await;
 
     assert_eq!(answer.status, 500, "{}", answer.body);
+    // The NACK names the broker's error by contract (spec/19 §2.4, §11.1), so
+    // it is not checked against the marker.
     assert_eq!(answer.json()["StatusCode"], 500);
     assert!(!answer.body.contains("MSA|AA|"), "no ACK: {}", answer.body);
     assert_eq!(bus.all_sent("egress-queue").len(), 0);
@@ -487,5 +586,52 @@ async fn status_remembers_the_previous_request() {
     assert_eq!(first["lastRequested"], "Never");
     assert_ne!(second["lastRequested"], "Never");
     assert_ne!(second["lastHealthy"], "Never");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn keep_alive_connection_drains_promptly_on_shutdown() {
+    let server = start(&[], 1_048_576).await;
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    let payload = serde_json::json!({ "messageContent": VALID }).to_string();
+    let raw = format!(
+        "POST /hl7MessageReceiver HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{payload}",
+        payload.len()
+    );
+    stream.write_all(raw.as_bytes()).await.unwrap();
+
+    let mut buf = [0_u8; 4096];
+    let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    let reply = String::from_utf8_lossy(&buf[..n]);
+    assert!(reply.starts_with("HTTP/1.1 201 "), "{reply}");
+
+    // Keep `stream` open and trigger shutdown: HTTP/1.1 keep-alive connections
+    // must gracefully close rather than wedging drain forever.
+    server.shutdown.stop();
+    tokio::time::timeout(Duration::from_secs(5), server.task)
+        .await
+        .expect("server must drain open keep-alive connections on shutdown")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn completed_connections_are_reaped_while_accepting() {
+    let server = start(&[], 1_048_576).await;
+    let payload = serde_json::json!({ "messageContent": VALID }).to_string();
+    for _ in 0..15 {
+        let mut stream = TcpStream::connect(server.address).await.unwrap();
+        let raw = format!(
+            "POST /hl7MessageReceiver HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            payload.len()
+        );
+        stream.write_all(raw.as_bytes()).await.unwrap();
+        let mut buf = [0_u8; 4096];
+        let n = stream.read(&mut buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 201 "));
+    }
     server.stop().await;
 }

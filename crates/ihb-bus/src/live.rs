@@ -55,6 +55,7 @@
 #![allow(clippy::large_futures)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use azservicebus::core::BasicRetryPolicy;
@@ -74,7 +75,7 @@ use crate::message::{Incoming, Outcome, Outgoing, Peeked, Token};
 use crate::metadata::Properties;
 use crate::renew::{Ended, LockRenewer};
 use crate::retry::{Disposition, MAX_SEND_ATTEMPTS, classify};
-use crate::sink::MessageSink;
+use crate::sink::{BatchSendError, MessageSink};
 
 /// How long a receive waits for a message before returning empty.
 ///
@@ -82,21 +83,136 @@ use crate::sink::MessageSink;
 /// (`spec/03-message-bus.md` §5.1.2).
 pub const MAX_WAIT: Duration = Duration::from_secs(60);
 
+/// Maximum idle wait for a single [`LiveReceiver::receive`] on a **session**
+/// receiver (`spec/03-message-bus.md` §5.1.2).
+///
+/// `LiveReceiver` shares one mutex between `receive` and the background session
+/// lock renewer; capping each receive wait at 15 seconds ensures the lock renewer
+/// can acquire the mutex well before a 60-second session lock expires.
+pub const SESSION_RECEIVE_WAIT: Duration = Duration::from_secs(15);
+
+/// Internal shared state behind [`LiveBus`] and [`LiveSender`].
+struct BusInner {
+    /// Endpoint configuration used to connect and rebuild after stale links.
+    endpoint: Endpoint,
+    /// Optional per-attempt timeout configured at connect time.
+    try_timeout: Option<Duration>,
+    /// The underlying client (`None` after [`LiveBus::close`]).
+    client: Mutex<Option<ServiceBusClient<BasicRetryPolicy>>>,
+    /// Permanently set once [`LiveBus::close`] begins (`spec/03-message-bus.md` §5.1.6).
+    closed: AtomicBool,
+    /// What it connected to, for logs and error messages.
+    namespace: String,
+}
+
+impl BusInner {
+    /// Connect an underlying AMQP client from `endpoint` and `try_timeout`.
+    async fn connect_client(
+        endpoint: &Endpoint,
+        try_timeout: Option<Duration>,
+        namespace: &str,
+    ) -> Result<ServiceBusClient<BasicRetryPolicy>, BusError> {
+        let mut options = ServiceBusClientOptions {
+            transport_type: ServiceBusTransportType::AmqpTcp,
+            ..Default::default()
+        };
+        if let Some(try_timeout) = try_timeout {
+            options.retry_options.try_timeout = try_timeout;
+        }
+
+        let Some(connection_string) = endpoint.expose_connection_string() else {
+            // A namespace on its own needs `DefaultAzureCredential`, which
+            // arrives with the managed-identity work. Saying so is better
+            // than a connection error three layers down.
+            return Err(BusError::NotConfigured);
+        };
+
+        let client = if endpoint.is_plaintext() {
+            // The local emulator only. See spec/03-message-bus.md §8.1.1.
+            tracing::warn!(
+                %namespace,
+                "connecting over PLAINTEXT AMQP; this must only ever be the local emulator"
+            );
+            azservicebus::client::service_bus_client::WithCustomRetryPolicy::<BasicRetryPolicy>::unsecured()
+                .new_from_connection_string(connection_string, options)
+                .await
+        } else {
+            ServiceBusClient::new_from_connection_string(connection_string, options).await
+        };
+
+        client.map_err(|error| BusError::Connect {
+            namespace: namespace.to_string(),
+            reason: error.to_string(),
+        })
+    }
+
+    /// Error returned if a factory is called after [`LiveBus::close`].
+    fn closed_error(&self) -> BusError {
+        BusError::Connect {
+            namespace: self.namespace.clone(),
+            reason: "the Service Bus client has been closed".to_string(),
+        }
+    }
+
+    /// Create a sender for `entity` on the current client.
+    async fn create_sender(&self, entity: &str) -> Result<ServiceBusSender, BusError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(self.closed_error());
+        }
+        let mut guard = self.client.lock().await;
+        let client = guard.as_mut().ok_or_else(|| self.closed_error())?;
+        let sender = client
+            .create_sender(entity, ServiceBusSenderOptions::default())
+            .await
+            .map_err(|error| BusError::Connect {
+                namespace: self.namespace.clone(),
+                reason: error.to_string(),
+            })?;
+        drop(guard);
+        Ok(sender)
+    }
+
+    /// Dispose the old client (logging any error at warn) and reconnect (`spec/03-message-bus.md` §1.4).
+    async fn rebuild(&self) -> Result<(), BusError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(self.closed_error());
+        }
+        let mut guard = self.client.lock().await;
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(self.closed_error());
+        }
+        if let Some(old) = guard.take()
+            && let Err(error) = old.dispose().await
+        {
+            tracing::warn!(
+                namespace = %self.namespace,
+                %error,
+                "could not close stale Service Bus client cleanly before rebuild"
+            );
+        }
+
+        let client =
+            Self::connect_client(&self.endpoint, self.try_timeout, &self.namespace).await?;
+        *guard = Some(client);
+        drop(guard);
+        tracing::info!(namespace = %self.namespace, "rebuilt Service Bus connection");
+        Ok(())
+    }
+}
+
 /// A connected Service Bus client.
 ///
 /// One per process. Senders and receivers are created from it and are cheap
 /// relative to the connection.
 pub struct LiveBus {
-    /// The underlying client.
-    client: Mutex<ServiceBusClient<BasicRetryPolicy>>,
-    /// What it connected to, for error messages.
-    namespace: String,
+    /// Shared client state, also held by senders for stale-link rebuilds.
+    inner: Arc<BusInner>,
 }
 
 impl std::fmt::Debug for LiveBus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LiveBus")
-            .field("namespace", &self.namespace)
+            .field("namespace", &self.inner.namespace)
             .finish_non_exhaustive()
     }
 }
@@ -142,46 +258,32 @@ impl LiveBus {
         try_timeout: Option<Duration>,
     ) -> Result<Self, BusError> {
         let namespace = endpoint.namespace();
-
-        let mut options = ServiceBusClientOptions {
-            transport_type: ServiceBusTransportType::AmqpTcp,
-            ..Default::default()
-        };
-        if let Some(try_timeout) = try_timeout {
-            options.retry_options.try_timeout = try_timeout;
-        }
-
-        let Some(connection_string) = endpoint.expose_connection_string() else {
-            // A namespace on its own needs `DefaultAzureCredential`, which
-            // arrives with the managed-identity work. Saying so is better
-            // than a connection error three layers down.
-            return Err(BusError::NotConfigured);
-        };
-
-        let client = if endpoint.is_plaintext() {
-            // The local emulator only. See spec/03-message-bus.md §8.1.1.
-            tracing::warn!(
-                %namespace,
-                "connecting over PLAINTEXT AMQP; this must only ever be the local emulator"
-            );
-            azservicebus::client::service_bus_client::WithCustomRetryPolicy::<BasicRetryPolicy>::unsecured()
-                .new_from_connection_string(connection_string, options)
-                .await
-        } else {
-            ServiceBusClient::new_from_connection_string(connection_string, options).await
-        };
-
-        let client = client.map_err(|error| BusError::Connect {
-            namespace: namespace.clone(),
-            reason: error.to_string(),
-        })?;
+        let client = BusInner::connect_client(endpoint, try_timeout, &namespace).await?;
 
         tracing::info!(%namespace, "connected to Service Bus");
 
         Ok(Self {
-            client: Mutex::new(client),
-            namespace,
+            inner: Arc::new(BusInner {
+                endpoint: endpoint.clone(),
+                try_timeout,
+                client: Mutex::new(Some(client)),
+                closed: AtomicBool::new(false),
+                namespace,
+            }),
         })
+    }
+
+    /// Close and recreate the underlying Service Bus connection (`spec/03-message-bus.md` §1.4).
+    ///
+    /// A failure closing the previous connection is logged at `warn` and does
+    /// not prevent the rebuild.
+    ///
+    /// # Errors
+    ///
+    /// [`BusError::Connect`] or [`BusError::NotConfigured`] when the replacement
+    /// client cannot be established.
+    pub async fn rebuild(&self) -> Result<(), BusError> {
+        self.inner.rebuild().await
     }
 
     /// A sender for a queue or a topic.
@@ -190,19 +292,11 @@ impl LiveBus {
     ///
     /// [`BusError::Connect`] when the link cannot be established.
     pub async fn sender(&self, entity: &str) -> Result<LiveSender, BusError> {
-        let sender = self
-            .client
-            .lock()
-            .await
-            .create_sender(entity, ServiceBusSenderOptions::default())
-            .await
-            .map_err(|error| BusError::Connect {
-                namespace: self.namespace.clone(),
-                reason: error.to_string(),
-            })?;
+        let sender = self.inner.create_sender(entity).await?;
 
         Ok(LiveSender {
-            sender: Mutex::new(sender),
+            bus: Arc::clone(&self.inner),
+            sender: Mutex::new(Some(sender)),
             entity: entity.to_string(),
         })
     }
@@ -216,16 +310,19 @@ impl LiveBus {
     ///
     /// [`BusError::Connect`] when the link cannot be established.
     pub async fn queue_receiver(&self, queue: &str) -> Result<LiveReceiver, BusError> {
-        let receiver = self
-            .client
-            .lock()
-            .await
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return Err(self.inner.closed_error());
+        }
+        let mut guard = self.inner.client.lock().await;
+        let client = guard.as_mut().ok_or_else(|| self.inner.closed_error())?;
+        let receiver = client
             .create_receiver_for_queue(queue, ServiceBusReceiverOptions::default())
             .await
             .map_err(|error| BusError::Connect {
-                namespace: self.namespace.clone(),
+                namespace: self.inner.namespace.clone(),
                 reason: error.to_string(),
             })?;
+        drop(guard);
 
         Ok(LiveReceiver::new(Inner::Queue(receiver), queue.to_string()))
     }
@@ -243,16 +340,19 @@ impl LiveBus {
         queue: &str,
         session: &str,
     ) -> Result<LiveReceiver, BusError> {
-        let receiver = self
-            .client
-            .lock()
-            .await
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return Err(self.inner.closed_error());
+        }
+        let mut guard = self.inner.client.lock().await;
+        let client = guard.as_mut().ok_or_else(|| self.inner.closed_error())?;
+        let receiver = client
             .accept_session_for_queue(queue, session, ServiceBusSessionReceiverOptions::default())
             .await
             .map_err(|error| BusError::Receive {
                 entity: queue.to_string(),
                 reason: error.to_string(),
             })?;
+        drop(guard);
 
         Ok(LiveReceiver::new(
             Inner::Session(receiver),
@@ -273,18 +373,14 @@ impl LiveBus {
     /// [`BusError::Connect`] carrying whatever the broker said on the way
     /// out — worth logging, not worth acting on: the process is stopping.
     pub async fn close(self) -> Result<(), BusError> {
-        // `dispose` consumes the client, and the client lives behind a
-        // mutex shared with every receiver. Taking `self` by value proves
-        // no receiver can be handed out afterwards, so unwrapping the
-        // `Mutex` here is sound rather than a race.
-        self.client
-            .into_inner()
-            .dispose()
-            .await
-            .map_err(|error| BusError::Connect {
-                namespace: self.namespace,
-                reason: error.to_string(),
-            })
+        self.inner.closed.store(true, Ordering::SeqCst);
+        let Some(client) = self.inner.client.lock().await.take() else {
+            return Ok(());
+        };
+        client.dispose().await.map_err(|error| BusError::Connect {
+            namespace: self.inner.namespace.clone(),
+            reason: error.to_string(),
+        })
     }
 
     /// A receiver for whichever session of a queue is free next.
@@ -299,16 +395,16 @@ impl LiveBus {
     /// [`BusError::Receive`] when no session is available, which on an idle
     /// queue is the normal case rather than a fault.
     pub async fn next_session_receiver(&self, queue: &str) -> Result<LiveReceiver, BusError> {
-        let receiver = self
-            .client
-            .lock()
-            .await
+        let mut guard = self.inner.client.lock().await;
+        let client = guard.as_mut().ok_or_else(|| self.inner.closed_error())?;
+        let receiver = client
             .accept_next_session_for_queue(queue, ServiceBusSessionReceiverOptions::default())
             .await
             .map_err(|error| BusError::Receive {
                 entity: queue.to_string(),
                 reason: error.to_string(),
             })?;
+        drop(guard);
 
         Ok(LiveReceiver::new(
             Inner::Session(receiver),
@@ -328,10 +424,9 @@ impl LiveBus {
     ) -> Result<LiveReceiver, BusError> {
         let entity = format!("{topic}/{subscription}");
 
-        let receiver = self
-            .client
-            .lock()
-            .await
+        let mut guard = self.inner.client.lock().await;
+        let client = guard.as_mut().ok_or_else(|| self.inner.closed_error())?;
+        let receiver = client
             .accept_next_session_for_subscription(
                 topic,
                 subscription,
@@ -342,6 +437,7 @@ impl LiveBus {
                 entity: entity.clone(),
                 reason: error.to_string(),
             })?;
+        drop(guard);
 
         Ok(LiveReceiver::new(Inner::Session(receiver), entity))
     }
@@ -361,10 +457,9 @@ impl LiveBus {
     ) -> Result<LiveReceiver, BusError> {
         let entity = format!("{topic}/{subscription}");
 
-        let receiver = self
-            .client
-            .lock()
-            .await
+        let mut guard = self.inner.client.lock().await;
+        let client = guard.as_mut().ok_or_else(|| self.inner.closed_error())?;
+        let receiver = client
             .create_receiver_for_subscription(
                 topic,
                 subscription,
@@ -372,9 +467,10 @@ impl LiveBus {
             )
             .await
             .map_err(|error| BusError::Connect {
-                namespace: self.namespace.clone(),
+                namespace: self.inner.namespace.clone(),
                 reason: error.to_string(),
             })?;
+        drop(guard);
 
         Ok(LiveReceiver::new(Inner::Queue(receiver), entity))
     }
@@ -394,10 +490,9 @@ impl LiveBus {
         // `topic/subscription` everywhere it is reported.
         let entity = format!("{topic}/{subscription}");
 
-        let receiver = self
-            .client
-            .lock()
-            .await
+        let mut guard = self.inner.client.lock().await;
+        let client = guard.as_mut().ok_or_else(|| self.inner.closed_error())?;
+        let receiver = client
             .accept_session_for_subscription(
                 topic,
                 subscription,
@@ -409,6 +504,7 @@ impl LiveBus {
                 entity: entity.clone(),
                 reason: error.to_string(),
             })?;
+        drop(guard);
 
         Ok(LiveReceiver::new(Inner::Session(receiver), entity))
     }
@@ -416,8 +512,10 @@ impl LiveBus {
 
 /// Sends to one queue or topic.
 pub struct LiveSender {
-    /// The link. Behind a mutex so one sender can be shared.
-    sender: Mutex<ServiceBusSender>,
+    /// Shared bus client, used to recreate a stale sender or connection.
+    bus: Arc<BusInner>,
+    /// The link (`None` briefly while rebuilding after a stale-link error).
+    sender: Mutex<Option<ServiceBusSender>>,
     /// The queue or topic, for errors and logs.
     entity: String,
 }
@@ -431,12 +529,32 @@ impl std::fmt::Debug for LiveSender {
 }
 
 impl LiveSender {
+    /// Dispose any stale link and recreate the sender (`spec/03-message-bus.md` §2.3, §3.2.2).
+    async fn recreate_sender(&self) -> Result<(), BusError> {
+        let mut guard = self.sender.lock().await;
+        if let Some(old) = guard.take()
+            && let Err(error) = old.dispose().await
+        {
+            tracing::warn!(entity = %self.entity, %error, "stale sender did not close cleanly");
+        }
+        let sender = if let Ok(sender) = self.bus.create_sender(&self.entity).await {
+            sender
+        } else {
+            self.bus.rebuild().await?;
+            self.bus.create_sender(&self.entity).await?
+        };
+        *guard = Some(sender);
+        drop(guard);
+        Ok(())
+    }
+
     /// Send one message, retrying per its classification.
     ///
     /// At most [`MAX_SEND_ATTEMPTS`] attempts, and **fewer** when the failure
     /// is one that will not improve: a message too large for the entity is
     /// returned immediately rather than blocking the session for three round
-    /// trips (`spec/03-message-bus.md` §3.2.2).
+    /// trips (`spec/03-message-bus.md` §3.2.2). Stale AMQP links trigger sender
+    /// recreation before the next attempt.
     ///
     /// # Errors
     ///
@@ -445,20 +563,52 @@ impl LiveSender {
     pub async fn send(&self, message: Outgoing) -> Result<(), BusError> {
         let mut last = String::new();
         let mut disposition = Disposition::Retry;
+        let mut attempts = 0_usize;
 
         for attempt in 1..=MAX_SEND_ATTEMPTS {
-            let outgoing = to_service_bus(&message)?;
+            attempts = attempt;
+            let outgoing = to_service_bus(&message, &self.entity)?;
 
-            match self.sender.lock().await.send_message(outgoing).await {
+            let send_result = {
+                let mut guard = self.sender.lock().await;
+                if guard.is_none() {
+                    drop(guard);
+                    match self.recreate_sender().await {
+                        Ok(()) => {
+                            let mut refreshed = self.sender.lock().await;
+                            match refreshed.as_mut() {
+                                Some(sender) => sender
+                                    .send_message(outgoing)
+                                    .await
+                                    .map_err(|e| e.to_string()),
+                                None => {
+                                    Err("the Service Bus sender could not be recreated".to_string())
+                                }
+                            }
+                        }
+                        Err(error) => Err(error.to_string()),
+                    }
+                } else {
+                    match guard.as_mut() {
+                        Some(sender) => sender
+                            .send_message(outgoing)
+                            .await
+                            .map_err(|e| e.to_string()),
+                        None => Err("the Service Bus sender is unavailable".to_string()),
+                    }
+                }
+            };
+
+            match send_result {
                 Ok(()) => {
                     tracing::debug!(entity = %self.entity, "message sent");
                     return Ok(());
                 }
-                Err(error) => {
-                    last = error.to_string();
+                Err(error_text) => {
+                    last = error_text;
                     disposition = classify(&last);
 
-                    if disposition == Disposition::Fatal {
+                    if disposition == Disposition::Fatal || attempt == MAX_SEND_ATTEMPTS {
                         break;
                     }
 
@@ -468,16 +618,159 @@ impl LiveSender {
                         ?disposition,
                         "a send failed; retrying"
                     );
+
+                    if disposition == Disposition::Rebuild
+                        && let Err(rebuild_error) = self.recreate_sender().await
+                    {
+                        tracing::warn!(
+                            entity = %self.entity,
+                            %rebuild_error,
+                            "could not recreate stale sender before retry"
+                        );
+                    }
                 }
             }
         }
 
         Err(BusError::Send {
             destination: self.entity.clone(),
-            attempts: MAX_SEND_ATTEMPTS,
+            attempts,
             reason: last,
             disposition,
         })
+    }
+
+    /// Send several messages as one or more batches, reporting any confirmed prefix
+    /// count before a failure (`spec/13-message-replay.md` §5.3).
+    ///
+    /// # Errors
+    ///
+    /// [`BatchSendError`], recording how many leading messages landed on the
+    /// broker before the failure.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one send loop with its recreate, split and retry arms; splitting it scatters the confirmed-prefix count"
+    )]
+    pub async fn send_batch_tracked(
+        &self,
+        messages: Vec<Outgoing>,
+    ) -> Result<usize, BatchSendError> {
+        if messages.is_empty() {
+            return Ok(0);
+        }
+
+        if self.sender.lock().await.is_none()
+            && let Err(error) = self.recreate_sender().await
+        {
+            return Err(BatchSendError {
+                confirmed: 0,
+                error,
+            });
+        }
+        let mut sender_guard = self.sender.lock().await;
+        let sender = sender_guard.as_mut().ok_or_else(|| BatchSendError {
+            confirmed: 0,
+            error: BusError::Send {
+                destination: self.entity.clone(),
+                attempts: 1,
+                reason: "the Service Bus sender is unavailable".to_string(),
+                disposition: Disposition::Rebuild,
+            },
+        })?;
+        let mut sent = 0;
+        let mut batch = sender
+            .create_message_batch(azservicebus::CreateMessageBatchOptions::default())
+            .map_err(|error| BatchSendError {
+                confirmed: 0,
+                error: BusError::Send {
+                    destination: self.entity.clone(),
+                    attempts: 1,
+                    reason: error.to_string(),
+                    disposition: Disposition::Retry,
+                },
+            })?;
+        let mut in_batch = 0;
+
+        for message in messages {
+            let outgoing =
+                to_service_bus(&message, &self.entity).map_err(|error| BatchSendError {
+                    confirmed: sent,
+                    error,
+                })?;
+
+            if batch.try_add_message(outgoing).is_err() {
+                if in_batch == 0 {
+                    // A single message that will not fit an empty batch
+                    // cannot be sent at all; splitting further is not
+                    // possible. spec/03-message-bus.md §3.3.2.
+                    return Err(BatchSendError {
+                        confirmed: sent,
+                        error: BusError::MessageTooLarge {
+                            destination: self.entity.clone(),
+                        },
+                    });
+                }
+
+                // Flush and start again with this message.
+                send_batch_inner(sender, batch, &self.entity)
+                    .await
+                    .map_err(|error| BatchSendError {
+                        confirmed: sent,
+                        error,
+                    })?;
+                sent = counted(sent, in_batch, &self.entity).map_err(|error| BatchSendError {
+                    confirmed: sent,
+                    error,
+                })?;
+
+                batch = sender
+                    .create_message_batch(azservicebus::CreateMessageBatchOptions::default())
+                    .map_err(|error| BatchSendError {
+                        confirmed: sent,
+                        error: BusError::Send {
+                            destination: self.entity.clone(),
+                            attempts: 1,
+                            reason: error.to_string(),
+                            disposition: Disposition::Retry,
+                        },
+                    })?;
+                in_batch = 0;
+
+                let retry =
+                    to_service_bus(&message, &self.entity).map_err(|error| BatchSendError {
+                        confirmed: sent,
+                        error,
+                    })?;
+                if batch.try_add_message(retry).is_err() {
+                    return Err(BatchSendError {
+                        confirmed: sent,
+                        error: BusError::MessageTooLarge {
+                            destination: self.entity.clone(),
+                        },
+                    });
+                }
+            }
+            in_batch = counted(in_batch, 1, &self.entity).map_err(|error| BatchSendError {
+                confirmed: sent,
+                error,
+            })?;
+        }
+
+        if in_batch > 0 {
+            send_batch_inner(sender, batch, &self.entity)
+                .await
+                .map_err(|error| BatchSendError {
+                    confirmed: sent,
+                    error,
+                })?;
+            sent = counted(sent, in_batch, &self.entity).map_err(|error| BatchSendError {
+                confirmed: sent,
+                error,
+            })?;
+        }
+        drop(sender_guard);
+
+        Ok(sent)
     }
 
     /// Send several messages as one or more batches.
@@ -492,66 +785,7 @@ impl LiveSender {
     ///
     /// [`BusError::MessageTooLarge`] or [`BusError::Send`].
     pub async fn send_batch(&self, messages: Vec<Outgoing>) -> Result<usize, BusError> {
-        if messages.is_empty() {
-            return Ok(0);
-        }
-
-        let mut sender = self.sender.lock().await;
-        let mut sent = 0;
-        let mut batch = sender
-            .create_message_batch(azservicebus::CreateMessageBatchOptions::default())
-            .map_err(|error| BusError::Send {
-                destination: self.entity.clone(),
-                attempts: 1,
-                reason: error.to_string(),
-                disposition: Disposition::Retry,
-            })?;
-        let mut in_batch = 0;
-
-        for message in messages {
-            let outgoing = to_service_bus(&message)?;
-
-            if batch.try_add_message(outgoing).is_err() {
-                if in_batch == 0 {
-                    // A single message that will not fit an empty batch
-                    // cannot be sent at all; splitting further is not
-                    // possible. spec/03-message-bus.md §3.3.2.
-                    return Err(BusError::MessageTooLarge {
-                        destination: self.entity.clone(),
-                    });
-                }
-
-                // Flush and start again with this message.
-                send_batch_inner(&mut sender, batch, &self.entity).await?;
-                sent = counted(sent, in_batch, &self.entity)?;
-
-                batch = sender
-                    .create_message_batch(azservicebus::CreateMessageBatchOptions::default())
-                    .map_err(|error| BusError::Send {
-                        destination: self.entity.clone(),
-                        attempts: 1,
-                        reason: error.to_string(),
-                        disposition: Disposition::Retry,
-                    })?;
-                in_batch = 0;
-
-                let retry = to_service_bus(&message)?;
-                if batch.try_add_message(retry).is_err() {
-                    return Err(BusError::MessageTooLarge {
-                        destination: self.entity.clone(),
-                    });
-                }
-            }
-            in_batch = counted(in_batch, 1, &self.entity)?;
-        }
-
-        if in_batch > 0 {
-            send_batch_inner(&mut sender, batch, &self.entity).await?;
-            sent = counted(sent, in_batch, &self.entity)?;
-        }
-        drop(sender);
-
-        Ok(sent)
+        self.send_batch_tracked(messages).await.map_err(|e| e.error)
     }
 }
 
@@ -601,6 +835,8 @@ pub struct LiveReceiver {
     state: Arc<Mutex<ReceiverState>>,
     /// The queue, or `topic/subscription`.
     entity: String,
+    /// Whether this receiver holds a Service Bus session (`Inner::Session`).
+    has_session: bool,
 }
 
 /// A receiver and what it is currently holding.
@@ -620,6 +856,7 @@ impl std::fmt::Debug for LiveReceiver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LiveReceiver")
             .field("entity", &self.entity)
+            .field("has_session", &self.has_session)
             .finish_non_exhaustive()
     }
 }
@@ -627,6 +864,7 @@ impl std::fmt::Debug for LiveReceiver {
 impl LiveReceiver {
     /// Wrap a receiver.
     fn new(inner: Inner, entity: String) -> Self {
+        let has_session = matches!(&inner, Inner::Session(_));
         Self {
             state: Arc::new(Mutex::new(ReceiverState {
                 inner,
@@ -634,6 +872,7 @@ impl LiveReceiver {
                 next_token: 0,
             })),
             entity,
+            has_session,
         }
     }
 
@@ -643,7 +882,8 @@ impl LiveReceiver {
         &self.entity
     }
 
-    /// Receive up to `limit` messages, waiting at most [`MAX_WAIT`].
+    /// Receive up to `limit` messages, waiting at most [`MAX_WAIT`] (or
+    /// [`SESSION_RECEIVE_WAIT`] when receiving from a session).
     ///
     /// An empty result is not an error: it means the queue is empty
     /// (`spec/03-message-bus.md` §5.1.2).
@@ -652,7 +892,12 @@ impl LiveReceiver {
     ///
     /// [`BusError::Receive`].
     pub async fn receive(&self, limit: u32) -> Result<Vec<Incoming>, BusError> {
-        self.receive_within(limit, MAX_WAIT).await
+        let wait = if self.has_session {
+            SESSION_RECEIVE_WAIT
+        } else {
+            MAX_WAIT
+        };
+        self.receive_within(limit, wait).await
     }
 
     /// Receive up to `limit` messages, waiting at most `wait`.
@@ -868,6 +1113,9 @@ impl LiveReceiver {
     /// the arrangement that lets a slow message keep its session.
     #[must_use]
     pub fn renew_session_lock(&self) -> Option<LockRenewer> {
+        if !self.has_session {
+            return None;
+        }
         let state = Arc::clone(&self.state);
 
         Some(LockRenewer::start(move || {
@@ -876,9 +1124,7 @@ impl LiveReceiver {
                 let mut state = state.lock().await;
                 match &mut state.inner {
                     Inner::Session(receiver) => receiver.renew_session_lock().await.is_ok(),
-                    // A queue receiver has no session; reporting success
-                    // keeps the renewer quiet rather than counting failures.
-                    Inner::Queue(_) => true,
+                    Inner::Queue(_) => false,
                 }
             }
         }))
@@ -915,14 +1161,14 @@ impl LiveReceiver {
 }
 
 /// Turn one of ours into one of theirs.
-fn to_service_bus(message: &Outgoing) -> Result<ServiceBusMessage, BusError> {
+fn to_service_bus(message: &Outgoing, destination: &str) -> Result<ServiceBusMessage, BusError> {
     let mut outgoing = ServiceBusMessage::new(message.body.clone());
 
     if let Some(id) = &message.message_id {
         outgoing
             .set_message_id(id.clone())
             .map_err(|error| BusError::Send {
-                destination: String::new(),
+                destination: destination.to_string(),
                 attempts: 1,
                 reason: error.to_string(),
                 disposition: Disposition::Fatal,
@@ -933,7 +1179,7 @@ fn to_service_bus(message: &Outgoing) -> Result<ServiceBusMessage, BusError> {
         outgoing
             .set_session_id(session.clone())
             .map_err(|error| BusError::Send {
-                destination: String::new(),
+                destination: destination.to_string(),
                 attempts: 1,
                 reason: error.to_string(),
                 disposition: Disposition::Fatal,
@@ -952,24 +1198,128 @@ fn to_service_bus(message: &Outgoing) -> Result<ServiceBusMessage, BusError> {
     Ok(outgoing)
 }
 
-/// Turn one of theirs into one of ours.
-fn to_incoming(message: &ServiceBusReceivedMessage, token: Token) -> Incoming {
-    let mut properties = Properties::new();
+/// Decode AMQP application properties into string values (`spec/03-message-bus.md` §4.2).
+///
+/// UTF-8 `Binary` bytes are decoded strictly (non-UTF-8 bytes are excluded per
+/// `spec/index.md` §0.6); numeric, boolean, and null values are excluded per
+/// §4.2 and `spec/04-observability.md` §4.6.4. `Uuid` and `Timestamp` values
+/// are stringified.
+fn decode_properties(raw: &ApplicationProperties) -> Properties {
+    use fe2o3_amqp_types::primitives::SimpleValue;
 
-    if let Some(raw) = message.application_properties() {
-        for (key, value) in &raw.0 {
-            // spec/03-message-bus.md §4.2 — only string values. An integer
-            // or a boolean is a valid Service Bus property and not a valid
-            // propagation header; handing one to the W3C propagator is how
-            // the Python got a TypeError out of `re.search`.
-            if let fe2o3_amqp_types::primitives::SimpleValue::String(text) = value {
-                properties.insert(key.clone(), text.clone());
+    let mut properties = Properties::new();
+    for (key, value) in &raw.0 {
+        let decoded = match value {
+            SimpleValue::String(text) => Some(text.clone()),
+            SimpleValue::Symbol(sym) => Some(sym.as_str().to_string()),
+            SimpleValue::Char(ch) => Some(ch.to_string()),
+            SimpleValue::Binary(bytes) => {
+                std::str::from_utf8(bytes.as_ref()).ok().map(str::to_string)
             }
+            SimpleValue::Timestamp(ts) => Some(ts.milliseconds().to_string()),
+            SimpleValue::Uuid(uuid) => Some(format_amqp_uuid(uuid.as_inner())),
+            SimpleValue::Null
+            | SimpleValue::Bool(_)
+            | SimpleValue::Ubyte(_)
+            | SimpleValue::Ushort(_)
+            | SimpleValue::Uint(_)
+            | SimpleValue::Ulong(_)
+            | SimpleValue::Byte(_)
+            | SimpleValue::Short(_)
+            | SimpleValue::Int(_)
+            | SimpleValue::Long(_)
+            | SimpleValue::Float(_)
+            | SimpleValue::Double(_)
+            | SimpleValue::Decimal32(_)
+            | SimpleValue::Decimal64(_)
+            | SimpleValue::Decimal128(_)
+            | SimpleValue::Described(_) => None,
+        };
+        if let Some(text) = decoded {
+            properties.insert(key.clone(), text);
         }
     }
+    properties
+}
+
+/// Format a 16-byte AMQP UUID in canonical hyphenated lowercase hex.
+fn format_amqp_uuid(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(36);
+
+    for (idx, byte) in bytes.iter().enumerate() {
+        if matches!(idx, 4 | 6 | 8 | 10) {
+            out.push('-');
+        }
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// Decode all non-null AMQP application properties into strings for BusWatch
+/// inspection (`spec/03-message-bus.md` §4.2, `spec/14-buswatch.md` §5.3).
+fn decode_peeked_properties(raw: &ApplicationProperties) -> Properties {
+    use fe2o3_amqp_types::primitives::SimpleValue;
+
+    let mut properties = Properties::new();
+    for (key, value) in &raw.0 {
+        let decoded = match value {
+            SimpleValue::Null => None,
+            SimpleValue::String(text) => Some(text.clone()),
+            SimpleValue::Symbol(sym) => Some(sym.as_str().to_string()),
+            SimpleValue::Char(ch) => Some(ch.to_string()),
+            SimpleValue::Binary(bytes) => {
+                std::str::from_utf8(bytes.as_ref()).ok().map(str::to_string)
+            }
+            SimpleValue::Bool(v) => Some(v.to_string()),
+            SimpleValue::Ubyte(v) => Some(v.to_string()),
+            SimpleValue::Ushort(v) => Some(v.to_string()),
+            SimpleValue::Uint(v) => Some(v.to_string()),
+            SimpleValue::Ulong(v) => Some(v.to_string()),
+            SimpleValue::Byte(v) => Some(v.to_string()),
+            SimpleValue::Short(v) => Some(v.to_string()),
+            SimpleValue::Int(v) => Some(v.to_string()),
+            SimpleValue::Long(v) => Some(v.to_string()),
+            SimpleValue::Float(v) => Some(v.0.to_string()),
+            SimpleValue::Double(v) => Some(v.0.to_string()),
+            SimpleValue::Timestamp(ts) => Some(ts.milliseconds().to_string()),
+            SimpleValue::Uuid(uuid) => Some(format_amqp_uuid(uuid.as_inner())),
+            SimpleValue::Decimal32(d) => Some(format!("{d:?}")),
+            SimpleValue::Decimal64(d) => Some(format!("{d:?}")),
+            SimpleValue::Decimal128(d) => Some(format!("{d:?}")),
+            SimpleValue::Described(d) => Some(format!("{d:?}")),
+        };
+        if let Some(text) = decoded {
+            properties.insert(key.clone(), text);
+        }
+    }
+    properties
+}
+
+/// Read raw body bytes or record a structural extraction error (`spec/index.md` §0.8).
+fn extract_body<E>(result: Result<&[u8], E>) -> (Vec<u8>, Option<String>) {
+    result.map_or_else(
+        |_| {
+            (
+                Vec::new(),
+                Some("AMQP body could not be read as binary data".to_string()),
+            )
+        },
+        |bytes| (bytes.to_vec(), None),
+    )
+}
+
+/// Turn one of theirs into one of ours.
+fn to_incoming(message: &ServiceBusReceivedMessage, token: Token) -> Incoming {
+    let properties = message
+        .application_properties()
+        .map_or_else(Properties::new, decode_properties);
+    let (body, body_error) = extract_body(message.body());
 
     Incoming {
-        body: message.body().map_or_default(<[u8]>::to_vec),
+        body,
+        body_error,
         message_id: message.message_id().map(|id| id.to_string()),
         session_id: message.session_id().map(str::to_string),
         properties,
@@ -980,21 +1330,16 @@ fn to_incoming(message: &ServiceBusReceivedMessage, token: Token) -> Incoming {
 
 /// Convert a peeked message into the type of `spec/14-buswatch.md` §4.2.
 ///
-/// Same string-only property filter as [`to_incoming`], for the reason in
-/// `spec/03-message-bus.md` §4.2.
+/// Uses [`decode_peeked_properties`] (`spec/03-message-bus.md` §4.2).
 fn to_peeked(message: &ServiceBusPeekedMessage) -> Peeked {
-    let mut properties = Properties::new();
-
-    if let Some(raw) = message.application_properties() {
-        for (key, value) in &raw.0 {
-            if let fe2o3_amqp_types::primitives::SimpleValue::String(text) = value {
-                properties.insert(key.clone(), text.clone());
-            }
-        }
-    }
+    let properties = message
+        .application_properties()
+        .map_or_else(Properties::new, decode_peeked_properties);
+    let (body, body_error) = extract_body(message.body());
 
     Peeked {
-        body: message.body().map_or_default(<[u8]>::to_vec),
+        body,
+        body_error,
         sequence: message.sequence_number(),
         enqueued_at: message
             .enqueued_time()
@@ -1031,6 +1376,11 @@ impl MessageSink for LiveSender {
         Self::send_batch(self, messages).await.map(|_sent| ())
     }
 
+    /// [`LiveSender::send_batch_tracked`]: returns confirmed count on partial failure.
+    async fn send_batch_tracked(&self, messages: Vec<Outgoing>) -> Result<usize, BatchSendError> {
+        Self::send_batch_tracked(self, messages).await
+    }
+
     fn entity(&self) -> &str {
         &self.entity
     }
@@ -1044,6 +1394,7 @@ mod tests {
     fn the_receive_wait_matches_the_specification() {
         // spec/03-message-bus.md §5.1.2
         assert_eq!(MAX_WAIT, Duration::from_secs(60));
+        assert_eq!(SESSION_RECEIVE_WAIT, Duration::from_secs(15));
     }
 
     #[test]
@@ -1056,6 +1407,7 @@ mod tests {
                 .with_message_id("MSG1")
                 .with_session("phw-to-mpi")
                 .with_properties(properties),
+            "target-queue",
         )
         .unwrap();
 
@@ -1067,15 +1419,103 @@ mod tests {
     #[test]
     fn an_empty_property_map_is_sent_as_absent() {
         // spec/03-message-bus.md §3.1.1
-        let outgoing = to_service_bus(&Outgoing::new("x")).unwrap();
+        let outgoing = to_service_bus(&Outgoing::new("x"), "target-queue").unwrap();
         assert!(outgoing.application_properties().is_none());
     }
 
     #[test]
     fn a_message_without_a_session_has_none() {
-        let outgoing = to_service_bus(&Outgoing::new("x")).unwrap();
+        let outgoing = to_service_bus(&Outgoing::new("x"), "target-queue").unwrap();
         assert_eq!(outgoing.session_id(), None);
         assert_eq!(outgoing.message_id(), None);
+    }
+
+    #[test]
+    fn an_overlong_id_reports_the_destination_and_is_fatal() {
+        let overlong = "x".repeat(200);
+        let msg_err = to_service_bus(&Outgoing::new("x").with_message_id(overlong.clone()), "q1")
+            .unwrap_err();
+        assert!(matches!(
+            msg_err,
+            BusError::Send {
+                ref destination,
+                attempts: 1,
+                disposition: Disposition::Fatal,
+                ..
+            } if destination == "q1"
+        ));
+
+        let sess_err =
+            to_service_bus(&Outgoing::new("x").with_session(overlong), "q2").unwrap_err();
+        assert!(matches!(
+            sess_err,
+            BusError::Send {
+                ref destination,
+                attempts: 1,
+                disposition: Disposition::Fatal,
+                ..
+            } if destination == "q2"
+        ));
+    }
+
+    #[test]
+    fn decode_properties_decodes_utf8_binary_symbol_char_uuid_timestamp_and_excludes_primitives() {
+        // spec/03-message-bus.md §4.2 and spec/04-observability.md §4.6.4.
+        use fe2o3_amqp_types::primitives::{SimpleValue, Symbol, Timestamp, Uuid};
+
+        let mut builder = ApplicationProperties::builder();
+        builder = builder.insert("str_val", "hello");
+        builder = builder.insert(
+            "bin_utf8",
+            SimpleValue::Binary(b"00-abc-01".to_vec().into()),
+        );
+        builder = builder.insert("bin_invalid", SimpleValue::Binary(vec![0xff, 0xfe].into()));
+        builder = builder.insert("sym_val", SimpleValue::Symbol(Symbol::from("SYM")));
+        builder = builder.insert("char_val", SimpleValue::Char('Y'));
+        builder = builder.insert(
+            "ts_val",
+            SimpleValue::Timestamp(Timestamp::from_milliseconds(1_700_000_000_000)),
+        );
+        builder = builder.insert(
+            "uuid_val",
+            SimpleValue::Uuid(Uuid::from([
+                0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 1, 2, 3, 4, 5, 6, 7, 8,
+            ])),
+        );
+        builder = builder.insert("int_val", 42_i32);
+        builder = builder.insert("bool_val", true);
+        builder = builder.insert("null_val", SimpleValue::Null);
+        let built = builder.build();
+
+        let decoded = decode_properties(&built);
+        assert_eq!(decoded.get("str_val").map(String::as_str), Some("hello"));
+        assert_eq!(
+            decoded.get("bin_utf8").map(String::as_str),
+            Some("00-abc-01")
+        );
+        assert_eq!(decoded.get("sym_val").map(String::as_str), Some("SYM"));
+        assert_eq!(decoded.get("char_val").map(String::as_str), Some("Y"));
+        assert_eq!(
+            decoded.get("ts_val").map(String::as_str),
+            Some("1700000000000")
+        );
+        assert_eq!(
+            decoded.get("uuid_val").map(String::as_str),
+            Some("12345678-9abc-def0-0102-030405060708")
+        );
+        assert!(!decoded.contains_key("bin_invalid"));
+        assert!(!decoded.contains_key("int_val"));
+        assert!(!decoded.contains_key("bool_val"));
+        assert!(!decoded.contains_key("null_val"));
+
+        let peeked = decode_peeked_properties(&built);
+        assert_eq!(peeked.get("int_val").map(String::as_str), Some("42"));
+        assert_eq!(peeked.get("bool_val").map(String::as_str), Some("true"));
+        assert_eq!(
+            peeked.get("uuid_val").map(String::as_str),
+            Some("12345678-9abc-def0-0102-030405060708")
+        );
+        assert!(!peeked.contains_key("null_val"));
     }
 
     #[test]

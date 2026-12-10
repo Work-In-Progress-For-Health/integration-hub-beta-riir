@@ -1602,3 +1602,125 @@ mod seed {
         assert!(imported.is_empty());
     }
 }
+
+mod definition_and_file_store_edges {
+    use crate::common::{codes_definition, repo_seed_dir};
+    use lookup_service::file_store::{FileTableStore, SeedSource};
+    use lookup_service::import::build_definition;
+    use lookup_service::model::{KeyPartRule, TableDefinition};
+    use lookup_service::store::TableStore;
+    use serde_json::json;
+
+    /// `spec/20-lookup-service.md` §3.1, §4.2, §7.1.
+    #[test]
+    fn definition_and_normalisation_type_errors_are_collected() {
+        let rule_err = KeyPartRule::from_json(&json!(1), "key_normalisation.code").unwrap_err();
+        assert_eq!(rule_err, ["key_normalisation.code: must be an object"]);
+
+        let field_errs = KeyPartRule::from_json(
+            &json!({"trim": "nope", "case": "sideways", "extra": 1}),
+            "key_normalisation.code",
+        )
+        .unwrap_err();
+        assert_eq!(
+            field_errs,
+            [
+                "key_normalisation.code.case: must be one of preserve, upper, lower",
+                "key_normalisation.code.extra: unknown field",
+                "key_normalisation.code.trim: must be true or false",
+            ]
+        );
+        let custom_rule =
+            KeyPartRule::from_json(&json!({"trim": false, "case": "lower"}), "r").unwrap();
+        assert!(!custom_rule.trim);
+        assert_eq!(custom_rule.case.as_str(), "lower");
+
+        let header = vec!["code".to_owned(), "label".to_owned()];
+        let settings = json!({
+            "key_columns": "not-a-list",
+            "value_columns": [123],
+            "key_normalisation": "not-an-object",
+            "description": 42,
+            "default_value_column": 99,
+            "ttl_seconds": "ten",
+        });
+        let problems =
+            build_definition("codes", &header, settings.as_object().unwrap()).unwrap_err();
+        for expected in [
+            "key_columns: must be a list of strings",
+            "value_columns: must be a list of strings",
+            "key_normalisation: must be an object",
+            "description: must be a string",
+            "default_value_column: must be a string",
+            "ttl_seconds: must be a whole number",
+        ] {
+            assert!(
+                problems.contains(&expected.to_owned()),
+                "missing {expected} in {problems:?}"
+            );
+        }
+
+        let long_desc = "x".repeat(501);
+        let overflow_ttl = build_definition(
+            "codes",
+            &header,
+            json!({
+                "description": long_desc,
+                "default_value_column": "",
+                "ttl_seconds": u64::MAX,
+                "preload": 1,
+            })
+            .as_object()
+            .unwrap(),
+        )
+        .unwrap_err();
+        assert!(
+            overflow_ttl.iter().any(|p| p.contains("description:")),
+            "{overflow_ttl:?}"
+        );
+        assert!(
+            overflow_ttl.iter().any(|p| p.contains("ttl_seconds:")),
+            "{overflow_ttl:?}"
+        );
+
+        for (preload, want) in [
+            (json!(null), false),
+            (json!(0), false),
+            (json!(1), true),
+            (json!("yes"), true),
+            (json!([1]), true),
+            (json!({"a": 1}), true),
+        ] {
+            let def = build_definition(
+                "codes",
+                &header,
+                json!({ "preload": preload }).as_object().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(def.preload, want, "{preload}");
+        }
+
+        let empty_keys = TableDefinition {
+            key_columns: Vec::new(),
+            ..codes_definition()
+        };
+        assert!(
+            empty_keys
+                .validate()
+                .unwrap_err()
+                .contains(&"key_columns: must have at least one column".to_owned())
+        );
+    }
+
+    /// `spec/20-lookup-service.md` §3.3.
+    #[tokio::test]
+    async fn file_store_refuses_definition_updates_and_closes_cleanly() {
+        let store = FileTableStore::load(&SeedSource::from_dir(&repo_seed_dir()).unwrap()).unwrap();
+        let error = store
+            .update_definition(&codes_definition())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind.code(), "read_only");
+        store.close().await;
+    }
+}

@@ -21,7 +21,6 @@ path = "src/main.rs"
 askama.workspace = true
 axum.workspace = true
 base64.workspace = true
-http-body-util.workspace = true
 ihb-config.workspace = true
 ihb-runtime.workspace = true
 ihb-telemetry.workspace = true

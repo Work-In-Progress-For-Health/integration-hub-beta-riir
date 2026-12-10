@@ -81,6 +81,121 @@ pub struct Config {
     pub connection_string: Option<String>,
 }
 
+impl Config {
+    /// Read common telemetry settings from the process environment.
+    ///
+    /// Implements `spec/02-configuration.md` §1.1, §1.2, and §2, and
+    /// `spec/04-observability.md` §4 and §6.1. `service_name` resolves
+    /// `OTEL_SERVICE_NAME`, then `MICROSERVICE_ID`, then `default_service`,
+    /// treating blank values as absent. `AZURE_LOG_LEVEL` defaults to `"WARN"`.
+    #[must_use]
+    pub fn from_env(default_service: &str, default_log_level: &str) -> Self {
+        Self::from_lookup(default_service, default_log_level, true, |name| {
+            std::env::var(name).ok()
+        })
+    }
+
+    /// Read telemetry settings from the process environment without consulting
+    /// `MICROSERVICE_ID`.
+    ///
+    /// Implements `spec/02-configuration.md` §1.1, §1.2, and §2 for standalone
+    /// tools and operational services that do not use `MICROSERVICE_ID`.
+    #[must_use]
+    pub fn from_env_standalone(default_service: &str, default_log_level: &str) -> Self {
+        Self::from_lookup(default_service, default_log_level, false, |name| {
+            std::env::var(name).ok()
+        })
+    }
+
+    /// Read common telemetry settings from explicit key/value pairs, for tests.
+    ///
+    /// Implements `spec/02-configuration.md` §1.1, §1.2, and §2.
+    #[must_use]
+    pub fn from_pairs<I, K, V>(default_service: &str, default_log_level: &str, pairs: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        Self::from_pairs_with(default_service, default_log_level, true, pairs)
+    }
+
+    /// Read telemetry settings from explicit key/value pairs without consulting
+    /// `MICROSERVICE_ID`, for tests of standalone tools and operational services.
+    ///
+    /// Implements `spec/02-configuration.md` §1.1, §1.2, and §2.
+    #[must_use]
+    pub fn from_pairs_standalone<I, K, V>(
+        default_service: &str,
+        default_log_level: &str,
+        pairs: I,
+    ) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        Self::from_pairs_with(default_service, default_log_level, false, pairs)
+    }
+
+    /// Shared body of [`Self::from_pairs`] and [`Self::from_pairs_standalone`].
+    fn from_pairs_with<I, K, V>(
+        default_service: &str,
+        default_log_level: &str,
+        use_microservice_id: bool,
+        pairs: I,
+    ) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        let map: BTreeMap<String, String> = pairs
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect();
+        Self::from_lookup(
+            default_service,
+            default_log_level,
+            use_microservice_id,
+            |name| map.get(name).cloned(),
+        )
+    }
+
+    /// Shared body of the environment and pair constructors.
+    fn from_lookup<F>(
+        default_service: &str,
+        default_log_level: &str,
+        use_microservice_id: bool,
+        get: F,
+    ) -> Self
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let read = |name: &str| {
+            get(name)
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+
+        let service_name = read("OTEL_SERVICE_NAME")
+            .or_else(|| {
+                use_microservice_id
+                    .then(|| read("MICROSERVICE_ID"))
+                    .flatten()
+            })
+            .unwrap_or_else(|| default_service.to_string());
+
+        Self {
+            service_name,
+            log_level: read("LOG_LEVEL").unwrap_or_else(|| default_log_level.to_string()),
+            azure_log_level: read("AZURE_LOG_LEVEL").unwrap_or_else(|| "WARN".to_string()),
+            rust_log: read("RUST_LOG"),
+            connection_string: read("APPLICATIONINSIGHTS_CONNECTION_STRING"),
+        }
+    }
+}
+
 /// What [`configure`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
@@ -892,5 +1007,65 @@ mod tests {
             let span = handler_span("hl7-sender", "topic/subscription", None);
             assert!(span.is_disabled());
         });
+    }
+
+    #[test]
+    fn blank_service_name_falls_back_through_microservice_id_to_default() {
+        // spec/02-configuration.md §1.1 and §2 — blank `OTEL_SERVICE_NAME`
+        // must be treated as absent rather than overriding `MICROSERVICE_ID`.
+        let from_microservice = Config::from_pairs(
+            "hl7-server",
+            "INFO",
+            [
+                ("OTEL_SERVICE_NAME", "   "),
+                ("MICROSERVICE_ID", "  phw-ingress "),
+            ],
+        );
+        assert_eq!(from_microservice.service_name, "phw-ingress");
+
+        let from_default = Config::from_pairs(
+            "hl7-server",
+            "ERROR",
+            [("OTEL_SERVICE_NAME", ""), ("MICROSERVICE_ID", " \t ")],
+        );
+        assert_eq!(from_default.service_name, "hl7-server");
+        assert_eq!(from_default.log_level, "ERROR");
+        assert_eq!(from_default.azure_log_level, "WARN");
+    }
+
+    #[test]
+    fn standalone_mode_ignores_microservice_id_and_trims_values() {
+        // spec/02-configuration.md §1.1, §1.2, and §2.
+        let config = Config::from_pairs_standalone(
+            "dashboard",
+            "INFO",
+            [
+                ("MICROSERVICE_ID", "ignored"),
+                ("OTEL_SERVICE_NAME", "  "),
+                ("LOG_LEVEL", " DEBUG "),
+                ("AZURE_LOG_LEVEL", " ERROR "),
+                ("RUST_LOG", " info "),
+                ("APPLICATIONINSIGHTS_CONNECTION_STRING", "   "),
+            ],
+        );
+
+        assert_eq!(config.service_name, "dashboard");
+        assert_eq!(config.log_level, "DEBUG");
+        assert_eq!(config.azure_log_level, "ERROR");
+        assert_eq!(config.rust_log.as_deref(), Some("info"));
+        assert_eq!(config.connection_string, None);
+
+        let named = Config::from_pairs_standalone(
+            "dashboard",
+            "INFO",
+            [(
+                "APPLICATIONINSIGHTS_CONNECTION_STRING",
+                " InstrumentationKey=abc ",
+            )],
+        );
+        assert_eq!(
+            named.connection_string.as_deref(),
+            Some("InstrumentationKey=abc")
+        );
     }
 }

@@ -302,6 +302,7 @@ the store, and so does `MESSAGE_STORE_ENABLED` being false (§2.1.2).
 | `INGRESS_QUEUE_NAME` | string | — | **Required.** The message-store queue. |
 | `MAX_BATCH_SIZE` | usize | `100` | |
 | `SQL_SERVER` | string | — | **Required.** |
+| `SQL_PORT` | u16 | `1433` | Positive TCP port; mirrors `DB_PORT` (`10-senders.md` §7.6) so local and test runs can target a non-default port when 1433 is occupied. |
 | `SQL_DATABASE` | string | — | **Required.** |
 | `SQL_USERNAME` | string | *(unset)* | |
 | `MSSQL_SA_PASSWORD` | secret | *(unset)* | Note the name: the password variable is not `SQL_PASSWORD`. |

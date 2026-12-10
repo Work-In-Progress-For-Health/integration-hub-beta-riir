@@ -3,6 +3,22 @@
 //! Implements `spec/integration-hub-tester-component-preview.md` §6. No
 //! `tracing` subscriber is installed (§1.3).
 
+// Checked arithmetic (`rust-checked-arithmetic`, RCA-ENF-3): see `lib.rs`.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::arithmetic_side_effects,
+        clippy::as_conversions,
+        clippy::indexing_slicing,
+        clippy::string_slice,
+        clippy::integer_division,
+        clippy::unreachable,
+        clippy::float_arithmetic,
+        clippy::float_cmp,
+        clippy::lossy_float_literal
+    )
+)]
+
 use std::process::ExitCode;
 
 fn main() -> ExitCode {

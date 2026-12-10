@@ -70,100 +70,112 @@ pub fn extract<'a>(request: &'a str, local_name: &str) -> Option<&'a str> {
         return Some(open_tag);
     }
 
-    let close = format!("</{qualified}>");
+    let close_prefix = format!("</{qualified}");
     let mut depth = 1_usize;
     let mut cursor = open_end;
 
     while depth > 0 {
-        let next_open = find_open_tag(request, local_name, cursor)
-            .filter(|(_, name)| name == &qualified)
-            .map(|(at, _)| at);
-        let next_close = request
-            .get(cursor..)?
-            .find(&close)
-            .and_then(|at| at.checked_add(cursor));
-
-        match (next_open, next_close) {
-            // An element of the same name opening before the close belongs
-            // to this one, so the close after it is not ours.
-            (Some(open), Some(closing)) if open < closing => {
-                depth = depth.checked_add(1)?;
-                cursor = tag_end(request, open)?;
-            }
-            (_, Some(closing)) => {
+        let lt = next_markup_tag(request, cursor)?;
+        let tail = request.get(lt..)?;
+        if tail.starts_with("</") {
+            let close_end = tag_end(request, lt)?;
+            let tag_text = request.get(lt..close_end)?.trim_end_matches('>').trim();
+            if tag_text == close_prefix {
                 depth = depth.checked_sub(1)?;
-                cursor = closing.checked_add(close.len())?;
             }
-            // The document ends without closing what it opened. Malformed,
-            // and `hl7-2-soap` will already have refused it; returning
-            // `None` keeps that the single place the fault is decided.
-            (_, None) => return None,
+            cursor = close_end;
+        } else {
+            let end = tag_end(request, lt)?;
+            if let Some((tag_q, self_closing)) = parse_open_tag(request, lt, end)
+                && tag_q == qualified
+                && !self_closing
+            {
+                depth = depth.checked_add(1)?;
+            }
+            cursor = end;
         }
     }
 
     request.get(start..cursor)
 }
 
-/// Find `<`, optional prefix, then `local_name` at a tag boundary.
-///
-/// Returns where the `<` is and the qualified name as written, so the
-/// closing tag can be matched on the same spelling.
+/// Advance to the next `'<'` at or after `from` that is not inside an XML
+/// comment (`<!--...-->`) or CDATA section (`<![CDATA[...]]>`).
+fn next_markup_tag(request: &str, mut from: usize) -> Option<usize> {
+    while let Some(rel) = request.get(from..)?.find('<') {
+        let at = from.checked_add(rel)?;
+        let tail = request.get(at..)?;
+        if tail.starts_with("<!--") {
+            let after_open = at.checked_add(4)?;
+            let close_rel = request.get(after_open..)?.find("-->")?;
+            from = after_open.checked_add(close_rel)?.checked_add(3)?;
+        } else if tail.starts_with("<![CDATA[") {
+            let after_open = at.checked_add(9)?;
+            let close_rel = request.get(after_open..)?.find("]]>")?;
+            from = after_open.checked_add(close_rel)?.checked_add(3)?;
+        } else {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// Extract `(qualified_name, self_closing)` from an opening tag spanning `start..end`.
+fn parse_open_tag(request: &str, start: usize, end: usize) -> Option<(&str, bool)> {
+    let raw = request.get(start.checked_add(1)?..end)?;
+    if raw.starts_with(['/', '?', '!']) {
+        return None;
+    }
+    let body = raw.trim_end_matches('>');
+    let self_closing = body.ends_with('/');
+    let name_end = body
+        .find(|c: char| c == '/' || c.is_whitespace())
+        .unwrap_or(body.len());
+    let qualified = body.get(..name_end)?;
+    if qualified.is_empty() || qualified.matches(':').count() > 1 {
+        return None;
+    }
+    Some((qualified, self_closing))
+}
+
+/// Find the first opening tag whose local name equals `local_name`, in one
+/// forward pass skipping comments, CDATA sections, and attributes.
 fn find_open_tag<'a>(request: &'a str, local_name: &str, from: usize) -> Option<(usize, &'a str)> {
-    // An empty name matches everywhere and would never advance.
     if local_name.is_empty() {
         return None;
     }
     let mut cursor = from;
-
-    while let Some(offset) = request.get(cursor..)?.find(local_name) {
-        let at = cursor.checked_add(offset)?;
-        cursor = at.checked_add(local_name.len())?;
-
-        // What follows must end the name: `ADT_A05` must not match inside
-        // `ADT_A05X`, and `MSH` must not match inside `MSH.10`.
-        let after_ends_name = request
-            .get(cursor..)?
-            .chars()
-            .next()
-            .is_none_or(|c| c == '>' || c == '/' || c.is_whitespace());
-        if !after_ends_name {
-            continue;
-        }
-
-        // Walk back over an optional `prefix:` to the `<`.
-        let before = request.get(..at)?;
-        let name_start = match before.rfind(|c: char| c == '<' || c == '>' || c.is_whitespace()) {
-            Some(delimiter) => delimiter.checked_add(1)?,
-            None => 0,
-        };
-        let Some(open) = name_start.checked_sub(1) else {
+    while let Some(lt) = next_markup_tag(request, cursor) {
+        let Some(end) = tag_end(request, lt) else {
+            cursor = lt.checked_add(1)?;
             continue;
         };
-        if before.as_bytes().get(open) != Some(&b'<') {
-            continue;
+        if let Some((qualified, _)) = parse_open_tag(request, lt, end) {
+            let local = qualified
+                .split_once(':')
+                .map_or(qualified, |(_, suffix)| suffix);
+            if local == local_name {
+                return Some((lt, qualified));
+            }
         }
-
-        let Some(qualified) = request.get(name_start..cursor) else {
-            continue;
-        };
-        // A prefix, if present, is everything before a single colon.
-        if qualified.matches(':').count() > 1 {
-            continue;
-        }
-        if !qualified.ends_with(local_name) {
-            continue;
-        }
-
-        return Some((open, qualified));
+        cursor = end;
     }
-
     None
 }
 
-/// One past the `>` that ends the tag beginning at `start`.
+/// One past the `>` that ends the tag beginning at `start`, ignoring `>` inside quotes.
 fn tag_end(request: &str, start: usize) -> Option<usize> {
-    let at = request.get(start..)?.find('>')?;
-    start.checked_add(at)?.checked_add(1)
+    let tail = request.get(start..)?;
+    let mut quote: Option<char> = None;
+    for (offset, ch) in tail.char_indices() {
+        match (quote, ch) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, '>') => return start.checked_add(offset)?.checked_add(1),
+            _ => {}
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -300,5 +312,41 @@ mod tests {
         for input in ["<ADT_A05>🏥</ADT_A05>", "🏥<ADT_A05/>🏥", "<ADT_A05>é"] {
             let _ = extract(input, "ADT_A05");
         }
+    }
+
+    #[test]
+    fn attributes_with_angle_brackets_and_comments_do_not_truncate_payload() {
+        // spec/08-hl7-soap-server.md §3 step 12.
+        let with_quoted_angles = concat!(
+            r#"<Envelope><Body>"#,
+            r#"<ns0:ADT_A05 attr="a/>" other='x>y'><ns0:MSH/></ns0:ADT_A05>"#,
+            r#"</Body></Envelope>"#,
+        );
+        assert_eq!(
+            extract(with_quoted_angles, "ADT_A05"),
+            Some(r#"<ns0:ADT_A05 attr="a/>" other='x>y'><ns0:MSH/></ns0:ADT_A05>"#)
+        );
+
+        let with_comments = concat!(
+            "<!-- <ADT_A05><MSH>decoy</MSH></ADT_A05> -->",
+            "<Envelope><Body>",
+            "<ADT_A05><!-- </ADT_A05> --><MSH/></ADT_A05>",
+            "</Body></Envelope>",
+        );
+        assert_eq!(
+            extract(with_comments, "ADT_A05"),
+            Some("<ADT_A05><!-- </ADT_A05> --><MSH/></ADT_A05>")
+        );
+    }
+
+    #[test]
+    fn comment_flood_before_payload_stays_linear_time() {
+        let comments = "<!-- <ADT_A05/> -->".repeat(25_000);
+        let request =
+            format!("<Envelope><Body>{comments}<ADT_A05><MSH/></ADT_A05></Body></Envelope>");
+        let start = std::time::Instant::now();
+        let extracted = extract(&request, "ADT_A05");
+        assert_eq!(extracted, Some("<ADT_A05><MSH/></ADT_A05>"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
 }

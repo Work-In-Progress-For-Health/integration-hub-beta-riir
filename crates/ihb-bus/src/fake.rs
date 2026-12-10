@@ -52,6 +52,8 @@ struct State {
     next_token: u64,
     /// A failure to inject on the next send, if any.
     fail_next_send: Option<BusError>,
+    /// A failure to inject after `remaining` successful sends.
+    fail_after: Option<(usize, BusError)>,
 }
 
 /// An in-memory Service Bus, for tests.
@@ -103,6 +105,15 @@ impl FakeBus {
             return Err(error);
         }
 
+        if let Some((remaining, error)) = state.fail_after.take() {
+            if remaining == 0 {
+                return Err(error);
+            }
+            if let Some(next_remaining) = remaining.checked_sub(1) {
+                state.fail_after = Some((next_remaining, error));
+            }
+        }
+
         // A token that wrapped or held would name two messages; at 2^64 sends
         // that is refused, never reused.
         let Some(next_token) = state.next_token.checked_add(1) else {
@@ -118,6 +129,7 @@ impl FakeBus {
 
         let incoming = Incoming {
             body: message.body,
+            body_error: None,
             message_id: message.message_id,
             session_id: message.session_id,
             properties: message.properties,
@@ -353,6 +365,14 @@ impl FakeBus {
         self.lock().fail_next_send = Some(error);
     }
 
+    /// Allow `after` sends to succeed, then fail the next send with `error`.
+    ///
+    /// Used to exercise partial-batch checkpointing
+    /// ([`MessageSink::send_batch_tracked`]).
+    pub fn fail_send_after(&self, after: usize, error: BusError) {
+        self.lock().fail_after = Some((after, error));
+    }
+
     /// Read something out of an entity, or a default when it has none.
     fn snapshot<T: Default>(&self, entity: &str, read: impl FnOnce(&Entity) -> T) -> T {
         self.lock()
@@ -536,6 +556,31 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn tracked_batch_reports_confirmed_prefix_when_later_send_fails() {
+        let bus = FakeBus::new();
+        bus.fail_send_after(
+            2,
+            BusError::Send {
+                destination: "q".into(),
+                attempts: 1,
+                reason: "injected failure".into(),
+                disposition: crate::retry::Disposition::Retry,
+            },
+        );
+        let sink = bus.sender("q");
+        let err = sink
+            .send_batch_tracked(vec![
+                Outgoing::new("a"),
+                Outgoing::new("b"),
+                Outgoing::new("c"),
+            ])
+            .await
+            .unwrap_err();
+        assert_eq!(err.confirmed, 2);
+        assert_eq!(bus.all_sent("q").len(), 2);
     }
 }
 

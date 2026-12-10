@@ -53,8 +53,9 @@ dependencies it rewrote files in the `hl7-rust` and `er7-rust` checkouts
 beside it — separate repositories with their own formatting, which this
 workspace has no business editing. They now come from crates.io, so that
 particular damage is no longer possible, and the task is kept for the
-second reason: it runs `cargo fmt -p <member>` once per member and **fails
-if its member list has drifted from the root manifest's**. That is how a
+second reason: it runs `cargo fmt`, naming every member explicitly with
+`-p <member>`, and **fails if its member list has drifted from the root
+manifest's**. That is how a
 newly added crate gets noticed instead of sitting silently unformatted.
 
 §1.1 `cargo test` includes doc tests. A rustdoc example that does not
@@ -266,6 +267,28 @@ already thread a UUID factory for this reason
 §5.2 Throttling and backoff tests use a paused tokio clock, not real
 sleeps. A test suite that sleeps is a test suite that gets deleted.
 
+§5.3 A test MUST wait on state, never on a guess about elapsed time. A
+fixed pause (`sleep`, `thread::sleep`) is allowed in a test only in three
+shapes: the body of a poll loop that re-reads the observed state on every
+turn and has a deadline; a test on a paused clock (`start_paused`, §5.2);
+or a wait that is the thing under test (a broker lock that must outlive its
+duration, §4.3.2), marked `pause-ok`. Everything else uses a
+`wait_until(condition, deadline)` helper, a readiness signal the code
+under test already emits (a bound port, a health response), or the paused
+clock of §5.2. A pause that passes because the machine is fast fails on a
+loaded runner, and one that is lengthened to survive a loaded runner slows
+every run. Origin: the DHCW `roadmaps` repository banned fixed pauses in
+its tests after a single-flight test slept 50 ms "to let the second caller
+arrive" (`1e15420`, 2026-11-28), and made the ban a lint with its own
+tests.
+
+§5.3.1 `cargo xtask check-pauses` (a `gate` step beside
+`check-arithmetic`, §2.4) fails on a test-code `sleep` that is neither
+inside a loop, on a `start_paused` test, nor annotated
+`// pause-ok: <reason>`. The check has tests
+of its own: one source that must pass and one that must fail for each rule,
+because a lint nobody has seen fail is not known to work.
+
 ---
 
 ## §6 PII in tests
@@ -386,6 +409,14 @@ unreviewed licence fails the build.
 §8.4 The HL7 crates (`er7`, `er7-redact`, `hl7-2` and its siblings) are path
 dependencies with a version alongside, so publishing later is a one-line
 change per crate.
+
+§8.5 Advisories are checked on a schedule as well as on a change. A
+RustSec advisory is published against a dependency this workspace has not
+touched, so a gate that runs only when code changes cannot see it. A
+scheduled pipeline run (weekly) runs `cargo deny check advisories` against
+the committed `Cargo.lock` and fails the run on a finding. The October
+2026 advisories (rustls, rustls-webpki, tokio, webpki-roots) were found by
+someone running the gate by hand; that is the case this clause removes.
 
 ---
 

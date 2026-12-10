@@ -118,13 +118,22 @@ pub fn standalone(source: &str, node: Node<'_, '_>) -> String {
             .collect()
     });
 
-    // Declared on the element itself (or overriding an ancestor's): it
-    // already carries those in its own opening tag.
-    let own: Vec<Option<&str>> = node
-        .namespaces()
-        .filter(|ns| !inherited.contains(&(ns.name(), ns.uri())))
-        .map(roxmltree::Namespace::name)
-        .collect();
+    // After the qualified name: `<ns0:ADT_A05` | `<ADT_A05` + declarations.
+    let Some((open, after_open)) = slice.split_at_checked(1) else {
+        return slice.to_string();
+    };
+    let name_length = after_open
+        .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
+        .unwrap_or(after_open.len());
+    let Some((name, rest)) = after_open.split_at_checked(name_length) else {
+        return slice.to_string();
+    };
+
+    // Read the `xmlns` declarations actually written on this element's opening
+    // tag rather than comparing against `node.namespaces()` — an element that
+    // redeclares the same `(prefix, uri)` or unbinds with `xmlns=""` must not
+    // receive a duplicate attribute.
+    let own = own_xmlns_prefixes(rest);
 
     let declarations: String = inherited
         .iter()
@@ -142,17 +151,40 @@ pub fn standalone(source: &str, node: Node<'_, '_>) -> String {
         return slice.to_string();
     }
 
-    // After the qualified name: `<ns0:ADT_A05` | `<ADT_A05` + declarations.
-    let Some((open, after_open)) = slice.split_at_checked(1) else {
-        return slice.to_string();
-    };
-    let name_length = after_open
-        .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
-        .unwrap_or(after_open.len());
-    let Some((name, rest)) = after_open.split_at_checked(name_length) else {
-        return slice.to_string();
-    };
     format!("{open}{name}{declarations}{rest}")
+}
+
+/// Namespace prefixes (`None` for default `xmlns`, `Some(p)` for `xmlns:p`)
+/// explicitly written as attributes on the opening tag remainder `rest`.
+fn own_xmlns_prefixes(mut rest: &str) -> Vec<Option<&str>> {
+    let mut prefixes = Vec::new();
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() || rest.starts_with('>') || rest.starts_with('/') {
+            break;
+        }
+        let Some((attr_name, after_eq)) = rest.split_once('=') else {
+            break;
+        };
+        let attr_name = attr_name.trim_end();
+        if attr_name == "xmlns" {
+            prefixes.push(None);
+        } else if let Some(prefix) = attr_name.strip_prefix("xmlns:") {
+            prefixes.push(Some(prefix));
+        }
+        let after_eq = after_eq.trim_start();
+        let Some(quote) = after_eq.chars().next().filter(|&c| c == '"' || c == '\'') else {
+            break;
+        };
+        let Some(after_open_quote) = after_eq.strip_prefix(quote) else {
+            break;
+        };
+        let Some((_, after_value)) = after_open_quote.split_once(quote) else {
+            break;
+        };
+        rest = after_value;
+    }
+    prefixes
 }
 
 /// A namespace URI as an attribute value.
@@ -204,5 +236,66 @@ mod tests {
         let text = standalone(source, payload);
         assert!(roxmltree::Document::parse(&text).is_ok(), "{text}");
         assert_eq!(text.matches("xmlns:ns0").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn same_prefix_or_default_namespace_redeclared_on_payload_is_not_duplicated() {
+        let source = concat!(
+            r#"<e:Envelope xmlns:e="urn:env" xmlns:ns0="urn:hl7-org:v2xml">"#,
+            r#"<e:Body><ns0:ADT_A05 xmlns:ns0="urn:hl7-org:v2xml"><e:Meta/></ns0:ADT_A05></e:Body></e:Envelope>"#,
+        );
+        let document = roxmltree::Document::parse(source).unwrap();
+        let payload = document
+            .descendants()
+            .find(|n| n.has_tag_name("ADT_A05"))
+            .unwrap();
+        let text = standalone(source, payload);
+        assert!(roxmltree::Document::parse(&text).is_ok(), "{text}");
+        assert_eq!(text.matches("xmlns:ns0").count(), 1, "{text}");
+        assert_eq!(text.matches("xmlns:e").count(), 1, "{text}");
+
+        let same_default = r#"<Envelope xmlns="urn:default"><Body><Payload xmlns="urn:default"><Inner/></Payload></Body></Envelope>"#;
+        let default_doc = roxmltree::Document::parse(same_default).unwrap();
+        let default_payload = default_doc
+            .descendants()
+            .find(|n| n.has_tag_name("Payload"))
+            .unwrap();
+        let default_text = standalone(same_default, default_payload);
+        assert!(
+            roxmltree::Document::parse(&default_text).is_ok(),
+            "{default_text}"
+        );
+        assert_eq!(default_text.matches("xmlns=").count(), 1, "{default_text}");
+    }
+
+    #[test]
+    fn default_namespace_unbinding_and_attribute_value_lookalikes_preserve_valid_xml() {
+        let unbind = r#"<Envelope xmlns="urn:outer"><Body><Payload xmlns=""><Inner/></Payload></Body></Envelope>"#;
+        let unbind_doc = roxmltree::Document::parse(unbind).unwrap();
+        let unbind_payload = unbind_doc
+            .descendants()
+            .find(|n| n.has_tag_name("Payload"))
+            .unwrap();
+        let unbind_text = standalone(unbind, unbind_payload);
+        assert!(
+            roxmltree::Document::parse(&unbind_text).is_ok(),
+            "{unbind_text}"
+        );
+        assert_eq!(unbind_text, r#"<Payload xmlns=""><Inner/></Payload>"#);
+
+        let lookalike = r#"<e:Envelope xmlns:e="urn:env" xmlns:ns0="urn:p"><e:Body><ns0:P note="xmlns:ns0='fake'"/></e:Body></e:Envelope>"#;
+        let lookalike_doc = roxmltree::Document::parse(lookalike).unwrap();
+        let lookalike_payload = lookalike_doc
+            .descendants()
+            .find(|n| n.has_tag_name("P"))
+            .unwrap();
+        let lookalike_text = standalone(lookalike, lookalike_payload);
+        let reparsed = roxmltree::Document::parse(&lookalike_text).unwrap();
+        assert_eq!(
+            reparsed.root_element().attribute("note"),
+            Some("xmlns:ns0='fake'")
+        );
+        assert_eq!(lookalike_text.matches("xmlns:e").count(), 1);
+        assert_eq!(lookalike_text.matches(r#"xmlns:ns0=""#).count(), 1);
     }
 }

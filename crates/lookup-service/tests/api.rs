@@ -521,6 +521,38 @@ mod uploads {
         assert_eq!(reply.json()["error"], "upload_too_large");
     }
 
+    /// `spec/20-lookup-service.md` §6.1, §6.2, §8.1.
+    #[tokio::test]
+    async fn non_multipart_and_broken_csv_quotes_are_rejected() {
+        let app = writable().await;
+        let reply = common::send(
+            &app.router,
+            axum::http::Request::post("/api/v1/tables/ward_map/uploads")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from("{}"))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(reply.status, 422);
+        assert_eq!(
+            reply.json()["detail"],
+            "The request must be multipart/form-data"
+        );
+
+        let reply = upload(
+            &app,
+            "health_board_mapping",
+            b"msh3,health_board\n\"unterminated",
+            vec![],
+        )
+        .await;
+        assert_eq!(reply.status, 422);
+        assert_eq!(
+            reply.json()["detail"],
+            "The CSV file is invalid; nothing was changed"
+        );
+    }
+
     #[tokio::test]
     async fn a_missing_file_is_a_422() {
         let app = writable().await;
@@ -642,6 +674,61 @@ mod settings {
         assert_eq!(
             (reply.status.as_u16(), reply.json()["error"].clone()),
             (409, json!("read_only"))
+        );
+    }
+
+    /// `spec/20-lookup-service.md` §8, §8.4.
+    #[tokio::test]
+    async fn patch_malformed_non_object_oversized_and_bad_preload() {
+        let app = writable().await;
+        let send_raw = |body: Vec<u8>| {
+            common::send(
+                &app.router,
+                axum::http::Request::builder()
+                    .method("PATCH")
+                    .uri("/api/v1/tables/ward_map")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body))
+                    .unwrap(),
+            )
+        };
+
+        let invalid = send_raw(b"{not-json".to_vec()).await;
+        assert_eq!(invalid.status, 422);
+        assert_eq!(
+            invalid.json()["detail"],
+            "The request body is not valid JSON"
+        );
+
+        let oversized = send_raw(vec![b' '; 65_537]).await;
+        assert_eq!(oversized.status, 422);
+        assert_eq!(
+            oversized.json()["detail"],
+            "The request body is too large or unreadable"
+        );
+
+        let non_object =
+            json_request(&app.router, "PATCH", "/api/v1/tables/ward_map", &json!([1])).await;
+        assert_eq!(non_object.status, 422);
+        assert_eq!(
+            non_object.json()["detail"],
+            "The request body must be a JSON object"
+        );
+
+        let bad_preload = json_request(
+            &app.router,
+            "PATCH",
+            "/api/v1/tables/ward_map",
+            &json!({"preload": "yes"}),
+        )
+        .await;
+        assert_eq!(bad_preload.status, 422);
+        assert!(
+            bad_preload.json()["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e == "preload: must be true or false")
         );
     }
 }

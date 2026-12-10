@@ -138,19 +138,21 @@ impl Config {
         Self::read(Reader::from_pairs(pairs))
     }
 
-    /// The shared body of the two constructors.
-    fn read(mut reader: Reader) -> Result<Self, ConfigErrors> {
+    /// Read every shared transformer variable into `reader` without calling [`Reader::finish`],
+    /// so binaries with service-specific configuration can validate everything together
+    /// (`spec/02-configuration.md` §1.4).
+    pub fn read_into(reader: &mut Reader) -> Self {
         let workflow_id = reader.required_string("WORKFLOW_ID");
         let microservice_id = reader.required_string("MICROSERVICE_ID");
         let health_board = reader.required_string("HEALTH_BOARD");
         let peer_service = reader.required_string("PEER_SERVICE");
-        let ingress = read_ingress(&mut reader);
-        let egress = read_egress(&mut reader);
+        let ingress = read_ingress(reader);
+        let egress = read_egress(reader);
 
         let health_host = reader.string_or("HEALTH_CHECK_HOST", ihb_health::DEFAULT_HOST);
         let health_port: Option<u16> = reader.optional_positive_integer("HEALTH_CHECK_PORT");
 
-        let config = Self {
+        Self {
             workflow_id,
             microservice_id,
             health_board,
@@ -174,8 +176,12 @@ impl Config {
             connection_string: reader.optional_secret("SERVICE_BUS_CONNECTION_STRING"),
             namespace: reader.optional_string("SERVICE_BUS_NAMESPACE"),
             redaction_enabled: reader.lenient_bool_or("HL7_LOG_REDACTION_ENABLED", true),
-        };
+        }
+    }
 
+    /// The shared body of the two constructors.
+    fn read(mut reader: Reader) -> Result<Self, ConfigErrors> {
+        let config = Self::read_into(&mut reader);
         reader.finish()?;
         Ok(config)
     }

@@ -476,6 +476,32 @@ data and may appear in a property.
 | `messages_sent` on `hl7` | never incremented | per successful target (§3.4.1) | A zero counter on a delivering service |
 | RISP ORU sample | upstream's helper has no `PV1`; its tests mock the schema check | tests carry a `PV1` | The custom `2_5_1` schema requires `ORU_R01.VISIT` (§6.4) |
 
+§11.1 **Two faults repeat what the caller sent, by contract.** The `403`
+`Client.Authorization` fault names the source identifier and the `400`
+`Client.Validation` fault names the message structure
+([`08`](08-hl7-soap-server.md) §3; §9.5), because the Python does and its
+callers read them. Neither is patient data: one is an MSH sending-system
+code, the other a structure id. They are the only faults that do. Found by
+`a_refusal_never_repeats_what_the_caller_chose` (`rest-server`
+`tests/endpoint.rs`), which sends a marker in the path, a query key, a header
+name, an element name, a field value, the authority and the structure, and
+fails on any other refusal that returns it. `hl7-rest-server` has the same test. **Open, for the Hub team:** the
+echoed text is XML-escaped but not length-capped, so a body up to
+`MAX_REQUEST_SIZE` can reflect that much into the fault. Capping it changes
+the wire for no real caller, and is a decision for them, not a silent fix.
+
+§11.2 **The ACK is addressed to its sender, and a bus failure names the
+broker.** Two further echoes in `hl7-rest-server`, both by contract and both
+pinned by its test. An ACK or NACK carries the sending application and
+facility in `MSH-5`/`MSH-6` and the control id in `MSA-2`, as HL7 requires of
+an acknowledgement; the test exempts exactly those fields and nothing else.
+The `500` for a failed egress send carries `Failed to send message {id} to
+Service Bus: {error}` (§2.4), so an HTTP caller reads the queue name and the
+broker's reason. That is infrastructure detail, not caller input, and the
+Python does the same. **Open, for the Hub team:** whether a caller outside
+the estate should see it. Changing it alters the `ErrorMessage` the senders
+of MPI, PIMS and the others may log.
+
 ---
 
 ## §12 Tests

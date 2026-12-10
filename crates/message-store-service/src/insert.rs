@@ -2,7 +2,7 @@
 //!
 //! Implements `spec/12-message-store.md` §2.1, §2.2 and §5.6.
 
-use ihb_sql::{SqlError, chunks};
+use ihb_sql::{SqlError, chunks, sanitize_sql_error};
 use time::OffsetDateTime;
 
 use crate::record::Record;
@@ -117,10 +117,10 @@ where
         client
             .query(statement(chunk.len()), &parameters)
             .await
-            .map_err(|error| SqlError::Statement(error.to_string()))?
+            .map_err(|error| SqlError::Statement(sanitize_sql_error(&error.to_string())))?
             .into_results()
             .await
-            .map_err(|error| SqlError::Statement(error.to_string()))?;
+            .map_err(|error| SqlError::Statement(sanitize_sql_error(&error.to_string())))?;
     }
 
     Ok(())
@@ -202,5 +202,35 @@ mod tests {
             ihb_sql::ROWS_PER_STATEMENT * ihb_sql::PARAMETERS_PER_ROW
         );
         assert!(sql.matches("@P").count() <= ihb_sql::MAX_PARAMETERS);
+    }
+
+    #[test]
+    fn sql_errors_redact_echoed_values_and_escaped_quotes() {
+        // spec/index.md §0.8 and spec/12-message-store.md §2.3.
+        let truncated = "String or binary data would be truncated in table 'monitoring.Message', \
+                         column 'SourceSystem'. Truncated value: 'NEEDLE''9999999999'.";
+        let clean_trunc = sanitize_sql_error(truncated);
+        assert!(!clean_trunc.contains("NEEDLE"), "{clean_trunc}");
+        assert!(
+            clean_trunc.contains("Truncated value: '***'."),
+            "{clean_trunc}"
+        );
+
+        let conversion = "Conversion failed when converting the nvarchar value 'NEEDLE9999999999' to data type int.";
+        let clean_conv = sanitize_sql_error(conversion);
+        assert!(!clean_conv.contains("NEEDLE9999999999"), "{clean_conv}");
+        assert!(
+            clean_conv.contains("converting the nvarchar value '***' to data type int."),
+            "{clean_conv}"
+        );
+
+        let dup = "Violation of UNIQUE KEY constraint. The duplicate key value is (NEEDLE9999999999, SMITH).";
+        let clean_dup = sanitize_sql_error(dup);
+        assert!(!clean_dup.contains("NEEDLE9999999999"), "{clean_dup}");
+        assert!(!clean_dup.contains("SMITH"), "{clean_dup}");
+        assert!(
+            clean_dup.contains("The duplicate key value is (***)."),
+            "{clean_dup}"
+        );
     }
 }

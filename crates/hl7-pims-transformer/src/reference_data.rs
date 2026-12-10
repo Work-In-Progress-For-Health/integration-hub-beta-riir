@@ -324,6 +324,61 @@ impl std::fmt::Debug for LookupClient {
     }
 }
 
+/// Split a base URL and target suffix into `(https, authority, host, port, path)`,
+/// handling RFC 3986 bracketed IPv6 literals and refusing invalid or out-of-range ports.
+fn parse_base_url<'a>(
+    base: &'a str,
+    target: &str,
+) -> Result<(bool, &'a str, &'a str, u16, String), &'static str> {
+    let (https, rest) = match base.split_once("://") {
+        Some(("http", rest)) => (false, rest),
+        Some(("https", rest)) => (true, rest),
+        _ => return Err("the base URL is not http or https"),
+    };
+    let (authority, prefix) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+    let (host, explicit_port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let (host, after) = bracketed
+            .split_once(']')
+            .ok_or("the base URL host is invalid")?;
+        if after.is_empty() {
+            (host, None)
+        } else {
+            let port = after
+                .strip_prefix(':')
+                .ok_or("the base URL port is invalid")?;
+            (host, Some(port))
+        }
+    } else {
+        match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        }
+    };
+    if host.is_empty() {
+        return Err("the base URL names no host");
+    }
+    let port = match explicit_port {
+        None => {
+            if https {
+                443
+            } else {
+                80
+            }
+        }
+        Some(raw) => raw
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p >= 1)
+            .ok_or("the base URL port is invalid")?,
+    };
+    let path = if prefix.is_empty() {
+        target.to_owned()
+    } else {
+        format!("/{prefix}{target}")
+    };
+    Ok((https, authority, host, port, path))
+}
+
 impl LookupClient {
     /// A client for `config`.
     ///
@@ -340,25 +395,8 @@ impl LookupClient {
 
     /// One attempt: `Ok((status, body))` or a transport failure.
     fn attempt(&self, base: &str, target: &str) -> Result<(u16, Vec<u8>), String> {
-        let (https, rest) = match base.split_once("://") {
-            Some(("http", rest)) => (false, rest),
-            Some(("https", rest)) => (true, rest),
-            _ => return Err("the base URL is not http or https".to_owned()),
-        };
-        let (authority, prefix) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
-        let host = authority
-            .rsplit_once(':')
-            .filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit()))
-            .map_or(authority, |(host, _)| host);
-        let port = authority
-            .rsplit_once(':')
-            .and_then(|(_, port)| port.parse::<u16>().ok())
-            .unwrap_or(if https { 443 } else { 80 });
-        let path = if prefix.is_empty() {
-            target.to_owned()
-        } else {
-            format!("/{prefix}{target}")
-        };
+        let (https, authority, host, port, path) =
+            parse_base_url(base, target).map_err(str::to_owned)?;
 
         let deadline = Instant::now()
             .checked_add(self.config.timeout)
@@ -950,5 +988,51 @@ mod tests {
         // spec/09-transformers.md §5.10.5.
         assert_eq!(backoff_before(1, 0.5), Some(0.0));
         assert_eq!(backoff_before(4, 0.5), Some(4.0));
+    }
+
+    #[test]
+    fn base_urls_are_parsed_strictly_without_inventing_a_port() {
+        assert_eq!(
+            parse_base_url("http://lookup", "/api/v1/lookup"),
+            Ok((false, "lookup", "lookup", 80, "/api/v1/lookup".to_owned()))
+        );
+        assert_eq!(
+            parse_base_url("https://lookup/ref", "/api/v1/lookup"),
+            Ok((
+                true,
+                "lookup",
+                "lookup",
+                443,
+                "/ref/api/v1/lookup".to_owned()
+            ))
+        );
+        assert_eq!(
+            parse_base_url("http://[::1]", "/api"),
+            Ok((false, "[::1]", "::1", 80, "/api".to_owned()))
+        );
+        assert_eq!(
+            parse_base_url("http://[::1]:8080", "/api"),
+            Ok((false, "[::1]:8080", "::1", 8080, "/api".to_owned()))
+        );
+
+        assert_eq!(
+            parse_base_url("http:///v1", "/api"),
+            Err("the base URL names no host")
+        );
+        assert_eq!(
+            parse_base_url("http://[::1", "/api"),
+            Err("the base URL host is invalid")
+        );
+        for bad in [
+            "http://localhost:99999",
+            "http://localhost:0",
+            "http://localhost:abc",
+        ] {
+            assert_eq!(
+                parse_base_url(bad, "/api"),
+                Err("the base URL port is invalid"),
+                "{bad}"
+            );
+        }
     }
 }

@@ -910,8 +910,9 @@ and gate-checked except where noted.
   a golden regenerated from the Python.
 - [x] `#452` (no Rust counterpart), `#457` (release pipeline only, none here).
 - [ ] **Upstream, 3–13 Nov, not yet ported:** `mock_db_receiver` (`#446`), a
-  Python-only SQL mock for the WRRS database; the tester's four `TEMP` PROMs
-  samples.
+  Python-only SQL mock for the WRRS database (superseded locally by SQL Edge;
+  the tester's four `TEMP` PROMs samples were ported in `5030d57`,
+  [`spec/integration-hub-tester-component-preview.md`](spec/integration-hub-tester-component-preview.md) §4.5).
 - [x] Lookup service auth and trial switch —
   [`spec/20`](spec/20-lookup-service.md) §2.7–§2.9, §12
 - [x] PIMS reference-data enrichment and topic flow —
@@ -954,20 +955,88 @@ and gate-checked except where noted.
   `trrr` now reads the mapper's JSON and calls `dbo.spProcessIdUpdate`
   ([`spec/10`](spec/10-senders.md) §7.10); six board senders, the mapped topic
   and the profiles `lims-to-trrr`, `-update`, `-merge`, `-mllp`; build
-  pipeline. Unit and doc tests pass; gate green; the four compose profiles run against the
-  emulator and SQL Edge on 2026-11-29 (`docs/upstream-sync-2026-10.md`).
+  pipeline. Unit and doc tests pass; gate green; the four compose profiles run
+  against the emulator and SQL Edge on 2026-11-29 (`docs/upstream-sync-2026-10.md`).
 - [ ] **Open:** nothing here has run against a real Service Bus or SQL Server.
-- [x] **`#466`, `#468`, `#472`, `#475`/`#469`/`#478`/`#480`, `#471`/`#481`, `#482`** ported
-  where the Rust has a counterpart; see `docs/upstream-sync-2026-10.md`
+- [x] **`#466`, `#468`, `#472`, `#475`/`#469`/`#478`/`#480`, `#471`/`#481`, `#482`**
+  ported where the Rust has a counterpart; see `docs/upstream-sync-2026-10.md`
   §"23–27 November" and the skips recorded in `spec/15` §10.7 and
   `spec/ultra7-test-message-sender.md` §2.3. PMS now runs on `hl7-server`
   (profile `pms-to-mpi`), plus `cav-pms-to-wrrs`; permanent Service Bus errors
   stop a worker after 3; `/status` answers 503 when slow. Gate green
-  (`cargo xtask gate`); `pms-to-mpi`, `cav-pms-to-wrrs`, the four `lims-to-trrr*`
-  profiles and `ihb-bus --features emulator` run 2026-11-29. **Not run:** the
-  `--features sqlserver` tests (port 1433 was another container's), real Azure
-  Service Bus, Log Analytics.
-- [ ] **Open:** nothing here has run against a real Service Bus or SQL Server.
+  (`cargo xtask gate`); `pms-to-mpi`, `cav-pms-to-wrrs`, the four
+  `lims-to-trrr*` profiles and `ihb-bus --features emulator` run 2026-11-29.
+  **Not run:** the `--features sqlserver` tests (port 1433 was another
+  container's), real Azure Service Bus, Log Analytics.
+
+---
+
+## Sibling review — `roadmaps`, November 2026
+
+From `roadmaps` commits to 2026-11-28 (the editor, API and public site).
+Different product; two practices transfer.
+
+- [x] **R2** Fixed pauses that guessed, run: `hl7-rest-server`
+  `endpoint.rs` now polls for the bind instead of sleeping 100 ms;
+  `hl7-sender` `delivery.rs` lost its 50 ms sleep (the listener never closes
+  the socket, so no pause could make it stale); `hl7-mock-receiver`
+  `integration.rs:209` annotated `pause-ok` (the gap is the stimulus).
+  `in_compose.rs:357` is a deadline-bounded poll loop and stays. Passing:
+  `hl7-rest-server`, `hl7-sender`, `hl7-mock-receiver`. The remaining sites were annotated under R3. §5.3
+- [x] **R2a** `a_connection_the_peer_closed_is_rebuilt_rather_than_reused`
+  now proves the rebuild: the receiver replies once and closes
+  (`Answer::AcceptThenClose`), and the test asserts a second connection was
+  opened. Run 40 times, no failure. **Found on the way:** `is_stale` peeks
+  with a no-op waker, so it sees a peer's close only after the runtime's I/O
+  driver has turned; a connection that closed in the instant before a send is
+  not detected and that send fails ("the receiver closed the connection
+  before replying", failed 2 runs of 5 before the test waited a driver turn).
+  Idle connections, the case §3.2 is for, are unaffected. Not changed; noted
+  for the Hub team in case a flow sends in bursts at a restarting peer.
+  `spec/10` §3.2
+- [x] **R3** `cargo xtask check-pauses` (`xtask/src/pauses.rs`, gate step
+  `test-pauses`). A `sleep` in test code passes if it is in a loop, on a
+  `start_paused` test, or annotated `pause-ok: <reason>`; nothing else. Nine
+  unit tests (a pass and a fail for each shape), clippy clean, and the
+  workspace scan reports 329 files with none unexcused. First run found six:
+  three were the paused-clock throttle tests (the third shape was added for
+  them), one was a fake's `fn sleep`, and two were real (`ihb-bus`
+  lock renewal, `wrds-service` silent server), now annotated. The full
+  `cargo xtask gate` passes (2026-11-29, 11 steps, on a working tree that
+  also holds uncommitted changes from elsewhere, so the record is not
+  postable). It first failed on a test that pins the step list, which now
+  names `test-pauses`. `spec/17` §5.3.1
+- [x] **R4** Weekly advisory run, Monday 06:00 UTC, in both dialects:
+  `.github/workflows/advisories.yml` and `pipeline-ado/advisories.yml`
+  (cron, `always: true`). `cargo deny check advisories` passes locally;
+  both files parse; `verify-pipelines` still agrees (25 of 25). **Not run
+  on a real agent.** Open for the Hub team: the ADO pipeline must be
+  registered in Azure DevOps and given a failure notification, which no
+  file here can do. `spec/17` §8.5
+- [x] **R5** (`rest-server`) `a_refusal_never_repeats_what_the_caller_chose`
+  sends one marker in nine places and fails on any refusal that returns it.
+  **Found two echoes**: the 403 repeats the source identifier and the 400 the
+  structure name, both by wire contract (`spec/08` §3), recorded as
+  [`spec/19`](spec/19-rest-servers.md) §11.1 and pinned in the test as the
+  only two exemptions. Not changed. 70 + 14 tests pass; clippy clean.
+- [x] **R5a** `hl7-rest-server` has the same test. It found two more
+  echoes, both by contract: the ACK's `MSH-5`/`MSH-6` (the sender, as HL7
+  requires) and the 500 for a failed send, which carries the broker's error
+  and queue name. Recorded as `spec/19` §11.2, pinned, not changed.
+- [ ] **R5b** Ask the Hub team two questions, from `spec/19` §11.1 and §11.2:
+  cap the echoed identifier's length, and whether a caller outside the estate
+  should read the broker's error. Neither is ours to change silently.
+- [x] **R6** Answered, no defect. The two `ihb-sender/src/throttle.rs`
+  sleeps are in its test module, on `start_paused` clocks (§5.2 holds); the two
+  in `main_loop.rs` are production backoff through `watcher.sleep`, which a
+  stop cuts short (`spec/03` §5.4.3), and have no test module. The check
+  reads only test code, so neither is its business.
+- [x] **R1** Closed without doing it. The wait loops that matter are bounded
+  (`for _ in 0..200`, or a `started.elapsed()` deadline); the other `loop`s in
+  test files read frames, not state. One wait loop had no deadline, the one
+  written for R2a, and now sits in a `timeout`. `check-pauses` does not check
+  that a loop has a deadline (stated in its header), so that stays a review
+  point. A shared helper would add a crate for no fix.
 
 ---
 
@@ -986,14 +1055,171 @@ Recorded so the omission is deliberate rather than forgotten.
 - Dashboard internationalisation — English only in the first cut
   ([`spec/15`](spec/15-dashboard.md) §6).
 
+## Audit remediation, testing backlog & upstream `#488` (December 2026)
+
+### Completed in the working tree (unit/doc-tested per crate)
+
+- [x] **Lockfile & documentation alignment**: updated `Cargo.lock`
+      (`pin-project-lite` `0.2.17 -> 0.2.19`, `serde_json` `1.0.154 -> 1.0.157`;
+      `cargo deny check` and `cargo +1.98 check --workspace --all-targets`
+      pass); aligned [`spec/19-rest-servers.md`](spec/19-rest-servers.md)
+      (§11.1–§11.2 placement), [`spec/17-testing-and-quality.md`](spec/17-testing-and-quality.md)
+      (§1.0, §5.3.1), [`spec/21-local-ci.md`](spec/21-local-ci.md) (§2.1
+      `check-pauses`), and [`spec/integration-hub-tester-component-preview.md`](spec/integration-hub-tester-component-preview.md)
+      §6.3 + `integration-hub-tester` (`cargo test -p integration-hub-tester`,
+      `cargo xtask check-arithmetic`, and `cargo xtask check-pauses` pass).
+- [x] **Shared crates & message bus**: hardened `ihb-fields::msh` (BOM strip,
+      `MSH-2` component/subcomponent separators, exact `<MSH>`/`<MSH.3>`
+      scoping, XML text-node filtering); deduplicated SQL error redaction into
+      `ihb_sql::sanitize_sql_error` with parenthesis-depth tracking (`db-sender`
+      and `message-store-service`); masked XML entity/numeric refs in
+      `ihb-validation` XSD errors; bracketed IPv6 `Host` in `ihb-identity`;
+      updated `ihb-bus` & [`spec/03-message-bus.md`](spec/03-message-bus.md)
+      (`body_error` on `Incoming`/`Peeked` for Codex Dec 3 #7,
+      `send_batch_tracked` + `FakeBus::fail_send_after` for Codex Dec 3 #5,
+      15 s `SESSION_RECEIVE_WAIT` for Codex Dec 7 #5, `Uuid`/`Timestamp`
+      property decoding, `LiveBus::close` resurrection guard, PII-safe
+      `extract_body`, `BusError::needs_rebuild`). Unit, integration, and doc
+      tests pass.
+- [x] **Ingress servers & mock receivers**: reaped completed `JoinSet`
+      connection tasks during normal acceptance across `hl7-server`,
+      `hl7-soap-server`, `hl7-rest-server`, `http-mock-receiver`, and
+      `hl7-mock-receiver` (Codex Dec 7 #6); configured `hl7-server` `Framer`
+      with `usize::MAX`, O(N) mid-frame scan fast-path, inter-frame `<CR>`/`<LF>`
+      stripping only after the first frame, and full `reported_size`; added
+      `hl7-soap-server` TLS handshake timeout, HTTP keep-alive +
+      `graceful_shutdown()`, and O(N) XML comment/CDATA scanner; fixed
+      `rest-server` config diagnostics. Unit, integration, and doc tests pass.
+- [x] **Transformers & `lims-trrr-mapper`**: rejected `message.body_error`
+      and wired `LoopEnd::RebuildNeeded` -> `bus.rebuild().await` in
+      `ihb-transformer` (`body_error` in `hl7-lims-wrrs-transformer`); removed
+      dead `PID-29` copy in `hl7-phw-transformer`; hardened URL validation +
+      IPv6 `Host` in `wrds-service` & `hl7-core-reference-transformer`; fixed
+      `lims-trrr-mapper` multi-patient refusal for both `NHS_ID_UPDATE` and
+      `MERGE` (Codex Dec 7 #1), XML comment exclusion in `leading_text`
+      (Codex Dec 7 #3), `<PID>` scoping, `msh_separators`, and `body_error`
+      ([`spec/09-transformers.md`](spec/09-transformers.md) §11.3/§11.6,
+      [`plan.md`](plan.md) §9 #14, [`docs/deviation-sign-off.md`](docs/deviation-sign-off.md)
+      #14). Unit, integration, and doc tests pass.
+- [x] **Senders (`ihb-sender`, `hl7-sender`, `soap-sender`, `fhir-sender`, `db-sender`)**:
+      explicitly abandoned unattempted trailing batch items on failure
+      (Codex Dec 3 #4), wired `LoopEnd::RebuildNeeded`, rejected `body_error`
+      (Codex Dec 3 #7), and redacted non-allow-listed acknowledgements in
+      `ihb-sender`; allow-listed HL7 ACK codes in `hl7-sender` (Codex Dec 3
+      #2); replaced `soap-sender` `<Status>` scanning with `roxmltree` (Codex
+      Dec 3 #1), removed raw response bodies from acknowledgements/logs
+      (Codex Dec 3 #2), and implemented `https://` + `SOAP_CLIENT_CERT_PATH`
+      mTLS + startup URL validation (Codex Dec 3 #8); restricted `fhir-sender`
+      `OperationOutcome` summaries to allow-listed `severity`/`code` tokens
+      (Codex Dec 3 #3), enforced one monotonic poll deadline across OAuth token
+      refresh and `GET` (Codex Dec 7 #7), and rejected `body_error`; updated
+      `db-sender` to use declared `MSH` separators & exact segment matching
+      for counting/extracting identifiers and skip XML comments (Codex Dec 7
+      #2), enforced TRRR `VARCHAR(100)`/`VARCHAR(50)` ASCII & length bounds
+      (plus `--features sqlserver` boundary test in `tests/against_sql_server.rs`,
+      Codex Dec 7 #4), and rejected `body_error` ([`spec/10-senders.md`](spec/10-senders.md)
+      §4.4–§4.5, §7.10, §8.6). Unit, integration, and doc tests pass for all
+      five crates (`sqlserver` integration test not run without SQL Edge).
+
+### Open backlog, in priority order
+
+The three Codex audits this came from (`docs/audits/codex-2026-12-03.md`,
+`docs/audits/codex/2026-12-07.md`, `docs/audits/codex/testing.md`) were
+assessed on 2026-12-10 and then removed from the tree; read them in git
+history before the commit that deleted them. Every finding is either fixed
+above or carried below with what it needs, so nothing depends on the files.
+Ordered by clinical risk first (a duplicate or a silent loss), then by how much
+the fix unblocks.
+
+- [ ] **A1 · High · Replay can deliver a confirmed part of a page twice**
+      (Codex 12-03 #5). The live sender flushes a fitting group before the
+      rest of the SQL page; an error on a later group returns only an error,
+      and the job retries, or marks failed, the whole page. Switch
+      `message-replay-job` `job.rs`/`main.rs` to `LiveBus::send_batch_tracked`
+      (already in `ihb-bus`) and checkpoint the confirmed prefix `Loaded`
+      before retrying or failing only the unconfirmed suffix. Keep the
+      duplicate warning for an indeterminate send. Test: a page split into two
+      groups, the second failing definitely, then a restart; count deliveries
+      per replay id. [`spec/13`](spec/13-message-replay.md) §§4–5.
+- [ ] **A2 · High when jobs overlap · Two replay workers can send the same rows**
+      (Codex 12-03 #6). The fetch is a read-only `SELECT … READPAST`; a second
+      job on the same `ReplayBatchId` can fetch before the first marks, and a
+      failed worker can overwrite another's `Loaded`. Guard `mark_sql` in
+      `crates/message-replay-job/src/sql.rs` with
+      `AND (@P1 = 'Loaded' OR Status <> 'Loaded')`, and hold a session-scoped
+      `sp_getapplock` keyed `ihb-replay:{batch_id}` for the job, verified
+      after any connection replacement. Test two jobs on one pending page
+      (`--features sqlserver`): one delivery per row; unrelated batches still
+      proceed. [`spec/13`](spec/13-message-replay.md) §§3.1, 6.1.
+- [ ] **A3 · High for non-standard AMQP bodies · finish `body_error`**
+      (Codex 12-03 #7). The senders and transformers now refuse a message
+      whose body could not be decoded. Still open: `message-store-service`
+      (`src/batch.rs` `build_all`) must defer such a message rather than store
+      an empty payload, and `buswatch` (`src/live.rs` `text_of`) should render
+      a structural `[body unreadable: …]`. Test: zero stored rows for the
+      message, and a deferred settlement.
+- [ ] **A4 · CI is red on GitHub before it starts** (testing audit). The
+      hosted tier-1 gate fails after 62 s because `cargo-nextest` is not
+      installed. Install a pinned prebuilt nextest beside `cargo-deny` in
+      `.github/workflows/gate.yml`; add `check-arithmetic` and `check-pauses`
+      to `pipeline-ado/templates/code-quality-template.yml`, which has
+      drifted from `cargo xtask gate`. Record the first complete hosted run.
+- [ ] **A5 · Idle session renewal needs a live test** (Codex 12-07 #5). The
+      fix is in (`SESSION_RECEIVE_WAIT` 15 s, so renewal at 20 s can take the
+      receiver mutex). Add the emulator test the audit asked for: an idle
+      receiver across two original lock periods (>125 s), then send and
+      settle on the same receiver; assert a renewal and no reopen.
+      [`spec/03`](spec/03-message-bus.md) §§5.1.2a, 5.5.
+- [ ] **A6 · Upstream `#488` (`578a829`, `cav-pms-to-trrr`)**: add
+      `local-inthub-pms-trrr-merge-mapper-sub` and
+      `local-inthub-cav-trrr-id-update` (subscription
+      `local-inthub-cav-trrr-id-update-db-writer-sub`) to
+      `local/ServiceBusEmulatorConfig.json`; add
+      `local/cav-pms-trrr-merge-mapper.env`,
+      `local/cav-trrr-id-update-db-writer.env`,
+      `local/sample_messages/cav-pms-to-trrr.sample.hl7` and the
+      `cav-pms-to-trrr` profile in `local/docker-compose.yml`; add the CAV PMS
+      `A40` merge test in `crates/lims-trrr-mapper/src/processor.rs`; record
+      the deliberate omission of `Outgoing.message_id` in
+      [`spec/09`](spec/09-transformers.md) §11.5 and
+      [`docs/upstream-sync-2026-10.md`](docs/upstream-sync-2026-10.md).
+- [ ] **A7 · The PHW end-to-end test waits four minutes for nothing**
+      (testing audit §1). `crates/ihb-e2e/tests/phw_to_mpi.rs` asks for 10
+      and 50 messages at its four receives, so each waits out the 60 s
+      window; a local trial asking for one each passed in 0.32, 0.11 and
+      0.11 s. Use a per-run marker (the current one is constant despite its
+      comment), single-message receives, and the remaining deadline as the
+      SDK receive window; test a repeat run with stale events ahead and a
+      missing-event case that fails within the deadline. Same treatment for
+      `crates/ihb-bus/tests/emulator.rs` (one-message probes, 2 s `drain`
+      window): 25 s instead of 362 s locally.
+- [ ] **A8 · Faster tier 1** (testing audit §§2–4): `priority = 100` in
+      `.config/nextest.toml` for the silent-port readiness test, the
+      `fhir_against_the_sender` binary and the two retry-timeout tests
+      (median 17.3 s → 9.7 s locally; pilot on the hosted runner); one
+      `cargo fmt` invocation with every `-p` in `xtask fmt`, re-running per
+      member only on failure (4.4 s → 0.5 s; amend `spec/17` §1.0, which
+      specifies one invocation per member); narrow `Tier::Stack` in
+      `xtask/src/gate.rs` to the 42 feature-gated cases (`--test emulator
+      --test against_sql_server`) plus `phw_to_mpi`, with a drift check
+      that no live target disappears, and update
+      [`spec/21`](spec/21-local-ci.md).
+- [ ] **A9 · Live tiers**: run `cargo xtask gate --tier stack` and
+      `--tier flows` with Podman up, one Compose profile at a time
+      (`spec/14` §6.1), and `cargo test -p db-sender --features sqlserver` for
+      the new TRRR 100/101-byte boundary test (Codex 12-07 #4). Confirm the
+      deployed `spProcessIdUpdate` parameter widths with the Hub team.
+
 ## Checked arithmetic (`rust-checked-arithmetic`)
 
-- [ ] Convert the 303 production-code findings in `docs/checked-arithmetic-audit.md`
+- [x] Convert the 303 production-code findings in `docs/checked-arithmetic-audit.md`
       crate by crate, denying the lints at each crate root once it is clean
       (RCA-ENF-3). `db-sender`, `lookup-service` and `dashboard` are done; all crates and `xtask` are done and enforced in the gate (spec/17 §2.4a). `Result::unwrap_or_default` is banned (11 uses fixed); `Option::unwrap_or_default` is deliberately not. `dashboard` and `xml-fhir-proms-transformer` now inherit `[workspace.lints]`. The float rules (RCA-FLT) are done and denied at every crate root (spec/17 §2.4b); nothing from the audit is open.
-- [ ] Then move the lints to `[workspace.lints.clippy]` and add the `clippy.toml`
-      bans so the gate enforces them (RCA-ENF-1, -2). Not done: the gate cannot
-      see any of this today.
+- [x] Enforce in the gate per [`spec/17`](spec/17-testing-and-quality.md) §2.4a:
+      per-crate `#![cfg_attr(not(test), deny(...))]` (kept per crate rather than
+      `[workspace.lints]` so test code keeps plain operators, RCA-EXC-5),
+      `clippy.toml` bans, `[profile.release] overflow-checks = true`, and
+      `cargo xtask check-arithmetic` in `cargo xtask gate`.
 - [x] Applied to the upstream-sync code: `count_segments`, the Cosmos back-off,
       `trrr.rs` (denied from the start).
 

@@ -59,7 +59,8 @@ blank to discover them from <code>local/ServiceBusEmulatorConfig.json</code>
     <a class="button secondary" href="/?refresh_queue={{ queue.queue|urlencode }}">Refresh</a>
 
     <form method="post" action="/queues/{{ queue.queue|urlencode }}/clear"
-          onsubmit="return confirm('Clear every message on {{ queue.queue }}?')">
+          data-confirm="Clear every message on {{ queue.queue }}?"
+          onsubmit="return confirm(this.dataset.confirm)">
       <button type="submit" class="danger">Clear</button>
     </form>
   </header>

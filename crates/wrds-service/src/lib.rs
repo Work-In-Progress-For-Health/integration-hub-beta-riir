@@ -42,6 +42,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub use envelope::{build_request, parse_response};
+pub use http::validate_endpoint_url;
 
 /// One result row: attribute name to value.
 ///
@@ -143,8 +144,11 @@ impl Client {
         client_cert: Option<&Path>,
         fixture: Option<PathBuf>,
     ) -> Result<Self, Error> {
-        let endpoint = endpoint.into();
-        let tls = if fixture.is_none() && endpoint.starts_with("https://") {
+        let endpoint = endpoint.into().trim().to_string();
+        let is_https = endpoint
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"));
+        let tls = if fixture.is_none() && is_https {
             Some(http::connector(client_cert)?)
         } else {
             None

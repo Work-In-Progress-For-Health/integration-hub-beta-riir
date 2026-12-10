@@ -90,6 +90,14 @@ pub async fn process_one<T: Transport, C: Clock>(
     let values = LogValues::from_properties(&message.properties);
     let correlation = correlation_id_for_event(&values.correlation_id);
 
+    if let Some(body_error) = &message.body_error {
+        tracing::error!(correlation_id = %values.correlation_id, "message body is unreadable: {body_error}");
+        return Disposition::DeadLetter {
+            reason: INVALID_BUNDLE_REASON.into(),
+            description: "Message body could not be read as bytes".into(),
+        };
+    }
+
     let Ok(body) = std::str::from_utf8(&message.body) else {
         tracing::error!(correlation_id = %values.correlation_id, "message body is not valid UTF-8");
         return Disposition::DeadLetter {
@@ -290,6 +298,24 @@ mod tests {
             assert_eq!(reason, "InvalidFhirBundle");
             assert_eq!(requests, 0);
         }
+    }
+
+    #[tokio::test]
+    async fn unreadable_amqp_body_is_dead_lettered() {
+        let mut msg = inbound(b"");
+        msg.body_error = Some("AMQP body could not be read as binary data".to_string());
+        let mut client = client(vec![]);
+        let outcome = process_one(
+            &msg,
+            &mut client,
+            &EventLogger::new("w", "m"),
+            &Metrics::new("w", "m", "h", "p"),
+        )
+        .await;
+        assert!(
+            matches!(outcome, Disposition::DeadLetter { ref reason, .. } if reason == INVALID_BUNDLE_REASON)
+        );
+        assert_eq!(client.transport_requests(), 0);
     }
 
     #[tokio::test]

@@ -14,6 +14,9 @@
 use ihb_fields::read;
 use ihb_sender::{NackClass, Verdict};
 
+/// Known HL7 v2 negative acknowledgement codes (`spec/10-senders.md` §3.7).
+const NEGATIVE_ALLOWLIST: [&str; 4] = ["AE", "AR", "CE", "CR"];
+
 /// The `MSA-1` codes that mean the receiver took the message.
 ///
 /// `AA` is application accept; `CA` is commit accept, from HL7's enhanced
@@ -85,14 +88,20 @@ pub fn evaluate(reply: &str) -> Verdict {
     }
 
     // §3.7's third row. The control id is the *reply's* `MSH-10`, which for
-    // a conforming ACK echoes the one that was sent.
+    // a conforming ACK echoes the one that was sent. Arbitrary text in `MSA-1`
+    // is never echoed into logs or `reason`.
+    let safe_code = if NEGATIVE_ALLOWLIST.contains(&code.as_str()) {
+        code
+    } else {
+        "UNRECOGNISED".to_string()
+    };
     let control_id = read(&parsed, "MSH-10");
-    let reason = format!("Negative ACK received: {code} for: {control_id}");
+    let reason = format!("Negative ACK received: {safe_code} for: {control_id}");
     tracing::error!("{reason}");
 
     // §3.7.1 — `AR` is the receiver saying it will never accept this
     // message; every other negative code, recognised or not, is retried.
-    let class = if code == REJECT {
+    let class = if safe_code == REJECT {
         NackClass::Reject
     } else {
         NackClass::Recoverable
@@ -100,7 +109,7 @@ pub fn evaluate(reply: &str) -> Verdict {
 
     Verdict::Nack {
         class,
-        code: Some(code),
+        code: Some(safe_code),
         reason,
         acknowledgement: reply.to_string(),
     }
@@ -159,13 +168,23 @@ mod tests {
             class_of(&reply("AR")),
             (NackClass::Reject, Some("AR".into()))
         );
-        for code in ["AE", "CE", "CR", "XX"] {
+        for code in ["AE", "CE", "CR"] {
             assert_eq!(
                 class_of(&reply(code)),
                 (NackClass::Recoverable, Some(code.into())),
                 "{code}"
             );
         }
+        assert_eq!(
+            class_of(&reply("XX")),
+            (NackClass::Recoverable, Some("UNRECOGNISED".into()))
+        );
+        let pii_nack = evaluate(&reply("SECRET_PATIENT_ID"));
+        let Verdict::Nack { code, reason, .. } = pii_nack else {
+            panic!("expected Nack");
+        };
+        assert_eq!(code.as_deref(), Some("UNRECOGNISED"));
+        assert!(!reason.contains("SECRET_PATIENT_ID"), "{reason}");
         assert_eq!(
             class_of("MSH|^~\\&|100|100|252|252|20250505||ADT^A31|M1|P|2.5"),
             (NackClass::Invalid, None)

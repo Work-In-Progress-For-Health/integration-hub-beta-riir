@@ -101,6 +101,7 @@ impl Auth {
         &mut self,
         transport: &mut T,
         clock: &C,
+        deadline: Option<f64>,
     ) -> Result<Vec<(String, String)>, DeliveryError> {
         match self {
             Self::ApiKey(key) => Ok(vec![("X-API-Key".to_string(), key.expose().to_string())]),
@@ -110,7 +111,7 @@ impl Auth {
                     || float::sub(oauth.expires_at, TOKEN_REFRESH_MARGIN_SECONDS)
                         .is_none_or(|refresh_at| clock.now() >= refresh_at)
                 {
-                    oauth.fetch(transport, clock).await?;
+                    oauth.fetch(transport, clock, deadline).await?;
                 }
                 let token = oauth.token.as_ref().map_or("", Secret::expose);
                 Ok(vec![(
@@ -135,12 +136,27 @@ impl Auth {
 }
 
 impl OAuth2 {
-    /// Request a token and cache it with its expiry.
+    /// Request a token and cache it with its expiry, respecting any polling deadline.
     async fn fetch<T: Transport, C: Clock>(
         &mut self,
         transport: &mut T,
         clock: &C,
+        deadline: Option<f64>,
     ) -> Result<(), DeliveryError> {
+        let mut timeout_secs = self.timeout.as_secs_f64();
+        if let Some(deadline) = deadline {
+            let remaining = float::sub(deadline, clock.now()).unwrap_or(0.0);
+            if remaining <= 0.0 {
+                return Err(DeliveryError::Transient(
+                    "Polling deadline reached before token refresh could start".to_string(),
+                ));
+            }
+            timeout_secs = timeout_secs.min(remaining);
+        }
+        let timeout = Duration::try_from_secs_f64(timeout_secs.max(0.001)).map_err(|_| {
+            DeliveryError::Transient("the token timeout is not a valid duration".to_string())
+        })?;
+
         let form = [
             ("grant_type", "client_credentials"),
             ("client_id", self.client_id.as_str()),
@@ -161,7 +177,7 @@ impl OAuth2 {
                     "application/x-www-form-urlencoded".to_string(),
                 )],
                 body: Some(form.into_bytes()),
-                timeout: self.timeout,
+                timeout,
             })
             .await
             .map_err(|error| DeliveryError::Transient(format!("Token request failed: {error}")))?;
@@ -255,7 +271,7 @@ mod tests {
         // spec/10-senders.md §8.3.
         let mut auth = Auth::api_key(Secret::new("k")).unwrap();
         let headers = auth
-            .headers(&mut FakeTransport::new(vec![]), &FakeClock::new())
+            .headers(&mut FakeTransport::new(vec![]), &FakeClock::new(), None)
             .await
             .unwrap();
         assert_eq!(headers, [("X-API-Key".to_string(), "k".to_string())]);
@@ -272,15 +288,15 @@ mod tests {
         let clock = FakeClock::new();
         let mut auth = oauth();
 
-        let first = auth.headers(&mut transport, &clock).await.unwrap();
+        let first = auth.headers(&mut transport, &clock, None).await.unwrap();
         assert_eq!(first[0].1, "Bearer t1");
-        let again = auth.headers(&mut transport, &clock).await.unwrap();
+        let again = auth.headers(&mut transport, &clock, None).await.unwrap();
         assert_eq!(again[0].1, "Bearer t1");
         assert_eq!(transport.sent.len(), 1, "reused");
 
         // Inside the 60 s refresh margin of a 300 s token.
         clock.advance(250.0);
-        let refreshed = auth.headers(&mut transport, &clock).await.unwrap();
+        let refreshed = auth.headers(&mut transport, &clock, None).await.unwrap();
         assert_eq!(refreshed[0].1, "Bearer t2");
         assert_eq!(transport.sent.len(), 2);
     }
@@ -289,7 +305,7 @@ mod tests {
     async fn the_token_request_is_a_form_with_the_secret_encoded() {
         let mut transport = FakeTransport::new(vec![Ok(token(r#"{"access_token":"t"}"#))]);
         oauth()
-            .headers(&mut transport, &FakeClock::new())
+            .headers(&mut transport, &FakeClock::new(), None)
             .await
             .unwrap();
         let body = String::from_utf8(transport.sent[0].body.clone().unwrap()).unwrap();
@@ -308,7 +324,7 @@ mod tests {
                 body: vec![],
             })]);
             let error = oauth()
-                .headers(&mut transport, &FakeClock::new())
+                .headers(&mut transport, &FakeClock::new(), None)
                 .await
                 .unwrap_err();
             assert!(
@@ -322,7 +338,7 @@ mod tests {
             body: vec![],
         })]);
         let error = oauth()
-            .headers(&mut transport, &FakeClock::new())
+            .headers(&mut transport, &FakeClock::new(), None)
             .await
             .unwrap_err();
         assert_eq!(
@@ -340,7 +356,7 @@ mod tests {
         ] {
             let mut transport = FakeTransport::new(vec![Ok(token(body))]);
             let error = oauth()
-                .headers(&mut transport, &FakeClock::new())
+                .headers(&mut transport, &FakeClock::new(), None)
                 .await
                 .unwrap_err();
             assert_eq!(

@@ -154,26 +154,12 @@ impl HyperTransport {
     /// Connect, send and read, with no timeout of its own.
     async fn exchange(&self, request: Request) -> Result<Response, TransportError> {
         let fail = |error: &dyn std::fmt::Display| TransportError(error.to_string());
-
-        let uri: Uri = request
-            .url
-            .parse()
-            .map_err(|error| TransportError(format!("the URL is invalid: {error}")))?;
-        let host = uri
-            .host()
-            .ok_or_else(|| TransportError("the URL names no host".to_string()))?
-            .to_string();
-        let secure = match uri.scheme_str() {
-            Some("https") => true,
-            Some("http") => false,
-            _ => return Err(TransportError("the URL is not http or https".to_string())),
-        };
-        let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
+        let (secure, connect_host, port, host_header, path_and_query) = parse_target(&request.url)?;
 
         let mut builder = HyperRequest::builder()
             .method(request.method.as_str())
-            .uri(uri.path_and_query().map_or("/", |p| p.as_str()))
-            .header(HOST, authority_header(&host, uri.port_u16()));
+            .uri(&path_and_query)
+            .header(HOST, host_header);
         for (name, value) in &request.headers {
             builder = builder.header(name, value);
         }
@@ -181,11 +167,11 @@ impl HyperTransport {
             .body(Full::new(Bytes::from(request.body.unwrap_or_default())))
             .map_err(|error| fail(&error))?;
 
-        let tcp = TcpStream::connect((host.as_str(), port))
+        let tcp = TcpStream::connect((connect_host.as_str(), port))
             .await
             .map_err(|error| fail(&error))?;
         if secure {
-            let name = ServerName::try_from(host)
+            let name = ServerName::try_from(connect_host)
                 .map_err(|error| TransportError(format!("invalid server name: {error}")))?;
             let stream = self
                 .tls
@@ -197,6 +183,35 @@ impl HyperTransport {
             exchange(tcp, hyper_request).await
         }
     }
+}
+
+/// Split an HTTP(S) target into `(secure, connect_host, port, host_header, path_and_query)`.
+fn parse_target(url: &str) -> Result<(bool, String, u16, String, String), TransportError> {
+    let uri: Uri = url
+        .parse()
+        .map_err(|error| TransportError(format!("the URL is invalid: {error}")))?;
+    let raw_host = uri
+        .host()
+        .ok_or_else(|| TransportError("the URL names no host".to_string()))?;
+    let secure = match uri.scheme_str() {
+        Some("https") => true,
+        Some("http") => false,
+        _ => return Err(TransportError("the URL is not http or https".to_string())),
+    };
+    let connect_host = raw_host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(raw_host)
+        .to_string();
+    if connect_host.is_empty() {
+        return Err(TransportError("the URL names no host".to_string()));
+    }
+    let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
+    let host_header = authority_header(raw_host, uri.port_u16());
+    let path_and_query = uri
+        .path_and_query()
+        .map_or_else(|| "/".to_string(), |p| p.as_str().to_string());
+    Ok((secure, connect_host, port, host_header, path_and_query))
 }
 
 /// `Host` carries the port only when the URL did.
@@ -276,5 +291,30 @@ mod tests {
         };
         assert!(response.json().is_none());
         assert_eq!(response.text(), "not json");
+    }
+
+    #[test]
+    fn target_parsing_handles_ipv6_default_ports_and_bad_schemes() {
+        assert_eq!(
+            parse_target("http://[::1]:8080/Bundle").unwrap(),
+            (
+                false,
+                "::1".to_string(),
+                8080,
+                "[::1]:8080".to_string(),
+                "/Bundle".to_string()
+            )
+        );
+        assert_eq!(
+            parse_target("https://fhir.example/r4").unwrap(),
+            (
+                true,
+                "fhir.example".to_string(),
+                443,
+                "fhir.example".to_string(),
+                "/r4".to_string()
+            )
+        );
+        assert!(parse_target("ftp://fhir.example/r4").is_err());
     }
 }

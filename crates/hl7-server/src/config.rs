@@ -549,4 +549,17 @@ mod tests {
                 .redaction_enabled
         );
     }
+
+    #[test]
+    fn debug_output_redacts_service_bus_connection_string() {
+        // spec/02-configuration.md §10.4.
+        let cfg = with(&[(
+            "SERVICE_BUS_CONNECTION_STRING",
+            "Endpoint=sb://localhost;SharedAccessKeyName=k;SharedAccessKey=SECRET_SB_NEEDLE",
+        )])
+        .unwrap();
+        let rendered = format!("{cfg:?}");
+        assert!(!rendered.contains("SECRET_SB_NEEDLE"), "{rendered}");
+        assert!(rendered.contains("<redacted>"), "{rendered}");
+    }
 }

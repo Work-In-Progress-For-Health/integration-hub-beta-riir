@@ -5,8 +5,10 @@ Measured 2026-11-22 on branch `upstream-sync-2026-10` after `0ae2192`, with
 -W clippy::as_conversions -W clippy::indexing_slicing -W clippy::string_slice
 -W clippy::integer_division -W clippy::modulo_arithmetic -W clippy::unwrap_used
 -W clippy::expect_used -W clippy::panic -W clippy::unreachable ...` (production
-code only; tests are exempt, RCA-EXC-5). Nothing here is enforced yet: the
-workspace sets none of these lints, so the gate cannot see them (RCA-ENF-1).
+code only; tests are exempt, RCA-EXC-5). Historical baseline before
+enforcement: all rules below are now enforced in `cargo xtask gate`
+(`spec/17-testing-and-quality.md` §2.4a, §2.4b; see "Enforcement now in the
+gate" below).
 
 **`unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented` and the `cast_*`
 lints report nothing** in production code. What remains is arithmetic on
@@ -71,12 +73,12 @@ code (2026-11-22):
 |---|---|---|
 | `hl7-pims-transformer/src/reference_data.rs:504` | `2_u32.saturating_pow(retry - 1)` | done: `backoff_before` is `Option`, retrying ends |
 | `ultra7/src/iteration.rs:65-66` | `saturating_mul`, `saturating_add`, `try_from(..).unwrap_or(0)` | done: checked, original unchanged on overflow |
-| `hl7-rest-server/src/http.rs:120` | `limit.saturating_mul(6).saturating_add(1024)` | checked, refuse on overflow |
+| `hl7-rest-server/src/http.rs:120` | `limit.saturating_mul(6).saturating_add(1024)` | done: checked (`checked_mul`/`checked_add`), refuse on overflow |
 | `dashboard/src/contacts.rs:454` | `(page.max(1) - 1).saturating_mul(per_page)` | done: `page=0` is a `400` |
-| `dashboard/src/azure/token.rs:195` | `Instant::now() + expires_in.saturating_sub(..)` | `checked_*`, declared fallback |
+| `dashboard/src/azure/token.rs:195` | `Instant::now() + expires_in.saturating_sub(..)` | done: `checked_*`, declared margin/fallback |
 | `dashboard/src/web.rs:444` | `.clamp(1, MAX_THROUGHPUT_HOURS)` | done: an out-of-range `hours` is a `400` |
-| `ihb-sender/src/main_loop.rs:85`, `throttle.rs:158` | `saturating_sub` | declared floor, or error (`throttle.rs:166` clamp done) |
-| `dashboard/src/azure/email.rs:164` | `backoff * 2_u32.saturating_pow(attempt)` | declared ceiling |
+| `ihb-sender/src/main_loop.rs:85`, `throttle.rs:158` | `saturating_sub` | done: `checked_sub` and declared margin/ceiling |
+| `dashboard/src/azure/email.rs:164` | `backoff * 2_u32.saturating_pow(attempt)` | done: `checked_*` with declared retry ceiling |
 | `hl7-server/src/listener.rs:199` | `len().saturating_sub(buffered())` | done: `checked_sub`, the connection closes on divergence |
 | `lookup-service/src/security.rs:753` | `len().saturating_sub(1)` | done: `der_integer` rewritten |
 
@@ -133,7 +135,7 @@ substitution were replaced, not edited to fit.
   bound; every crate root now denies `float_arithmetic`, `float_cmp` and
   `lossy_float_literal`.)
 
-## Plan (RCA-ENF-3: one module at a time, then deny at the crate root)
+## Historical rollout plan (completed 2026-11-23, RCA-ENF-3)
 
 1. Convert a crate until `-W` reports nothing; then add the `deny` block (as in
    `crates/db-sender/src/trrr.rs`) at its root so it cannot regress.

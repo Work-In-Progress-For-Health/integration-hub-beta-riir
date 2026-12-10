@@ -456,10 +456,8 @@ dependencies = [
  "ihb-tls",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
  "time",
  "tokio",
- "tokio-test",
  "tower 0.5.3",
  "tracing",
 ]
@@ -779,13 +777,10 @@ dependencies = [
  "azure-token-lite",
  "base64 0.22.1",
  "cosmos-signature",
- "futures-util",
- "hmac",
  "http-body-util",
  "hyper",
  "hyper-util",
  "ihb-config",
- "ihb-health",
  "ihb-identity",
  "ihb-runtime",
  "ihb-telemetry",
@@ -793,8 +788,6 @@ dependencies = [
  "kql-sanitize",
  "serde",
  "serde_json",
- "sha2",
- "thiserror 2.0.21",
  "time",
  "time-tz",
  "tokio",
@@ -817,9 +810,11 @@ version = "0.1.0"
 dependencies = [
  "ihb-bus",
  "ihb-config",
+ "ihb-fields",
  "ihb-health",
  "ihb-identity",
  "ihb-runtime",
+ "ihb-sql",
  "ihb-telemetry",
  "ihb-tls",
  "roxmltree",
@@ -1073,7 +1068,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
- "tokio-test",
  "tracing",
 ]
 
@@ -1431,18 +1425,12 @@ name = "hl7-chemo-transformer"
 version = "0.1.0"
 dependencies = [
  "hl7-2",
- "ihb-bus",
- "ihb-config",
  "ihb-fields",
- "ihb-health",
- "ihb-runtime",
- "ihb-telemetry",
  "ihb-transformer",
  "ihb-validation",
  "serde_json",
  "time",
  "tokio",
- "tokio-test",
  "tracing",
 ]
 
@@ -1495,7 +1483,6 @@ dependencies = [
  "ihb-telemetry",
  "ihb-tls",
  "tokio",
- "tokio-test",
  "tracing",
 ]
 
@@ -1504,18 +1491,12 @@ name = "hl7-phw-transformer"
 version = "0.1.0"
 dependencies = [
  "hl7-2",
- "ihb-bus",
- "ihb-config",
  "ihb-fields",
- "ihb-health",
- "ihb-runtime",
- "ihb-telemetry",
  "ihb-transformer",
  "ihb-validation",
  "serde_json",
  "time",
  "tokio",
- "tokio-test",
  "tracing",
 ]
 
@@ -1527,9 +1508,7 @@ dependencies = [
  "ihb-bus",
  "ihb-config",
  "ihb-fields",
- "ihb-health",
  "ihb-runtime",
- "ihb-telemetry",
  "ihb-tls",
  "ihb-transformer",
  "ihb-validation",
@@ -1538,7 +1517,6 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
- "tokio-test",
  "tracing",
 ]
 
@@ -1557,12 +1535,10 @@ dependencies = [
  "ihb-telemetry",
  "ihb-tls",
  "ihb-validation",
- "rustls-pki-types",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
- "tokio-test",
  "tracing",
  "uuid",
 ]
@@ -1573,17 +1549,11 @@ version = "0.1.0"
 dependencies = [
  "hl7-2",
  "hl7-2-mllp",
- "ihb-bus",
  "ihb-config",
  "ihb-fields",
- "ihb-health",
- "ihb-runtime",
  "ihb-sender",
- "ihb-telemetry",
  "ihb-validation",
- "thiserror 2.0.21",
  "tokio",
- "tokio-test",
  "tracing",
 ]
 
@@ -1606,7 +1576,6 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
- "tokio-test",
  "tracing",
  "uuid",
 ]
@@ -1627,11 +1596,9 @@ dependencies = [
  "ihb-telemetry",
  "ihb-tls",
  "ihb-validation",
- "rustls-pki-types",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
- "tokio-test",
  "tracing",
  "uuid",
 ]
@@ -1696,14 +1663,12 @@ name = "http-mock-receiver"
 version = "0.1.0"
 dependencies = [
  "fhir-sender",
- "hl7-2-soap",
  "http-body-util",
  "hyper",
  "hyper-util",
  "ihb-bus",
  "ihb-config",
  "ihb-fields",
- "ihb-health",
  "ihb-runtime",
  "ihb-sender",
  "ihb-telemetry",
@@ -1711,7 +1676,6 @@ dependencies = [
  "serde_json",
  "soap-sender",
  "tokio",
- "tokio-test",
  "tracing",
  "uuid",
 ]
@@ -1944,8 +1908,6 @@ dependencies = [
  "azservicebus",
  "fe2o3-amqp-types",
  "ihb-config",
- "ihb-runtime",
- "ihb-telemetry",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1960,7 +1922,6 @@ name = "ihb-config"
 version = "0.1.0"
 dependencies = [
  "env-reader",
- "uuid",
 ]
 
 [[package]]
@@ -1973,16 +1934,13 @@ dependencies = [
  "hl7-sender",
  "hl7-server",
  "ihb-bus",
- "ihb-fields",
  "ihb-runtime",
  "ihb-sender",
  "ihb-telemetry",
  "ihb-transformer",
- "ihb-validation",
  "tiberius",
  "tokio",
  "tokio-util",
- "tracing",
 ]
 
 [[package]]
@@ -1991,6 +1949,7 @@ version = "0.1.0"
 dependencies = [
  "er7",
  "hl7-2",
+ "roxmltree",
  "time",
 ]
 
@@ -2023,7 +1982,6 @@ dependencies = [
 name = "ihb-sender"
 version = "0.1.0"
 dependencies = [
- "hl7-2",
  "ihb-bus",
  "ihb-config",
  "ihb-fields",
@@ -2034,7 +1992,6 @@ dependencies = [
  "ihb-validation",
  "thiserror 2.0.21",
  "tokio",
- "tokio-test",
  "tracing",
 ]
 
@@ -2048,7 +2005,6 @@ dependencies = [
  "tiberius",
  "time",
  "tokio",
- "tokio-test",
  "tokio-util",
  "tracing",
 ]
@@ -2091,7 +2047,6 @@ dependencies = [
  "ihb-validation",
  "thiserror 2.0.21",
  "tokio",
- "tokio-test",
  "tracing",
 ]
 
@@ -2369,7 +2324,6 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 name = "message-replay-job"
 version = "0.1.0"
 dependencies = [
- "futures-util",
  "ihb-bus",
  "ihb-config",
  "ihb-sql",
@@ -2378,7 +2332,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tiberius",
  "tokio",
- "tokio-test",
  "tracing",
  "uuid",
 ]
@@ -2401,7 +2354,6 @@ dependencies = [
  "tiberius",
  "time",
  "tokio",
- "tokio-test",
  "tracing",
 ]
 
@@ -2765,9 +2717,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pin-utils"
@@ -3033,11 +2985,9 @@ dependencies = [
 name = "rest-server"
 version = "0.1.0"
 dependencies = [
- "hl7-2",
  "hl7-rest-server",
  "http-body-util",
  "hyper",
- "hyper-util",
  "ihb-bus",
  "ihb-config",
  "ihb-fields",
@@ -3051,9 +3001,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
- "tokio-test",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -3340,9 +3288,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -3475,24 +3423,18 @@ checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 name = "soap-sender"
 version = "0.1.0"
 dependencies = [
- "hl7-2-soap",
  "http-body-util",
  "hyper",
  "hyper-util",
- "ihb-bus",
  "ihb-config",
  "ihb-fields",
- "ihb-health",
- "ihb-runtime",
  "ihb-sender",
- "ihb-telemetry",
+ "ihb-tls",
  "ihb-validation",
  "roxmltree",
  "rustls-pki-types",
- "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
- "tokio-test",
  "tracing",
 ]
 
@@ -4667,9 +4609,6 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 name = "xml-fhir-proms-transformer"
 version = "0.1.0"
 dependencies = [
- "ihb-config",
- "ihb-runtime",
- "ihb-telemetry",
  "ihb-transformer",
  "roxmltree",
  "serde",
@@ -4677,7 +4616,6 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
- "tokio-test",
  "tracing",
  "uuid",
 ]

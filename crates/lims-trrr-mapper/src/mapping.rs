@@ -236,6 +236,9 @@ fn first_for<'a>(identifiers: &'a [Cx], authority: &str) -> Option<&'a str> {
 
 /// `NHS_ID_UPDATE`.
 fn association(parsed: &Parsed, lims_authority: &str) -> Result<TrrrRequest, Rejected> {
+    if parsed.pid_segments > 1 || parsed.mrg_segments > 1 {
+        return Err(refuse("Multiple patient groups are not supported"));
+    }
     let lims = first_for(&parsed.identifiers, lims_authority)
         .ok_or_else(|| refuse("Missing LIMS identifier"))?;
     let nhs = first_for(&parsed.identifiers, NHS_AUTHORITY)
@@ -272,21 +275,51 @@ fn merge(parsed: &Parsed) -> Result<TrrrRequest, Rejected> {
 
 /// Read either format.
 fn parse(body: &str) -> Result<Parsed, Rejected> {
-    if body.trim().is_empty() {
+    let cleaned = body.trim_start_matches('\u{feff}').trim();
+    if cleaned.is_empty() {
         return Err(refuse("Empty message body"));
     }
-    let cleaned = body.trim();
-    if cleaned.starts_with('<') || cleaned.contains("<MSH") {
+    if cleaned.starts_with('<') {
         parse_xml(cleaned)
     } else {
         Ok(parse_er7(cleaned))
     }
 }
 
+/// Extract HL7 field, component, repetition, and subcomponent delimiters from
+/// the first `MSH` segment, falling back to `|^~&`.
+fn msh_separators(normalised: &str) -> (char, char, char, char) {
+    let Some(msh) = normalised.split('\r').find(|seg| {
+        seg.starts_with("MSH") && seg.chars().nth(3).is_some_and(|c| !c.is_alphanumeric())
+    }) else {
+        return ('|', '^', '~', '&');
+    };
+    let Some(after_msh) = msh.get(3..) else {
+        return ('|', '^', '~', '&');
+    };
+    let mut after_chars = after_msh.chars();
+    let field = after_chars.next().unwrap_or('|');
+    let enc = after_chars.as_str().split(field).next().unwrap_or("");
+    let mut enc_chars = enc.chars();
+    let comp = enc_chars.next().unwrap_or('^');
+    let rep = enc_chars.next().unwrap_or('~');
+    let _escape = enc_chars.next();
+    let subcomp = enc_chars.next().unwrap_or('&');
+    (field, comp, rep, subcomp)
+}
+
+/// Whether `segment` is an HL7 segment named `tag` (exact match or followed by `field_sep`).
+fn is_segment(segment: &str, tag: &str, field_sep: char) -> bool {
+    segment == tag
+        || segment
+            .strip_prefix(tag)
+            .is_some_and(|rest| rest.starts_with(field_sep))
+}
+
 /// The authority of a `CX` component list: `CX.4.1`, trimmed.
-fn er7_authority(components: &[&str]) -> String {
+fn er7_authority(components: &[&str], subcomp_sep: char) -> String {
     components.get(3).map_or_else(String::new, |c| {
-        c.split('&').next().unwrap_or("").trim().to_string()
+        c.split(subcomp_sep).next().unwrap_or("").trim().to_string()
     })
 }
 
@@ -295,32 +328,41 @@ fn parse_er7(message: &str) -> Parsed {
     let mut parsed = Parsed::default();
     // Carriage-return delimited; CRLF and LF are tolerated from other producers.
     let normalised = message.replace("\r\n", "\r").replace('\n', "\r");
+    let (field_sep, comp_sep, rep_sep, subcomp_sep) = msh_separators(&normalised);
     // Counted, not incremented (RCA-INT-1): no arithmetic on an external figure.
     let count = |prefix: &str| {
         normalised
             .split('\r')
-            .filter(|segment| segment.starts_with(prefix))
+            .filter(|segment| is_segment(segment, prefix, field_sep))
             .count()
     };
     parsed.pid_segments = count("PID");
     parsed.mrg_segments = count("MRG");
     for segment in normalised.split('\r') {
-        if segment.starts_with("MSH") {
-            let fields: Vec<&str> = segment.split('|').collect();
+        if is_segment(segment, "MSH", field_sep) {
+            let fields: Vec<&str> = segment.split(field_sep).collect();
             // MSH-3 is fields[2] and MSH-9 fields[8]: MSH-1 is the separator.
             if let Some(field) = fields.get(2) {
-                parsed.sending_application = field.split('^').next().unwrap_or("").trim().into();
+                parsed.sending_application = field
+                    .split(comp_sep)
+                    .next()
+                    .unwrap_or("")
+                    .split(subcomp_sep)
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .into();
             }
             if let Some(field) = fields.get(8)
-                && let Some(trigger) = field.split('^').nth(1)
+                && let Some(trigger) = field.split(comp_sep).nth(1)
             {
                 parsed.trigger_event = trigger.trim().to_string();
             }
-        } else if segment.starts_with("PID") {
-            let fields: Vec<&str> = segment.split('|').collect();
+        } else if is_segment(segment, "PID", field_sep) {
+            let fields: Vec<&str> = segment.split(field_sep).collect();
             let Some(pid_3) = fields.get(3) else { continue };
-            for repetition in pid_3.split('~') {
-                let components: Vec<&str> = repetition.split('^').collect();
+            for repetition in pid_3.split(rep_sep) {
+                let components: Vec<&str> = repetition.split(comp_sep).collect();
                 // `split` always yields a first piece; `first` keeps the
                 // read free of indexing (RCA-LEN-2).
                 let Some(value) = components.first().copied() else {
@@ -331,23 +373,27 @@ fn parse_er7(message: &str) -> Parsed {
                 }
                 parsed.identifiers.push(Cx {
                     value: value.to_string(),
-                    authority: er7_authority(&components),
+                    authority: er7_authority(&components, subcomp_sep),
                 });
             }
-        } else if segment.starts_with("MRG") {
+        } else if is_segment(segment, "MRG", field_sep) {
             if parsed.old.is_some() {
                 continue;
             }
-            let fields: Vec<&str> = segment.split('|').collect();
+            let fields: Vec<&str> = segment.split(field_sep).collect();
             let mut old = Cx::default();
             if let Some(mrg_1) = fields.get(1) {
                 // MRG-1 may repeat; the first repetition is the superseded one.
-                let components: Vec<&str> =
-                    mrg_1.split('~').next().unwrap_or("").split('^').collect();
+                let components: Vec<&str> = mrg_1
+                    .split(rep_sep)
+                    .next()
+                    .unwrap_or("")
+                    .split(comp_sep)
+                    .collect();
                 if let Some(first) = components.first() {
                     old.value = (*first).to_string();
                 }
-                old.authority = er7_authority(&components);
+                old.authority = er7_authority(&components, subcomp_sep);
             }
             parsed.old = Some(old);
         }
@@ -369,11 +415,21 @@ fn child<'a, 'b>(node: Node<'a, 'b>, wanted: &str) -> Option<Node<'a, 'b>> {
         .find(|c| c.is_element() && name(*c) == wanted)
 }
 
-/// An element's own leading text (`ElementTree`'s `.text`).
-fn leading_text<'a>(node: Node<'a, '_>) -> Option<&'a str> {
-    node.first_child()
-        .filter(Node::is_text)
-        .and_then(|text| text.text())
+/// An element's leading text (`ElementTree`'s `.text`), concatenated across text
+/// nodes prior to the first child element so interspersed comments do not hide or
+/// pollute it (`candidate.is_text()` skips comment nodes).
+fn leading_text(node: Node<'_, '_>) -> Option<String> {
+    let mut buf = String::new();
+    let mut saw_text = false;
+    for candidate in node.children().take_while(|c| !c.is_element()) {
+        if candidate.is_text()
+            && let Some(text) = candidate.text()
+        {
+            buf.push_str(text);
+            saw_text = true;
+        }
+    }
+    saw_text.then_some(buf)
 }
 
 /// `HD.1`: a nested `<HD.1>`, else the element's own text, trimmed.
@@ -382,7 +438,11 @@ fn hd1(node: Node<'_, '_>) -> String {
         child(node, "HD.1").and_then(leading_text),
         leading_text(node),
     ] {
-        if let Some(text) = candidate.map(str::trim).filter(|t| !t.is_empty()) {
+        if let Some(text) = candidate
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
             return text.to_string();
         }
     }
@@ -409,6 +469,7 @@ fn parse_xml(message: &str) -> Result<Parsed, Rejected> {
         if let Some(trigger) = child(msh, "MSH.9")
             .and_then(|msh_9| child(msh_9, "MSG.2"))
             .and_then(leading_text)
+            .as_deref()
             .map(str::trim)
             .filter(|t| !t.is_empty())
         {
@@ -423,15 +484,22 @@ fn parse_xml(message: &str) -> Result<Parsed, Rejected> {
     parsed.pid_segments = all("PID").count();
     parsed.mrg_segments = all("MRG").count();
 
-    for pid_3 in all("PID.3") {
-        let value = child(pid_3, "CX.1").and_then(leading_text).unwrap_or("");
-        if value.trim().is_empty() {
-            continue;
+    for pid in all("PID") {
+        for pid_3 in pid
+            .children()
+            .filter(|n| n.is_element() && name(*n) == "PID.3")
+        {
+            let value = child(pid_3, "CX.1")
+                .and_then(leading_text)
+                .unwrap_or_default();
+            if value.trim().is_empty() {
+                continue;
+            }
+            parsed.identifiers.push(Cx {
+                value,
+                authority: child(pid_3, "CX.4").map_or_else(String::new, hd1),
+            });
         }
-        parsed.identifiers.push(Cx {
-            value: value.to_string(),
-            authority: child(pid_3, "CX.4").map_or_else(String::new, hd1),
-        });
     }
 
     if let Some(mrg) = all("MRG").next() {
@@ -439,8 +507,7 @@ fn parse_xml(message: &str) -> Result<Parsed, Rejected> {
         if let Some(mrg_1) = child(mrg, "MRG.1") {
             old.value = child(mrg_1, "CX.1")
                 .and_then(leading_text)
-                .unwrap_or("")
-                .to_string();
+                .unwrap_or_default();
             old.authority = child(mrg_1, "CX.4").map_or_else(String::new, hd1);
         }
         parsed.old = Some(old);
@@ -552,15 +619,25 @@ mod tests {
     }
 
     #[test]
-    fn a_merge_refuses_more_than_one_patient() {
+    fn both_merge_and_association_refuse_more_than_one_patient_group() {
         let two = format!("{A40}\rPID|1||5^^^SENDER\rMRG|6^^^SENDER");
         assert_eq!(
             reason(&two, Mapping::Merge),
             "Multiple patient groups are not supported"
         );
-        // An association is not a merge: several PIDs are not its concern.
         let two_pid = format!("{A31}\rPID|1||5^^^328");
-        assert!(map(&two_pid, Mapping::NhsIdUpdate).is_ok());
+        assert_eq!(
+            reason(&two_pid, Mapping::NhsIdUpdate),
+            "Multiple patient groups are not supported"
+        );
+        let two_mrg_xml = XML_A40.replace(
+            "</PATIENT>",
+            "<MRG><MRG.1><CX.1>0008</CX.1><CX.4><HD.1>SENDER</HD.1></CX.4></MRG.1></MRG></PATIENT>",
+        );
+        assert_eq!(
+            reason(&two_mrg_xml, Mapping::NhsIdUpdate),
+            "Multiple patient groups are not supported"
+        );
     }
 
     #[test]
@@ -690,5 +767,48 @@ mod tests {
         assert_eq!(Mapping::parse("Merge"), Some(Mapping::Merge));
         assert_eq!(Mapping::parse(""), None);
         assert_eq!(Mapping::parse("SPLIT"), None);
+    }
+
+    #[test]
+    fn er7_containing_xml_like_note_still_parses_as_er7() {
+        let with_note = format!("{A31}\rNTE|1||Contains literal <MSH text");
+        assert!(map(&with_note, Mapping::NhsIdUpdate).is_ok());
+    }
+
+    #[test]
+    fn utf8_bom_before_xml_maps_cleanly_and_comments_do_not_hide_leading_text() {
+        let bom_xml = format!(
+            "\u{feff}{}",
+            XML_A40
+                .replace("<HD.1>SENDER</HD.1>", "<HD.1><!-- comment -->SENDER</HD.1>")
+                .replace("<CX.1>0042</CX.1>", "<CX.1><!-- c -->0042</CX.1>")
+        );
+        assert_eq!(
+            map(&bom_xml, Mapping::Merge).unwrap(),
+            TrrrRequest::Merge {
+                old_identifier: "0007".into(),
+                old_authority: "SENDER".into(),
+                new_identifier: "0042".into(),
+                new_authority: "SENDER".into(),
+            }
+        );
+        assert_eq!(
+            map(&bom_xml, Mapping::NhsIdUpdate).unwrap(),
+            TrrrRequest::Association {
+                lims_identifier: "0042".into(),
+                new_identifier: "9999999999".into(),
+                new_authority: "NHS".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn msh_3_subcomponents_short_msh2_and_pidx_segments_do_not_confuse_er7_parser() {
+        let msg = "MSHX|ignored\rMSH|^~|SENDER&1.2.3&ISO|FAC|||2026||ADT^A40^ADT_A39|C2|P|2.5\r\
+                   PID|1||0042^^^SENDER~9999999999^^^NHS\r\
+                   PIDX|extra|data\r\
+                   MRG|0007^^^SENDER";
+        assert!(map(msg, Mapping::NhsIdUpdate).is_ok());
+        assert!(map(msg, Mapping::Merge).is_ok());
     }
 }

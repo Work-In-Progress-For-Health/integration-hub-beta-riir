@@ -32,6 +32,20 @@ use std::future::Future;
 use crate::error::BusError;
 use crate::message::Outgoing;
 
+/// Outcome when a tracked batch send fails partway through (`spec/13-message-replay.md` §5.3).
+///
+/// Any leading `confirmed` messages in the input slice were durably handed over
+/// to the broker before `error` occurred on the remaining tail.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("batch send failed after {confirmed} confirmed message(s): {error}")]
+pub struct BatchSendError {
+    /// Count of leading messages already delivered to the broker.
+    pub confirmed: usize,
+    /// Failure on the first unconfirmed sub-batch or message.
+    #[source]
+    pub error: BusError,
+}
+
 /// Somewhere a message can be sent.
 ///
 /// Implemented by [`crate::live::LiveSender`] for the real broker and by
@@ -107,5 +121,41 @@ pub trait MessageSink: Send + Sync {
     ///
     /// For error messages and log lines. A failure that does not say where
     /// it was going is not much of a failure report.
+    /// Send several messages as one unit, returning the confirmed prefix count on
+    /// partial failure (`spec/13-message-replay.md` §5.3).
+    ///
+    /// A batch caller that persists checkpoints per sub-batch uses `confirmed` in
+    /// [`BatchSendError`] so already-sent leading messages are not replayed
+    /// twice.
+    ///
+    /// # Errors
+    ///
+    /// [`BatchSendError`], recording how many leading messages were handed over
+    /// before the failure.
+    fn send_batch_tracked(
+        &self,
+        messages: Vec<Outgoing>,
+    ) -> impl Future<Output = Result<usize, BatchSendError>> + Send {
+        async move {
+            let mut confirmed: usize = 0;
+            for message in messages {
+                if let Err(error) = self.send(message).await {
+                    return Err(BatchSendError { confirmed, error });
+                }
+                confirmed = confirmed.checked_add(1).ok_or_else(|| BatchSendError {
+                    confirmed,
+                    error: BusError::Send {
+                        destination: self.entity().to_string(),
+                        attempts: 1,
+                        reason: "confirmed message count overflowed".to_string(),
+                        disposition: crate::retry::Disposition::Fatal,
+                    },
+                })?;
+            }
+            Ok(confirmed)
+        }
+    }
+
+    /// The queue or topic name this sink targets.
     fn entity(&self) -> &str;
 }

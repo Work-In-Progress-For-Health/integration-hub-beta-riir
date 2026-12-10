@@ -195,6 +195,21 @@ fn drop_empty_elements_repeatedly(xml: &str) -> String {
     }
 }
 
+/// Byte offset of the closing `>` of a tag starting with `<`, ignoring `>`
+/// inside `'...'` or `"..."` attribute values.
+fn find_tag_end(from_open: &str) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (index, byte) in from_open.bytes().enumerate() {
+        match quote {
+            Some(q) if byte == q => quote = None,
+            None if byte == b'\'' || byte == b'"' => quote = Some(byte),
+            None if byte == b'>' => return Some(index),
+            Some(_) | None => {}
+        }
+    }
+    None
+}
+
 /// One pass of [`drop_empty_elements_repeatedly`].
 fn drop_empty_elements(xml: &str) -> String {
     let mut out = String::with_capacity(xml.len());
@@ -206,9 +221,34 @@ fn drop_empty_elements(xml: &str) -> String {
         let Some((text, from_open)) = rest.split_at_checked(open) else {
             break;
         };
-        out.push_str(text);
 
-        let Some(close) = from_open.find('>') else {
+        // Preserve XML comments and CDATA sections verbatim so `<tag/>` or `>`
+        // inside them is never modified or split.
+        let opaque_len = if from_open.starts_with("<!--") {
+            from_open.find("-->").and_then(|pos| pos.checked_add(3))
+        } else if from_open.starts_with("<![CDATA[") {
+            from_open.find("]]>").and_then(|pos| pos.checked_add(3))
+        } else {
+            None
+        };
+        if let Some(end) = opaque_len {
+            out.push_str(text);
+            let Some((block, after)) = from_open.split_at_checked(end) else {
+                out.push_str(from_open);
+                return out;
+            };
+            out.push_str(block);
+            rest = after;
+            continue;
+        }
+        if from_open.starts_with("<!--") || from_open.starts_with("<![CDATA[") {
+            out.push_str(text);
+            out.push_str(from_open);
+            return out;
+        }
+
+        let Some(close) = find_tag_end(from_open) else {
+            out.push_str(text);
             out.push_str(from_open);
             return out;
         };
@@ -217,25 +257,37 @@ fn drop_empty_elements(xml: &str) -> String {
             .checked_add(1)
             .and_then(|end| from_open.split_at_checked(end))
         else {
+            out.push_str(text);
             out.push_str(from_open);
             return out;
         };
 
-        // `<X/>`: nothing in it by construction.
-        if tag.ends_with("/>") && !tag.starts_with("<?") && !tag.starts_with("<!") {
-            rest = after;
+        // `<X/>` or `<X></X>` with nothing in it by construction.
+        let after_drop = if tag.ends_with("/>") && !tag.starts_with("<?") && !tag.starts_with("<!")
+        {
+            Some(after)
+        } else if let Some(name) = element_name(tag) {
+            after
+                .strip_prefix("</")
+                .and_then(|tail| tail.strip_prefix(name))
+                .and_then(|tail| tail.trim_start().strip_prefix('>'))
+        } else {
+            None
+        };
+
+        if let Some(after_drop) = after_drop {
+            if !((out.is_empty() || out.ends_with('>')) && text.chars().all(char::is_whitespace)) {
+                out.push_str(text);
+            }
+            rest = if after_drop.trim_start().starts_with("</") {
+                after_drop.trim_start()
+            } else {
+                after_drop
+            };
             continue;
         }
 
-        // `<X></X>`: an open tag followed immediately by its close.
-        if let Some(name) = element_name(tag) {
-            let closing = format!("</{name}>");
-            if let Some(remainder) = after.strip_prefix(closing.as_str()) {
-                rest = remainder;
-                continue;
-            }
-        }
-
+        out.push_str(text);
         out.push_str(tag);
         rest = after;
     }
@@ -473,5 +525,39 @@ mod tests {
     fn an_unparseable_message_passes_through_the_structure_rewrite() {
         // The conversion reports a better failure than this helper could.
         assert_eq!(with_structure("rubbish", Some("ADT_A05")), "rubbish");
+    }
+
+    #[test]
+    fn indented_nested_empty_elements_collapse_without_deletion_markers() {
+        // spec/06-validation.md §5.8.2–§5.8.4 — pretty-printed empty containers
+        // must collapse completely rather than leaving HL7 `""` deletion markers.
+        let pretty = "<ADT_A05 xmlns=\"urn:hl7-org:v2xml\">\n  \
+            <MSH><MSH.1>|</MSH.1><MSH.2>^~\\&amp;</MSH.2>\
+            <MSH.9><MSG.1>ADT</MSG.1><MSG.2>A31</MSG.2><MSG.3>ADT_A05</MSG.3></MSH.9>\
+            <MSH.10>C1</MSH.10><MSH.11><PT.1>P</PT.1></MSH.11>\
+            <MSH.12><VID.1>2.5</VID.1><VID.2>\n      \n    </VID.2></MSH.12></MSH>\n  \
+            <EVN><EVN.1>A31</EVN.1></EVN>\n  \
+            <PID><PID.1>1</PID.1>\n    \
+            <PID.5><XPN.1>SMITH</XPN.1>\n      \
+            <XPN.10>\n        <DR.1>\n          <TS.1/>\n        </DR.1>\n      </XPN.10>\n    \
+            </PID.5></PID>\n  \
+            <PV1><PV1.1>1</PV1.1></PV1>\n\
+            </ADT_A05>";
+        let er7 = xml_to_er7(pretty).unwrap();
+        assert!(!er7.contains("\"\""), "left empty-container null in {er7}");
+        assert!(er7.contains("SMITH"), "{er7}");
+    }
+
+    #[test]
+    fn leaf_whitespace_cdata_comments_and_quoted_gt_are_preserved() {
+        let doc = "<ADT_A05><NTE.3>   </NTE.3><OBX.5><![CDATA[a > <empty/>]]></OBX.5><!-- <empty/> --><X attr=\"a>b\"/></ADT_A05>";
+        let cleaned = drop_empty_elements_repeatedly(doc);
+        assert!(cleaned.contains("<NTE.3>   </NTE.3>"), "{cleaned}");
+        assert!(
+            cleaned.contains("<OBX.5><![CDATA[a > <empty/>]]></OBX.5>"),
+            "{cleaned}"
+        );
+        assert!(cleaned.contains("<!-- <empty/> -->"), "{cleaned}");
+        assert!(!cleaned.contains("attr="), "{cleaned}");
     }
 }

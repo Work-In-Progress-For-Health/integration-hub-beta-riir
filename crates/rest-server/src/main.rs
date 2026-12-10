@@ -46,6 +46,9 @@ use rest_server::http::{GenericHttp, RestHandler};
 use rest_server::process::GenericProcessor;
 
 fn main() -> ExitCode {
+    // Before Tokio spawns any thread; see `ihb_fields::timestamp`.
+    ihb_fields::timestamp::capture_local_offset();
+
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -73,7 +76,10 @@ async fn run() -> ExitCode {
         }
     };
 
-    let telemetry = ihb_telemetry::otel::configure(&telemetry_config());
+    let telemetry = ihb_telemetry::otel::configure(&ihb_telemetry::otel::Config::from_env(
+        "rest-server",
+        "INFO",
+    ));
 
     if !ihb_tls::startup_check() {
         return ExitCode::FAILURE;
@@ -249,25 +255,5 @@ fn tls_setup(
             tracing::error!(%error, "TLS is configured but could not be set up");
             Err(())
         }
-    }
-}
-
-/// Telemetry configuration, read straight from the environment.
-fn telemetry_config() -> ihb_telemetry::otel::Config {
-    let read = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    };
-
-    ihb_telemetry::otel::Config {
-        service_name: read("OTEL_SERVICE_NAME")
-            .or_else(|| read("MICROSERVICE_ID"))
-            .unwrap_or_else(|| "rest-server".to_string()),
-        log_level: read("LOG_LEVEL").unwrap_or_else(|| "INFO".to_string()),
-        azure_log_level: read("AZURE_LOG_LEVEL").unwrap_or_else(|| "WARN".to_string()),
-        rust_log: read("RUST_LOG"),
-        connection_string: read("APPLICATIONINSIGHTS_CONNECTION_STRING"),
     }
 }

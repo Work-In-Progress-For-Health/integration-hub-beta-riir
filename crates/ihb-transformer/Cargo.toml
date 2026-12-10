@@ -24,9 +24,7 @@ tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync
 tracing.workspace = true
 
 [dev-dependencies]
-ihb-fields.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }
-tokio-test.workspace = true
 
 [lints]
 workspace = true

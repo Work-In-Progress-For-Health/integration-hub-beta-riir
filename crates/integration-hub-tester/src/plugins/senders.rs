@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::Request;
 use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
@@ -13,6 +13,9 @@ use tokio::net::TcpStream;
 
 use super::block_on;
 use crate::plugin::{Outcome, Plugin, Sample, heading, summary_lines, to_er7};
+
+/// Maximum HTTP response body buffered from the SOAP receiver (16 MiB).
+const MAX_RESPONSE_BYTES: usize = 16_777_216;
 
 // `VT`, `FS`, `CR`: `spec/10-senders.md` §3.2; HL7 Appendix C.
 /// MLLP start block (`VT`), written before the payload.
@@ -305,7 +308,8 @@ impl SoapSenderPlugin {
     fn new(path: SoapPath) -> Self {
         let url = std::env::var("SOAP_MOCK_URL")
             .ok()
-            .filter(|value| !value.trim().is_empty())
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
             .unwrap_or_else(|| DEFAULT_MOCK_URL.to_string());
         Self { path, url }
     }
@@ -319,11 +323,9 @@ impl SoapSenderPlugin {
     }
 }
 
-/// `POST` one envelope. `Err` is a connection-level failure, with the hint
-/// of §4.11; an HTTP error status is still `Ok`, because a SOAP fault
-/// rides on a 500 and is the thing being previewed.
-async fn post(url: &str, body: String) -> Result<(u16, String), String> {
-    let uri: hyper::Uri = url.parse().map_err(|e| format!("bad URL: {e}"))?;
+/// Split an HTTP endpoint URL into `(connect_host, port, host_header, path_and_query)`.
+fn parse_http_endpoint(url: &str) -> Result<(String, u16, String, String), String> {
+    let uri: hyper::Uri = url.trim().parse().map_err(|e| format!("bad URL: {e}"))?;
     // Upstream (`soap_sender_plugin._post_to_mock`, tester change after
     // `9e797ac`, Bandit B310): only http and https are accepted, so a typed
     // `file://` or `ftp://` URL is refused rather than opened. Here https is
@@ -341,17 +343,43 @@ async fn post(url: &str, body: String) -> Result<(u16, String), String> {
             ));
         }
     }
-    let host = uri.host().ok_or("the URL names no host")?.to_string();
+    let raw_host = uri.host().ok_or("the URL names no host")?;
+    let connect_host = raw_host
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(raw_host)
+        .to_string();
+    if connect_host.is_empty() {
+        return Err("the URL names no host".to_string());
+    }
     let port = uri.port_u16().unwrap_or(80);
+    let host_header = uri
+        .authority()
+        .map_or_else(|| raw_host.to_string(), |a| a.as_str().to_string());
+    let path_and_query = uri
+        .path_and_query()
+        .map_or_else(|| "/".to_string(), |p| p.as_str().to_string());
+
+    Ok((connect_host, port, host_header, path_and_query))
+}
+
+/// `POST` one envelope. `Err` is a connection-level failure, with the hint
+/// of §4.11; an HTTP error status is still `Ok`, because a SOAP fault
+/// rides on a 500 and is the thing being previewed.
+async fn post(url: &str, body: String) -> Result<(u16, String), String> {
+    let (connect_host, port, host_header, path_and_query) = parse_http_endpoint(url)?;
 
     let refused = |e: &dyn std::fmt::Display| {
         format!("Connection failed - is the SOAP mock receiver running? ({e})")
     };
 
-    let stream = tokio::time::timeout(POST_TIMEOUT, TcpStream::connect((host.as_str(), port)))
-        .await
-        .map_err(|_| "Request timed out after 10 seconds.".to_string())?
-        .map_err(|e| refused(&e))?;
+    let stream = tokio::time::timeout(
+        POST_TIMEOUT,
+        TcpStream::connect((connect_host.as_str(), port)),
+    )
+    .await
+    .map_err(|_| "Request timed out after 10 seconds.".to_string())?
+    .map_err(|e| refused(&e))?;
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .map_err(|e| refused(&e))?;
@@ -362,12 +390,9 @@ async fn post(url: &str, body: String) -> Result<(u16, String), String> {
     let request = Request::builder()
         .method("POST")
         // Origin-form, as HTTP/1.1 servers expect outside a proxy.
-        .uri(
-            uri.path_and_query()
-                .map_or("/", hyper::http::uri::PathAndQuery::as_str),
-        )
+        .uri(&path_and_query)
         .header(hyper::header::CONTENT_TYPE, "text/xml; charset=utf-8")
-        .header(hyper::header::HOST, host)
+        .header(hyper::header::HOST, host_header)
         .body(Full::new(Bytes::from(body)))
         .map_err(|e| e.to_string())?;
 
@@ -377,8 +402,7 @@ async fn post(url: &str, body: String) -> Result<(u16, String), String> {
             .await
             .map_err(|e| e.to_string())?;
         let status = response.status().as_u16();
-        let bytes = response
-            .into_body()
+        let bytes = Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
             .collect()
             .await
             .map_err(|e| e.to_string())?
@@ -486,5 +510,43 @@ impl Plugin for SoapSenderPlugin {
                 })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_http_endpoint_preserves_port_strips_ipv6_brackets_and_checks_scheme() {
+        assert_eq!(
+            parse_http_endpoint("http://[::1]:8080/soap").unwrap(),
+            (
+                "::1".to_string(),
+                8080,
+                "[::1]:8080".to_string(),
+                "/soap".to_string(),
+            )
+        );
+        assert_eq!(
+            parse_http_endpoint("http://127.0.0.1:8080").unwrap(),
+            (
+                "127.0.0.1".to_string(),
+                8080,
+                "127.0.0.1:8080".to_string(),
+                "/".to_string(),
+            )
+        );
+        assert_eq!(
+            parse_http_endpoint("  http://127.0.0.1:8080/soap  ").unwrap(),
+            (
+                "127.0.0.1".to_string(),
+                8080,
+                "127.0.0.1:8080".to_string(),
+                "/soap".to_string(),
+            )
+        );
+        assert!(parse_http_endpoint("https://example/soap").is_err());
+        assert!(parse_http_endpoint("ftp://example/soap").is_err());
     }
 }

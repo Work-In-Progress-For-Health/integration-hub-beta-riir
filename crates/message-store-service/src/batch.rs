@@ -67,7 +67,24 @@ pub fn build_all(batch: &[Incoming]) -> Result<Vec<Record>, String> {
         .map(|message| {
             let body = std::str::from_utf8(&message.body)
                 .map_err(|_| "the message body is not valid UTF-8".to_string())?;
-            build(body).map_err(|error| error.to_string())
+            build(body).map_err(|error| {
+                match &error {
+                    crate::record::RecordError::MissingField {
+                        key,
+                        correlation_id,
+                    } => {
+                        tracing::error!(
+                            correlation_id = %correlation_id,
+                            "Missing required field: {key}"
+                        );
+                    }
+                    crate::record::RecordError::InvalidJson => {
+                        tracing::error!("Invalid JSON in message body");
+                    }
+                    crate::record::RecordError::InvalidTimestamp { .. } => {}
+                }
+                error.to_string()
+            })
         })
         .collect()
 }

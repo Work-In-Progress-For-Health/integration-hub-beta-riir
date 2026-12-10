@@ -152,6 +152,46 @@ pub fn message_store(reader: &Reader) -> MessageStore {
     }
 }
 
+/// Read a strict `Yes`/`No` boolean variable (`spec/12-message-store.md` §5.5,
+/// `spec/10-senders.md` §7.6).
+///
+/// Unlike [`Reader::lenient_bool_or`] (which follows
+/// `spec/02-configuration.md` §1.5: "any non-blank value other than
+/// `false`/`0`/`no`/`off` is true"), TLS and certificate-trust settings use a
+/// strict `Yes`/`No` grammar (`yes`, `true`, `1` for `true`; `no`, `false`,
+/// `0` for `false`, case-insensitive). Any other non-blank value records an
+/// error on `reader` and returns `default`, so a typo such as `Ues` fails
+/// startup instead of silently enabling certificate trust.
+///
+/// # Examples
+///
+/// ```
+/// use ihb_config::{Reader, yes_or_no};
+///
+/// let mut ok = Reader::from_pairs([("SQL_ENCRYPT", "Yes"), ("SQL_TRUST_SERVER_CERTIFICATE", "0")]);
+/// assert!(yes_or_no(&mut ok, "SQL_ENCRYPT", true));
+/// assert!(!yes_or_no(&mut ok, "SQL_TRUST_SERVER_CERTIFICATE", true));
+/// assert!(ok.finish().is_ok());
+///
+/// let mut bad = Reader::from_pairs([("SQL_TRUST_SERVER_CERTIFICATE", "Ues")]);
+/// assert!(!yes_or_no(&mut bad, "SQL_TRUST_SERVER_CERTIFICATE", false));
+/// assert!(bad.finish().is_err());
+/// ```
+#[must_use]
+pub fn yes_or_no(reader: &mut Reader, name: &str, default: bool) -> bool {
+    let Some(value) = reader.raw(name).map(str::to_string) else {
+        return default;
+    };
+    match value.to_ascii_lowercase().as_str() {
+        "yes" | "true" | "1" => true,
+        "no" | "false" | "0" => false,
+        _ => {
+            reader.invalid(name, "Yes or No", value);
+            default
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,5 +306,44 @@ mod tests {
             ["245", "212", "192", "224"]
         );
         assert_eq!(parse_csv(Some(" , , ")), [] as [std::string::String; 0]);
+    }
+
+    #[test]
+    fn yes_or_no_accepts_strict_spellings_and_rejects_typos() {
+        // spec/12-message-store.md §5.5, spec/10-senders.md §7.6
+        let mut absent = Reader::from_pairs([("SQL_ENCRYPT", "   ")]);
+        assert!(yes_or_no(&mut absent, "SQL_ENCRYPT", true));
+        assert!(!yes_or_no(
+            &mut absent,
+            "SQL_TRUST_SERVER_CERTIFICATE",
+            false
+        ));
+        assert!(absent.finish().is_ok());
+
+        for value in ["yes", "YES", "true", "TRUE", "1"] {
+            let mut reader = Reader::from_pairs([("SQL_ENCRYPT", value)]);
+            assert!(yes_or_no(&mut reader, "SQL_ENCRYPT", false), "{value}");
+            assert!(reader.finish().is_ok(), "{value}");
+        }
+
+        for value in ["no", "NO", "false", "FALSE", "0"] {
+            let mut reader = Reader::from_pairs([("SQL_ENCRYPT", value)]);
+            assert!(!yes_or_no(&mut reader, "SQL_ENCRYPT", true), "{value}");
+            assert!(reader.finish().is_ok(), "{value}");
+        }
+
+        for value in ["Ues", "off", "enabled"] {
+            let mut reader = Reader::from_pairs([("SQL_TRUST_SERVER_CERTIFICATE", value)]);
+            assert!(!yes_or_no(
+                &mut reader,
+                "SQL_TRUST_SERVER_CERTIFICATE",
+                false
+            ));
+            let error = reader.finish().unwrap_err().to_string();
+            assert!(
+                error.contains("SQL_TRUST_SERVER_CERTIFICATE") && error.contains("Yes or No"),
+                "{error}"
+            );
+        }
     }
 }

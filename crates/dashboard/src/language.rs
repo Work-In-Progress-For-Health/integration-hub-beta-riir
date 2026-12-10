@@ -108,40 +108,31 @@ pub fn safe_redirect(referer: Option<&str>) -> String {
         return "/".to_string();
     };
 
-    // Drop any scheme, then any authority. What is left is a path.
-    let without_scheme = referer
+    // Drop any scheme (`scheme://`) or protocol-relative prefix (`//`), then
+    // the authority before the first `/`. What is left is a path.
+    let authority_and_path = referer
         .split_once("://")
-        .map_or(referer.as_str(), |(_, rest)| rest);
+        .filter(|(scheme, _)| !scheme.is_empty() && !scheme.contains(['/', '?', '#']))
+        .map(|(_, rest)| rest)
+        .or_else(|| referer.strip_prefix("//"));
 
-    // A protocol-relative reference (`//host/path`) has no scheme but does
-    // have an authority, and it is the form that most often gets through a
-    // "starts with /" check.
-    let after_authority = if without_scheme.len() == referer.len() {
-        // No scheme was present.
-        without_scheme.strip_prefix("//").map_or_else(
-            || without_scheme.to_string(),
-            |rest| {
-                rest.split_once('/')
-                    .map_or_else(|| "/".to_string(), |(_, path)| format!("/{path}"))
-            },
-        )
-    } else {
-        // A scheme was present, so everything up to the next `/` is the
-        // host.
-        without_scheme
-            .split_once('/')
-            .map_or_else(|| "/".to_string(), |(_, path)| format!("/{path}"))
-    };
+    let after_authority = authority_and_path.map_or_else(
+        || referer.clone(),
+        |rest| {
+            rest.split_once('/')
+                .map_or_else(|| "/".to_string(), |(_, path)| format!("/{path}"))
+        },
+    );
 
     // Strip a fragment, which never reaches a server anyway, and refuse an
-    // empty result.
-    let path = after_authority.split('#').next().unwrap_or("/").to_string();
+    // empty result or any remaining protocol-relative prefix (`//`).
+    let path = after_authority.split('#').next().unwrap_or("/");
 
-    if path.is_empty() || !path.starts_with('/') {
+    if path.is_empty() || !path.starts_with('/') || path.starts_with("//") {
         return "/".to_string();
     }
 
-    path
+    path.to_string()
 }
 
 #[cfg(test)]
@@ -194,6 +185,9 @@ mod tests {
             "https://evil.example/steal",
             "http://evil.example/steal",
             "//evil.example/steal",
+            "https://dash.example//evil.example/steal",
+            "////evil.example/steal",
+            "/\\evil.example//evil.example",
             // The one a "starts with /" check lets through: some browsers
             // resolve this as a network-path reference.
             "/\\evil.example",
@@ -245,6 +239,16 @@ mod tests {
         assert_eq!(
             safe_redirect(Some("https://dash.example/messages?workflow_id=phw-to-mpi")),
             "/messages?workflow_id=phw-to-mpi"
+        );
+        // A scheme-like substring inside the query parameter must not be
+        // treated as the URL scheme.
+        assert_eq!(
+            safe_redirect(Some("/exceptions?url=https://foo/bar")),
+            "/exceptions?url=https://foo/bar"
+        );
+        assert_eq!(
+            safe_redirect(Some("https://dash.example/exceptions?url=https://foo/bar")),
+            "/exceptions?url=https://foo/bar"
         );
     }
 }

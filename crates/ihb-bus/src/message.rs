@@ -112,6 +112,8 @@ impl Outgoing {
 pub struct Incoming {
     /// The payload.
     pub body: Vec<u8>,
+    /// Structural reason the broker body could not be read as bytes, if any.
+    pub body_error: Option<String>,
     /// The Service Bus message id, when the sender set one.
     pub message_id: Option<String>,
     /// The session it arrived on.
@@ -143,6 +145,8 @@ pub struct Incoming {
 pub struct Peeked {
     /// The payload.
     pub body: Vec<u8>,
+    /// Structural reason the broker body could not be read as bytes, if any.
+    pub body_error: Option<String>,
     /// The broker's sequence number, which is how §5.1 addresses a message.
     pub sequence: i64,
     /// When the broker enqueued it, in RFC 3339.
@@ -151,7 +155,8 @@ pub struct Peeked {
     pub message_id: Option<String>,
     /// The session it is on.
     pub session_id: Option<String>,
-    /// The application properties, string-valued only, as [`Incoming`].
+    /// The application properties, all non-null values stringified for BusWatch
+    /// (`spec/03-message-bus.md` §4.2).
     pub properties: Properties,
     /// How many times it has been delivered.
     pub delivery_count: Option<u32>,
@@ -165,7 +170,7 @@ pub struct Peeked {
 }
 
 impl Peeked {
-    /// The body as text, when it is valid UTF-8.
+    /// The body as text, when readable and valid UTF-8.
     ///
     /// # Examples
     ///
@@ -174,6 +179,7 @@ impl Peeked {
     /// # use ihb_bus::metadata::Properties;
     /// let peeked = Peeked {
     ///     body: b"MSH|^~\\&|252".to_vec(),
+    ///     body_error: None,
     ///     sequence: 7,
     ///     enqueued_at: "2026-08-21T09:15:00Z".to_string(),
     ///     message_id: None,
@@ -189,18 +195,25 @@ impl Peeked {
     /// ```
     #[must_use]
     pub fn text(&self) -> Option<String> {
+        if self.body_error.is_some() {
+            return None;
+        }
         String::from_utf8(self.body.clone()).ok()
     }
 }
 
 impl Incoming {
-    /// The body as text, when it is valid UTF-8.
+    /// The body as text, when readable and valid UTF-8.
     ///
     /// Copies the body, so call it once per message rather than per field.
-    /// `None` means a non-UTF-8 payload, which the caller must reject rather
-    /// than lossily decode (`spec/index.md` §0.6).
+    /// `None` means either a broker body extraction error or a non-UTF-8
+    /// payload, which the caller must reject rather than lossily decode
+    /// (`spec/index.md` §0.6).
     #[must_use]
     pub fn text(&self) -> Option<String> {
+        if self.body_error.is_some() {
+            return None;
+        }
         String::from_utf8(self.body.clone()).ok()
     }
 
@@ -218,6 +231,7 @@ impl Incoming {
     ///
     /// let mut message = Incoming {
     ///     body: b"x".to_vec(),
+    ///     body_error: None,
     ///     message_id: None,
     ///     session_id: None,
     ///     properties: Properties::new(),
@@ -288,6 +302,7 @@ mod tests {
     fn incoming(delivery_count: Option<u32>) -> Incoming {
         Incoming {
             body: b"MSH|^~\\&|252".to_vec(),
+            body_error: None,
             message_id: Some("MSG1".into()),
             session_id: Some("phw-to-mpi".into()),
             properties: Properties::new(),
@@ -324,6 +339,10 @@ mod tests {
         let mut message = incoming(None);
         message.body = vec![0xff, 0xfe];
         assert_eq!(message.text(), None);
+
+        let mut errored = incoming(None);
+        errored.body_error = Some("AMQP body could not be read as binary data".to_string());
+        assert_eq!(errored.text(), None);
     }
 
     #[test]

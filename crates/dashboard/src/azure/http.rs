@@ -20,7 +20,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
 use hyper::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HOST};
 use hyper::{Request, Uri};
@@ -94,6 +94,46 @@ impl std::fmt::Debug for HttpsClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpsClient").finish_non_exhaustive()
     }
+}
+
+/// Maximum Azure response body size accepted (16 MiB).
+const MAX_RESPONSE_BYTES: usize = 16_777_216;
+
+/// Split an Azure HTTPS URL into `(connect_host, port, host_header, path_and_query)`.
+fn parse_https_target(url: &str) -> Result<(String, u16, String, String), HttpError> {
+    let uri: Uri = url.parse().map_err(|e| HttpError::Url(format!("{e}")))?;
+    let raw_host = uri
+        .host()
+        .ok_or_else(|| HttpError::Url("no host".to_string()))?;
+
+    // §4.7 — HTTPS only. A plaintext URL here would send a bearer token
+    // for the whole subscription over the network in the clear, so this
+    // is a refusal rather than a downgrade.
+    if uri.scheme_str() != Some("https") {
+        return Err(HttpError::Url(format!(
+            "{raw_host} was reached over {}; Azure endpoints must be https \
+             (spec/15-dashboard.md §4.7)",
+            uri.scheme_str().unwrap_or("no scheme")
+        )));
+    }
+
+    let connect_host = raw_host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(raw_host)
+        .to_string();
+    if connect_host.is_empty() {
+        return Err(HttpError::Url("no host".to_string()));
+    }
+    let port = uri.port_u16().unwrap_or(443);
+    let host_header = uri
+        .authority()
+        .map_or_else(|| raw_host.to_string(), |a| a.as_str().to_string());
+    let path_and_query = uri
+        .path_and_query()
+        .map_or_else(|| "/".to_string(), |p| p.as_str().to_string());
+
+    Ok((connect_host, port, host_header, path_and_query))
 }
 
 impl HttpsClient {
@@ -282,31 +322,15 @@ impl HttpsClient {
         body: Option<(&str, String)>,
         headers: &[(&str, &str)],
     ) -> Result<serde_json::Value, HttpError> {
-        let uri: Uri = url.parse().map_err(|e| HttpError::Url(format!("{e}")))?;
-        let host = uri
-            .host()
-            .ok_or_else(|| HttpError::Url("no host".to_string()))?
-            .to_string();
+        let (connect_host, port, host_header, path_and_query) = parse_https_target(url)?;
 
-        // §4.7 — HTTPS only. A plaintext URL here would send a bearer token
-        // for the whole subscription over the network in the clear, so this
-        // is a refusal rather than a downgrade.
-        if uri.scheme_str() != Some("https") {
-            return Err(HttpError::Url(format!(
-                "{host} was reached over {}; Azure endpoints must be https \
-                 (spec/15-dashboard.md §4.7)",
-                uri.scheme_str().unwrap_or("no scheme")
-            )));
-        }
-
-        let port = uri.port_u16().unwrap_or(443);
-
-        let tcp = TcpStream::connect((host.as_str(), port))
+        let tcp = TcpStream::connect((connect_host.as_str(), port))
             .await
             .map_err(|e| HttpError::Connect(e.to_string()))?;
 
-        let server_name = ServerName::try_from(host.clone())
-            .map_err(|e| HttpError::Url(format!("{host} is not a valid server name: {e}")))?;
+        let server_name = ServerName::try_from(connect_host.clone()).map_err(|e| {
+            HttpError::Url(format!("{connect_host} is not a valid server name: {e}"))
+        })?;
 
         let stream = TlsConnector::from(Arc::clone(&self.tls))
             .connect(server_name, tcp)
@@ -323,8 +347,8 @@ impl HttpsClient {
 
         let mut builder = Request::builder()
             .method(method.as_str())
-            .uri(url)
-            .header(HOST, host)
+            .uri(&path_and_query)
+            .header(HOST, host_header)
             .header(ACCEPT, "application/json");
 
         if let Some(token) = token {
@@ -348,8 +372,7 @@ impl HttpsClient {
             .map_err(|e| HttpError::Connect(e.to_string()))?;
 
         let status = response.status().as_u16();
-        let collected = response
-            .into_body()
+        let collected = Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
             .collect()
             .await
             .map_err(|e| HttpError::Body(e.to_string()))?
@@ -486,5 +509,34 @@ mod tests {
         assert_eq!(Method::Get.as_str(), "GET");
         assert_eq!(Method::Post.as_str(), "POST");
         assert_eq!(Method::Delete.as_str(), "DELETE");
+    }
+
+    #[test]
+    fn https_targets_use_origin_form_preserve_port_and_strip_ipv6_brackets() {
+        assert_eq!(
+            parse_https_target(
+                "https://management.azure.com/subscriptions/x?api-version=2024-03-01"
+            )
+            .unwrap(),
+            (
+                "management.azure.com".to_string(),
+                443,
+                "management.azure.com".to_string(),
+                "/subscriptions/x?api-version=2024-03-01".to_string(),
+            )
+        );
+        assert_eq!(
+            parse_https_target("https://[::1]:8443/dbs/a").unwrap(),
+            (
+                "::1".to_string(),
+                8443,
+                "[::1]:8443".to_string(),
+                "/dbs/a".to_string(),
+            )
+        );
+        assert!(matches!(
+            parse_https_target("http://management.azure.com/x"),
+            Err(HttpError::Url(m)) if m.contains("must be https")
+        ));
     }
 }

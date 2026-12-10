@@ -79,6 +79,12 @@ fn an_accepting_receiver_is_ok_and_gets_the_real_envelope() {
     );
     drop(rt); // `run` makes its own runtime; the listener lives on its thread.
 
+    let authority = url
+        .strip_prefix("http://")
+        .unwrap()
+        .strip_suffix("/soap")
+        .unwrap()
+        .to_string();
     let outcome = SoapSenderPlugin::queue().with_url(url).run(A01).unwrap();
     let posted = server.join().unwrap();
 
@@ -88,7 +94,13 @@ fn an_accepting_receiver_is_ok_and_gets_the_real_envelope() {
         "{}",
         outcome.summary
     );
-    assert!(posted.starts_with("POST /soap"), "{posted}");
+    assert!(posted.starts_with("POST /soap HTTP/1.1\r\n"), "{posted}");
+    assert!(
+        posted
+            .lines()
+            .any(|line| line.eq_ignore_ascii_case(&format!("host: {authority}"))),
+        "expected Host: {authority} in {posted}"
+    );
     assert!(
         posted
             .to_lowercase()

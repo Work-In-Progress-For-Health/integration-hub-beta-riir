@@ -101,21 +101,10 @@ pub async fn run(default_service: &str) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let service = std::env::var("OTEL_SERVICE_NAME")
-        .or_else(|_| std::env::var("MICROSERVICE_ID"))
-        .unwrap_or_else(|_| default_service.to_string());
-    let telemetry = ihb_telemetry::otel::configure(&ihb_telemetry::otel::Config {
-        service_name: service,
-        // Transformers default to ERROR (`spec/02-configuration.md` §5).
-        log_level: env_or("LOG_LEVEL", "ERROR"),
-        azure_log_level: env_or("AZURE_LOG_LEVEL", "WARN"),
-        rust_log: std::env::var("RUST_LOG")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-        connection_string: std::env::var("APPLICATIONINSIGHTS_CONNECTION_STRING")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-    });
+    let telemetry = ihb_telemetry::otel::configure(&ihb_telemetry::otel::Config::from_env(
+        default_service,
+        "ERROR",
+    ));
 
     // `spec/18-deployment.md` §4.3.
     if !ihb_tls::startup_check() {
@@ -214,15 +203,6 @@ pub async fn run(default_service: &str) -> ExitCode {
     health.stop().await;
     tracing::info!("LIMS WRRS transformer stopped");
     ExitCode::SUCCESS
-}
-
-/// An environment variable, or `default` when unset or blank.
-fn env_or(name: &str, default: &str) -> String {
-    std::env::var(name)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| default.to_string())
 }
 
 /// The subscription receiver, with a session when one is configured.

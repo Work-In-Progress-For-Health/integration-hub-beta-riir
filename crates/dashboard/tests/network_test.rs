@@ -299,3 +299,120 @@ async fn a_bad_target_on_history_is_refused_for_read_and_delete() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{target}");
     }
 }
+
+#[tokio::test]
+async fn csv_import_refuses_empty_oversized_and_non_utf8_bodies_and_reports_write_failure() {
+    // spec/15-dashboard.md §10.4.8.
+    let app = app(InMemory::new());
+
+    let (status, body) = app
+        .send(
+            "POST",
+            "/api/network-test/sources/import",
+            Some("text/csv"),
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("No CSV file uploaded."), "{body}");
+
+    let (status, body) = app
+        .send(
+            "POST",
+            "/api/network-test/sources/import",
+            Some("text/csv"),
+            vec![b'a'; 1_000_001],
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("CSV file is too large."), "{body}");
+
+    let (status, body) = app
+        .send(
+            "POST",
+            "/api/network-test/sources/import",
+            Some("text/csv"),
+            vec![0xff, 0xfe],
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("CSV file must be UTF-8 encoded."), "{body}");
+
+    let store = InMemory::new();
+    store.fail_writes("throttled");
+    let failing = common::app(store);
+    let (status, body) = failing
+        .send(
+            "POST",
+            "/api/network-test/sources/import",
+            Some("text/csv"),
+            b"description,url,port\nPHW,phw.example,2575\n".to_vec(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+}
+
+#[tokio::test]
+async fn history_and_list_join_descriptions_and_delete_without_a_socket() {
+    // spec/15-dashboard.md §10.4.4.
+    use dashboard::alarm::documents::NETWORK_TEST_HISTORY;
+    use dashboard::alarm::store::AlarmStore;
+
+    let store = InMemory::new();
+    store
+        .upsert_document(
+            dashboard::network_test::PARTITION,
+            "history:example.org:2575",
+            NETWORK_TEST_HISTORY,
+            &serde_json::json!({
+                "host": "example.org",
+                "port": 2575,
+                "samples": [{"timestamp": 100.0, "success": true}]
+            }),
+        )
+        .await
+        .unwrap();
+    let app = app(store);
+
+    let (status, _) = app
+        .json_request(
+            "POST",
+            "/api/network-test/sources",
+            &serde_json::json!({"description": "Example MLLP", "url": "EXAMPLE.ORG", "port": 2575}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, history) = app
+        .get_json("/api/network-test/history?host=example.org&port=2575")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{history}");
+    assert_eq!(history["samples"].as_array().unwrap().len(), 1);
+
+    let (status, list) = app.get_json("/api/network-test/list").await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["endpoints"][0]["description"], "Example MLLP");
+
+    let (status, deleted) = app
+        .send(
+            "DELETE",
+            "/api/network-test/history?host=example.org&port=2575",
+            None,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    let deleted_json: serde_json::Value = serde_json::from_str(&deleted).unwrap();
+    assert_eq!(deleted_json["deleted"], true);
+
+    for (method, path) in [
+        ("POST", "/api/network-test/sources"),
+        ("PUT", "/api/network-test/sources/x"),
+    ] {
+        let (status, body) = app
+            .json_request(method, path, &serde_json::json!([1]))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}: {body}");
+        assert_eq!(body["error"], "JSON body must be an object");
+    }
+}

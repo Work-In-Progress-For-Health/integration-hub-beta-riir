@@ -38,7 +38,10 @@ where
         }
     };
 
-    let telemetry = ihb_telemetry::otel::configure(&telemetry_config(default_service));
+    let telemetry = ihb_telemetry::otel::configure(&ihb_telemetry::otel::Config::from_env(
+        default_service,
+        "ERROR",
+    ));
 
     // `spec/18-deployment.md` §4.3 — a configured CA bundle that cannot be
     // used stops the service here, rather than becoming a TLS failure in
@@ -306,6 +309,13 @@ async fn session_loop<D: Delivery>(state: SessionLoop<'_, D>) -> bool {
             return true;
         }
 
+        if ended_because == LoopEnd::RebuildNeeded
+            && let Err(error) = bus.rebuild().await
+        {
+            tracing::error!(%error, "could not rebuild the Service Bus connection");
+            return false;
+        }
+
         let Some(fresh) = open_receiver(bus, config, watcher).await else {
             tracing::error!(
                 entity = %config.ingress.entity(),
@@ -362,9 +372,111 @@ enum LoopEnd {
     Stopped,
     /// The session lock is gone; the receiver must be reopened.
     SessionLost,
+    /// The AMQP connection or link broke; rebuild the bus before reopening.
+    RebuildNeeded,
     /// Permanent Service Bus errors repeated; the health check must close
     /// (`spec/03-message-bus.md` §5.3.2).
     Unhealthy,
+}
+
+/// Abstracts message settlement for testability against [`LiveReceiver`] and [`ihb_bus::fake::FakeBus`].
+trait MessageSettler {
+    /// Complete or abandon one received message.
+    fn settle(
+        &self,
+        message: &ihb_bus::message::Incoming,
+        outcome: Disposition,
+    ) -> impl std::future::Future<Output = Result<(), ihb_bus::BusError>> + Send;
+
+    /// Dead-letter one received message.
+    fn dead_letter(
+        &self,
+        message: &ihb_bus::message::Incoming,
+        reason: &str,
+        description: &str,
+    ) -> impl std::future::Future<Output = Result<(), ihb_bus::BusError>> + Send;
+}
+
+impl MessageSettler for LiveReceiver {
+    fn settle(
+        &self,
+        message: &ihb_bus::message::Incoming,
+        outcome: Disposition,
+    ) -> impl std::future::Future<Output = Result<(), ihb_bus::BusError>> + Send {
+        Self::settle(self, message, outcome)
+    }
+
+    fn dead_letter(
+        &self,
+        message: &ihb_bus::message::Incoming,
+        reason: &str,
+        description: &str,
+    ) -> impl std::future::Future<Output = Result<(), ihb_bus::BusError>> + Send {
+        Self::dead_letter(self, message, reason, description)
+    }
+}
+
+/// Process and settle one batch in order, abandoning every trailing unattempted
+/// message whenever an earlier message was not delivered (`spec/03-message-bus.md` §5.2.2).
+async fn process_and_settle_batch<D, S, R>(
+    delivery: &mut D,
+    throttle: &mut Throttle,
+    context: &Context<'_, S>,
+    metrics: &Metrics,
+    settler: &R,
+    received: &[ihb_bus::message::Incoming],
+) -> Option<LoopEnd>
+where
+    D: Delivery,
+    S: ihb_bus::sink::MessageSink,
+    R: MessageSettler + Sync,
+{
+    let mut rebuild_needed = false;
+    for (index, message) in received.iter().enumerate() {
+        metrics.message_received();
+
+        let settlement = process_one(delivery, message, throttle, context).await;
+
+        // §1.1 — a message that was not positively acknowledged is abandoned,
+        // never completed. The one exception is an `AR`, which is dead-lettered
+        // (`spec/10-senders.md` §3.7.1): moved aside for escalation, not discarded.
+        let result = match &settlement {
+            Settlement::Delivered => settler.settle(message, Disposition::Accepted).await,
+            Settlement::Retry => settler.settle(message, Disposition::Deferred).await,
+            Settlement::DeadLetter {
+                reason,
+                description,
+            } => settler.dead_letter(message, reason, description).await,
+        };
+        if let Err(error) = result {
+            tracing::error!(%error, "could not settle a message");
+            if error.needs_rebuild() {
+                rebuild_needed = true;
+            }
+        }
+
+        if !settlement.is_delivered() {
+            // Order within a session is the contract (`spec/01-architecture.md` §6.2):
+            // abandon every trailing unattempted message behind this failure.
+            let next_index = index.checked_add(1).unwrap_or(received.len());
+            let trailing = received.get(next_index..).unwrap_or(&[]);
+            tracing::warn!(
+                remaining = trailing.len(),
+                "abandoning the rest of the batch behind an undelivered message"
+            );
+            for pending in trailing {
+                if let Err(error) = settler.settle(pending, Disposition::Deferred).await {
+                    tracing::error!(%error, "could not abandon trailing message behind failure");
+                    if error.needs_rebuild() {
+                        rebuild_needed = true;
+                    }
+                }
+            }
+            break;
+        }
+    }
+
+    rebuild_needed.then_some(LoopEnd::RebuildNeeded)
 }
 
 /// Receive and deliver until shutdown, or until the session is lost.
@@ -410,6 +522,10 @@ async fn receive_loop<D: Delivery>(state: Loop<'_, D>) -> LoopEnd {
                 tracing::warn!(%error, "the session was lost; reopening the receiver");
                 return LoopEnd::SessionLost;
             }
+            Err(error) if error.needs_rebuild() => {
+                tracing::warn!(%error, "Service Bus connection needs rebuild; reopening receiver");
+                return LoopEnd::RebuildNeeded;
+            }
             Err(error) => {
                 tracing::error!(%error, "receive failed");
                 if permanent.failed(&error) {
@@ -428,41 +544,17 @@ async fn receive_loop<D: Delivery>(state: Loop<'_, D>) -> LoopEnd {
         backoff.succeeded();
         permanent.succeeded();
 
-        for message in &received {
-            state.metrics.message_received();
-
-            let settlement = process_one(state.delivery, message, state.throttle, &context).await;
-
-            // §1.1 — a message that was not positively acknowledged is
-            // abandoned, never completed. The one exception is an `AR`,
-            // which is dead-lettered (`spec/10-senders.md` §3.7.1): it is
-            // moved aside for escalation, not discarded.
-            let result = match &settlement {
-                Settlement::Delivered => {
-                    state.receiver.settle(message, Disposition::Accepted).await
-                }
-                Settlement::Retry => state.receiver.settle(message, Disposition::Deferred).await,
-                Settlement::DeadLetter {
-                    reason,
-                    description,
-                } => {
-                    state
-                        .receiver
-                        .dead_letter(message, reason, description)
-                        .await
-                }
-            };
-            if let Err(error) = result {
-                tracing::error!(%error, "could not settle a message");
-            }
-
-            if !settlement.is_delivered() {
-                // Order within a session is the contract
-                // (`spec/01-architecture.md` §6.2), so the rest of the
-                // batch waits for the redelivery of this one.
-                tracing::warn!("abandoning the rest of the batch behind an undelivered message");
-                break;
-            }
+        if let Some(end) = process_and_settle_batch(
+            state.delivery,
+            state.throttle,
+            &context,
+            state.metrics,
+            state.receiver,
+            &received,
+        )
+        .await
+        {
+            return end;
         }
     }
 
@@ -515,29 +607,134 @@ async fn open(
     Some((receiver, store))
 }
 
-/// Telemetry configuration, read straight from the environment.
-///
-/// Read from the environment directly rather than from [`Config`], so
-/// telemetry set-up does not depend on the rest of the configuration
-/// parsing cleanly. The default log level is the senders' `ERROR`
-/// (`spec/02-configuration.md` §6.1).
-fn telemetry_config(default_service: &str) -> ihb_telemetry::otel::Config {
-    let read = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    };
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
 
-    ihb_telemetry::otel::Config {
-        service_name: read("OTEL_SERVICE_NAME")
-            .or_else(|| read("MICROSERVICE_ID"))
-            .unwrap_or_else(|| default_service.to_string()),
-        // `spec/02-configuration.md` §6.1 — the senders' default, unlike
-        // the servers' INFO.
-        log_level: read("LOG_LEVEL").unwrap_or_else(|| "ERROR".to_string()),
-        azure_log_level: read("AZURE_LOG_LEVEL").unwrap_or_else(|| "WARN".to_string()),
-        rust_log: read("RUST_LOG"),
-        connection_string: read("APPLICATIONINSIGHTS_CONNECTION_STRING"),
+    use ihb_bus::fake::{FakeBus, FakeSender};
+    use ihb_bus::message::Outgoing;
+
+    use super::*;
+    use crate::pipeline::{DeliveryError, NackClass, Verdict};
+
+    impl MessageSettler for FakeBus {
+        fn settle(
+            &self,
+            message: &ihb_bus::message::Incoming,
+            outcome: Disposition,
+        ) -> impl std::future::Future<Output = Result<(), ihb_bus::BusError>> + Send {
+            std::future::ready(Self::settle(self, message, outcome))
+        }
+
+        fn dead_letter(
+            &self,
+            message: &ihb_bus::message::Incoming,
+            _reason: &str,
+            _description: &str,
+        ) -> impl std::future::Future<Output = Result<(), ihb_bus::BusError>> + Send {
+            std::future::ready(Self::dead_letter(self, message))
+        }
+    }
+
+    struct ScriptedDelivery {
+        outcomes: VecDeque<Result<Verdict, DeliveryError>>,
+        calls: usize,
+    }
+
+    impl Delivery for ScriptedDelivery {
+        #[allow(clippy::unused_async_trait_impl, reason = "a fake answers at once")]
+        async fn deliver(&mut self, _message: &str) -> Result<Verdict, DeliveryError> {
+            self.calls += 1;
+            self.outcomes
+                .pop_front()
+                .expect("unexpected extra delivery call")
+        }
+    }
+
+    const MSG: &str = "MSH|^~\\&|A|B|C|D|20250505||ADT^A31|M1|P|2.5";
+
+    async fn run_batch_test(first: Result<Verdict, DeliveryError>) -> (FakeBus, usize) {
+        let bus = FakeBus::new();
+        for id in ["1", "2", "3"] {
+            bus.send(
+                "in",
+                Outgoing::new(MSG).with_message_id(id).with_session("s1"),
+            )
+            .unwrap();
+        }
+        let received = bus.receive("in", 3);
+        let mut delivery = ScriptedDelivery {
+            outcomes: VecDeque::from([first]),
+            calls: 0,
+        };
+        let events = EventLogger::new("wf", "ms");
+        let metrics = Metrics::new("wf", "ms", "PHW", "MPI");
+        let store: FakeSender = bus.sender("store");
+        let context = Context {
+            store: Some(&store),
+            store_session_id: "s1".to_string(),
+            microservice_id: "ms".to_string(),
+            peer_service: "MPI".to_string(),
+            events: &events,
+            metrics: &metrics,
+        };
+        let mut throttle = Throttle::per_minute(None).unwrap();
+        let end = process_and_settle_batch(
+            &mut delivery,
+            &mut throttle,
+            &context,
+            &metrics,
+            &bus,
+            &received,
+        )
+        .await;
+        assert!(end.is_none());
+        (bus, delivery.calls)
+    }
+
+    #[tokio::test]
+    async fn trailing_messages_are_abandoned_on_retry_failure() {
+        // spec/03-message-bus.md §5.2.2 — first message retries; trailing 2 & 3 are deferred.
+        let (bus, calls) = run_batch_test(Err(DeliveryError::Connection("down".into()))).await;
+        assert_eq!(calls, 1, "trailing messages must not be attempted");
+        assert_eq!(bus.in_flight("in"), Vec::new());
+        let pending = bus.pending("in");
+        assert_eq!(pending.len(), 3);
+        let pending_ids: Vec<_> = pending
+            .iter()
+            .filter_map(|m| m.message_id.as_deref())
+            .collect();
+        assert!(pending_ids.contains(&"1"));
+        assert!(pending_ids.contains(&"2"));
+        assert!(pending_ids.contains(&"3"));
+        for msg in &pending {
+            assert_eq!(msg.delivery_count, Some(2));
+        }
+    }
+
+    #[tokio::test]
+    async fn trailing_messages_are_abandoned_on_dead_letter_failure() {
+        // spec/03-message-bus.md §5.2.2 — first message dead-letters; trailing 2 & 3 are deferred.
+        let nack = Verdict::Nack {
+            class: NackClass::Reject,
+            code: Some("AR".into()),
+            reason: "rejected".into(),
+            acknowledgement: "MSA|AR|M1".into(),
+        };
+        let (bus, calls) = run_batch_test(Ok(nack)).await;
+        assert_eq!(calls, 1, "trailing messages must not be attempted");
+        assert_eq!(bus.in_flight("in"), Vec::new());
+        assert_eq!(bus.dead_lettered("in").len(), 1);
+        let pending = bus.pending("in");
+        assert_eq!(pending.len(), 2);
+        let pending_ids: Vec<_> = pending
+            .iter()
+            .filter_map(|m| m.message_id.as_deref())
+            .collect();
+        assert!(pending_ids.contains(&"2"));
+        assert!(pending_ids.contains(&"3"));
+        for msg in &pending {
+            assert_eq!(msg.delivery_count, Some(2));
+        }
     }
 }

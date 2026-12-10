@@ -83,6 +83,7 @@ fn sender(mock: &Mock) -> SoapClient {
         url: mock.url.clone(),
         timeout: Duration::from_secs(5),
         api_key: None,
+        client_cert_path: None,
     })
 }
 

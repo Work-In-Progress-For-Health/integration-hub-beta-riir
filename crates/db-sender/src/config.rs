@@ -4,7 +4,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use ihb_config::{ConfigErrors, Reader, Secret};
+use ihb_config::{ConfigErrors, Reader, Secret, yes_or_no};
 
 /// What the service does with a message (`§7.6`, `§7.8`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,24 +356,6 @@ fn read_procedure_type(reader: &mut Reader) -> ProcedureType {
                 raw,
             );
             ProcedureType::QueueMessage
-        }
-    }
-}
-
-/// A `Yes`/`No` variable, strictly (`spec/12-message-store.md` §5.5).
-///
-/// Not the lenient boolean of `spec/02-configuration.md` §1.5: a typo like
-/// `Ues` must not silently enable certificate trust.
-fn yes_or_no(reader: &mut Reader, name: &str, default: bool) -> bool {
-    let Some(value) = reader.raw(name).map(str::to_string) else {
-        return default;
-    };
-    match value.to_ascii_lowercase().as_str() {
-        "yes" | "true" | "1" => true,
-        "no" | "false" | "0" => false,
-        _ => {
-            reader.invalid(name, "Yes or No", value);
-            default
         }
     }
 }

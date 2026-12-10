@@ -152,11 +152,14 @@ trailing pipes exist so a SQL `LIKE '%|108|%'` cannot match inside `|1088|`.
 This MUST be reproduced exactly, including the empty-list case.
 
 §4.2 **Reading metadata.** Values arrive as AMQP-typed values. A reader MUST
-decode `bytes` as UTF-8 and stringify everything else. A property whose
-value is an integer, float, bool or null MUST be **excluded** from the
-carrier handed to the trace-context extractor, because it is not a valid
-propagation header and the W3C propagator will fail on it
-(`message_receiver_client.py :: _invoke_with_trace_context`).
+decode `bytes` as UTF-8 and stringify textual, symbol, char, UUID and timestamp
+values (`decode_properties`). A property whose value is an integer, float, bool,
+decimal, non-UTF-8 binary or null MUST be **excluded** from the carrier handed to
+the trace-context extractor, because it is not a valid propagation header and the
+W3C propagator will fail on it
+(`message_receiver_client.py :: _invoke_with_trace_context`). For BusWatch's
+non-destructive peek (§5.4a), all non-null application properties MUST be
+stringified so operators can inspect numeric and boolean flags alongside strings.
 
 §4.3 **Missing metadata.** When a log line reports metadata, an absent value
 renders as the literal `N/A` (`metadata_utils.py :: NA`). When a correlation
@@ -174,7 +177,11 @@ logged as the string `N/A`
 processing succeeded.
 
 §5.1.2 The maximum wait for a receive is **60 seconds**
-(`MAX_WAIT_TIME_SECONDS`). An empty result is not an error.
+(`MAX_WAIT_TIME_SECONDS`). An empty result is not an error. For a **session**
+receiver, `receive` caps each wait at **15 seconds** (`SESSION_RECEIVE_WAIT`)
+because `LiveReceiver` shares one mutex between `receive` and the background
+session-lock renewer (§5.1.3): a 60-second idle wait would otherwise starve the
+renewer past a 60-second broker lock expiry.
 
 §5.1.2b **Checked arithmetic** (`rust-checked-arithmetic`; the crate denies
 `arithmetic_side_effects`, `as_conversions`, `indexing_slicing`, `string_slice`,
@@ -197,7 +204,10 @@ client itself. A caller that expects empty answers configures it at
 connection time.
 
 §5.1.3 A session receiver MUST have automatic lock renewal enabled, with a
-renewal duration of **300 seconds** (`LOCK_RENEWAL_DURATION_SECONDS`).
+renewal duration of **300 seconds** (`LOCK_RENEWAL_DURATION_SECONDS`), and a
+renewal interval short enough that, together with `SESSION_RECEIVE_WAIT` (§5.1.2),
+renewal acquires the receiver mutex inside every broker lock period even when
+the session is idle.
 
 §5.1.3a **A service that opens a session receiver and does not renew is
 broken after one lock expiry, silently.** The failure is not a crash: every
@@ -254,6 +264,11 @@ orchestrator, not left running and idle while reporting healthy.
 §5.1.5b Matching on the broker's message text is unpleasant and is done
 anyway: the AMQP layer surfaces these as opaque strings. The alternative —
 treating them as ordinary transient failures — is the defect above.
+
+§5.1.6 **No resurrection after `LiveBus::close`.** Once [`LiveBus::close`] has
+begun, the underlying client is marked permanently closed so subsequent
+`rebuild`, `sender`, `queue_receiver`, `session_receiver`, or sender-recreation
+calls fail with a connection-closed error rather than opening fresh AMQP links.
 
 §5.2.1 On success, the message is completed and the next is processed.
 

@@ -205,8 +205,10 @@ pub fn build_nack(inbound: &Message, code: &str, reason: &str, now: &str) -> Str
 /// ```
 #[must_use]
 pub fn build_generic_nack(reason: &str, control_id: Option<&str>, now: &str) -> String {
-    let generated = control_id.map_or_else(generate_control_id, ToString::to_string);
-    let control_id = generated.as_str();
+    let control_id = control_id
+        .map(sanitize_reason)
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(generate_control_id);
 
     format!(
         "MSH|{ENCODING_CHARACTERS}|||||{now}||{ACK}^^{ACK}|{control_id}|{PRODUCTION}|{DEFAULT_VERSION}\
@@ -218,12 +220,15 @@ pub fn build_generic_nack(reason: &str, control_id: Option<&str>, now: &str) -> 
 /// Best-effort `MSH-10` from text that did not parse as a message
 /// (`spec/07-hl7-server.md` §2.6.2; upstream `_extract_control_id`).
 ///
-/// Looks only at the first segment, after any leading `<CR>`; the field
+/// Looks only at the first segment, after any leading `<CR>` or `<LF>`; the field
 /// separator is the character after `MSH`. Capped at 199 characters.
 /// `None` when there is no `MSH` or the field is blank.
 #[must_use]
 pub fn sniff_control_id(raw: &str) -> Option<String> {
-    let first = raw.trim_start_matches('\r').split('\r').next()?;
+    let first = raw
+        .trim_start_matches(['\r', '\n'])
+        .split(['\r', '\n'])
+        .next()?;
     let mut chars = first.chars();
     if !first.starts_with("MSH") {
         return None;
@@ -491,5 +496,16 @@ mod tests {
         assert_eq!(sniff_control_id("MSH|^~\\&|a|b|c|d|e||f||P"), None, "blank");
         let long = format!("MSH|^~\\&|a|b|c|d|e||f|{}|P", "9".repeat(300));
         assert_eq!(sniff_control_id(&long).unwrap().len(), 199);
+    }
+
+    #[test]
+    fn sniffed_control_id_stops_at_lf_and_generic_nack_sanitises_control_id() {
+        let with_lf = "MSH#^~\\&#a#b#c#d#e##f#CTRL1|EXTRA\nPID#1";
+        assert_eq!(sniff_control_id(with_lf).as_deref(), Some("CTRL1|EXTRA"));
+
+        let nack = build_generic_nack("bad", Some("ID|1\r\nEXTRA"), "20260820091500");
+        assert_eq!(nack.matches('\r').count(), 1, "{nack:?}");
+        assert!(nack.contains("|ID\\F\\1  EXTRA|"), "{nack}");
+        assert!(nack.contains("\rMSA|AE|ID\\F\\1  EXTRA|bad"), "{nack}");
     }
 }

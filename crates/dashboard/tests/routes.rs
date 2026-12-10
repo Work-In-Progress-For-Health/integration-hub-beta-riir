@@ -990,3 +990,31 @@ async fn unreadable_topics_are_said_not_shown_as_none() {
     assert_eq!(metrics["topics_known"], false);
     assert!(metrics["namespace_kpis"].is_null());
 }
+
+#[tokio::test]
+async fn the_page_scripts_are_served_as_javascript() {
+    // spec/15-dashboard.md §10.2–§10.4.
+    let app = app_with(Unconfigured);
+    for path in [
+        "/static/contacts.js",
+        "/static/network-test.js",
+        "/static/network-test-config.js",
+        "/static/alarm-pause.js",
+    ] {
+        let response = router(Arc::clone(&app.state))
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(
+            response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("text/javascript; charset=utf-8"),
+            "{path}"
+        );
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(!bytes.is_empty(), "{path}");
+    }
+}

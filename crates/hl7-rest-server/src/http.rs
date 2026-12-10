@@ -126,9 +126,17 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Hl7Http<E, S, M> {
             .unwrap_or(usize::MAX); // §2.1
         let body = match Limited::new(request.into_body(), cap).collect().await {
             Ok(collected) => collected.to_bytes(),
-            Err(error) => {
+            Err(error)
+                if error
+                    .downcast_ref::<http_body_util::LengthLimitError>()
+                    .is_some() =>
+            {
                 tracing::warn!(%error, limit, "Rejected oversize message");
                 return envelope(400, OVERSIZE);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the request body could not be read");
+                return envelope(400, INVALID_BODY);
             }
         };
 

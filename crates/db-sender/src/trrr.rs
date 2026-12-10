@@ -27,6 +27,15 @@ pub const NHS_ID_UPDATE: &str = "NHS_ID_UPDATE";
 /// `MERGE`.
 pub const MERGE: &str = "MERGE";
 
+/// Maximum length in ASCII bytes of TRRR identifier parameters
+/// (`LIMSIdentifier`, `OldIdentifier`, `NewIdentifier` in
+/// `local/sql/init-clinical-results-db.sql`, `spec/10-senders.md` §7.10).
+pub const MAX_TRRR_IDENTIFIER_LEN: usize = 100;
+
+/// Maximum length in ASCII bytes of TRRR assigning-authority parameters
+/// (`OldIdentifierAssigningAuthority`, `NewIdentifierAssigningAuthority`).
+pub const MAX_TRRR_AUTHORITY_LEN: usize = 50;
+
 /// The field only a merge carries; the discriminator.
 const MERGE_DISCRIMINATOR: &str = "OldIdentifier";
 
@@ -80,6 +89,33 @@ impl TrrrRequest {
             Self::Merge { .. } => MERGE,
         }
     }
+}
+
+/// Maximum single-byte `VARCHAR` length for one TRRR field.
+fn field_limit(name: &str) -> usize {
+    if matches!(
+        name,
+        "OldIdentifierAssigningAuthority" | "NewIdentifierAssigningAuthority"
+    ) {
+        MAX_TRRR_AUTHORITY_LEN
+    } else {
+        MAX_TRRR_IDENTIFIER_LEN
+    }
+}
+
+/// Refuse values that `VARCHAR(n)` parameter binding would truncate or mangle.
+fn validate_field(name: &str, value: &str, max_len: usize) -> Result<(), Rejected> {
+    if !value.is_ascii() {
+        return Err(refuse(format!(
+            "TRRR field {name} contains non-ASCII characters"
+        )));
+    }
+    if value.len() > max_len {
+        return Err(refuse(format!(
+            "TRRR field {name} exceeds maximum length of {max_len} characters"
+        )));
+    }
+    Ok(())
 }
 
 /// A refusal with the fixed reason.
@@ -154,13 +190,20 @@ pub fn parse_request(body: &str) -> Result<TrrrRequest, Rejected> {
         )));
     }
 
-    let value = |name: &str| text(name).unwrap_or_default().to_string();
     if required
         .iter()
         .all(|name| text(name).is_none_or(|v| v.trim().is_empty()))
     {
         return Err(refuse(format!("All {request_type} fields are blank")));
     }
+
+    for name in required {
+        if let Some(raw) = text(name) {
+            validate_field(name, raw, field_limit(name))?;
+        }
+    }
+
+    let value = |name: &str| text(name).unwrap_or_default().to_string();
 
     Ok(if request_type == MERGE {
         TrrrRequest::Merge {
@@ -256,13 +299,66 @@ mod tests {
 
     #[test]
     fn no_refusal_contains_a_value() {
+        let too_long_id = format!("SECRET_PREFIX_{}", "X".repeat(100));
+        let too_long_auth = format!("SECRET_AUTH_{}", "A".repeat(50));
+        let over_id = format!(
+            r#"{{"LIMSIdentifier":"{too_long_id}","NewIdentifier":"SECRET98","NewIdentifierAssigningAuthority":"NHS"}}"#
+        );
+        let over_auth = format!(
+            r#"{{"LIMSIdentifier":"SECRET99","NewIdentifier":"SECRET98","NewIdentifierAssigningAuthority":"{too_long_auth}"}}"#
+        );
         for body in [
             r#"{"LIMSIdentifier":"SECRET99","NewIdentifier":5}"#,
             r#"{"OldIdentifier":"SECRET98","NewIdentifier":"SECRET97"}"#,
             r#"{"LIMSIdentifier":"SECRET99","NewIdentifier":"SECRET98","NewIdentifierAssigningAuthority":"NHS","Extra":"SECRET97"}"#,
+            r#"{"LIMSIdentifier":"SECRET_é","NewIdentifier":"999","NewIdentifierAssigningAuthority":"NHS"}"#,
+            over_id.as_str(),
+            over_auth.as_str(),
         ] {
             let text = description(body);
-            assert!(!text.contains("SECRET9"), "{text}");
+            assert!(!text.contains("SECRET"), "{text}");
         }
+    }
+
+    #[test]
+    fn varchar_bounds_and_ascii_are_enforced() {
+        let id_100 = "L".repeat(MAX_TRRR_IDENTIFIER_LEN);
+        let auth_50 = "A".repeat(MAX_TRRR_AUTHORITY_LEN);
+        let at_limit = format!(
+            r#"{{"LIMSIdentifier":"{id_100}","NewIdentifier":"{id_100}","NewIdentifierAssigningAuthority":"{auth_50}"}}"#
+        );
+        assert!(parse_request(&at_limit).is_ok());
+
+        let id_101 = "L".repeat(MAX_TRRR_IDENTIFIER_LEN + 1);
+        let over_id = format!(
+            r#"{{"LIMSIdentifier":"{id_101}","NewIdentifier":"999","NewIdentifierAssigningAuthority":"NHS"}}"#
+        );
+        assert_eq!(
+            description(&over_id),
+            "TRRR field LIMSIdentifier exceeds maximum length of 100 characters"
+        );
+
+        let auth_51 = "A".repeat(MAX_TRRR_AUTHORITY_LEN + 1);
+        let over_auth = format!(
+            r#"{{"LIMSIdentifier":"111","NewIdentifier":"999","NewIdentifierAssigningAuthority":"{auth_51}"}}"#
+        );
+        assert_eq!(
+            description(&over_auth),
+            "TRRR field NewIdentifierAssigningAuthority exceeds maximum length of 50 characters"
+        );
+
+        let merge_over = format!(
+            r#"{{"OldIdentifier":"{id_101}","OldIdentifierAssigningAuthority":"{auth_50}","NewIdentifier":"999","NewIdentifierAssigningAuthority":"{auth_50}"}}"#
+        );
+        assert_eq!(
+            description(&merge_over),
+            "TRRR field OldIdentifier exceeds maximum length of 100 characters"
+        );
+
+        let non_ascii = r#"{"LIMSIdentifier":"123","NewIdentifier":"999é","NewIdentifierAssigningAuthority":"NHS"}"#;
+        assert_eq!(
+            description(non_ascii),
+            "TRRR field NewIdentifier contains non-ASCII characters"
+        );
     }
 }

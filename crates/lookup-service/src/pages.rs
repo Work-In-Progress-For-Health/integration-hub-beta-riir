@@ -1,11 +1,6 @@
 //! The HTML pages.
 //!
 //! Implements `spec/20-lookup-service.md` §9.
-//!
-//! The private structs below are view models: their fields are the variables
-//! of the template that renders them, and the template is where they are
-//! documented.
-#![allow(clippy::missing_docs_in_private_items)]
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -64,8 +59,11 @@ pub fn router<S: TableStore>() -> Router<Arc<AppState<S>>> {
 
 /// An error as a page shows it.
 struct ErrorView {
+    /// Machine-readable error code.
     code: &'static str,
+    /// Human-readable error explanation.
     detail: String,
+    /// Per-row or per-field validation messages, when present.
     errors: Vec<String>,
 }
 
@@ -81,7 +79,9 @@ impl From<&LookupError> for ErrorView {
 
 /// A column badge.
 struct ColumnView {
+    /// Column header name.
     name: String,
+    /// Whether this value column is the table's default output column.
     is_default: bool,
     /// For a key column: the case rule, when it is not `preserve`.
     case: Option<&'static str>,
@@ -89,7 +89,9 @@ struct ColumnView {
 
 /// A unit or case choice in a `<select>`.
 struct Choice {
+    /// Option value and label shown in the `<select>`.
     name: String,
+    /// Whether this option is currently selected.
     selected: bool,
 }
 
@@ -192,18 +194,31 @@ fn value_columns(summary: &TableSummary) -> Vec<ColumnView> {
 
 /// One row of the overview.
 struct OverviewRow {
+    /// Lookup table name.
     name: String,
+    /// Human-readable table description.
     description: String,
+    /// Ordered key column names.
     key_columns: Vec<String>,
+    /// Value column badges.
     value_columns: Vec<ColumnView>,
+    /// Number of rows stored in the table.
     row_count: usize,
+    /// Whether all rows are preloaded into the cache.
     preload: bool,
+    /// Human-readable effective cache TTL.
     ttl_text: String,
+    /// Current number of cached lookup entries.
     cache_entries: usize,
+    /// Total cache hit counter.
     hits: u64,
+    /// Total cache miss counter.
     misses: u64,
+    /// Formatted timestamp of the most recent CSV upload, if any.
     last_upload_at: Option<String>,
+    /// Original filename of the most recent upload.
     last_upload_file: String,
+    /// Principal display name for the most recent upload.
     last_upload_by: String,
 }
 
@@ -211,14 +226,23 @@ struct OverviewRow {
 #[derive(Template)]
 #[template(path = "overview.html")]
 struct OverviewPage {
+    /// Shared page chrome and CSRF token.
     chrome: Chrome,
+    /// Active navigation item identifier.
     active: &'static str,
+    /// Asset cache-buster version string.
     asset_version: &'static str,
+    /// Rows summarised in the overview table.
     tables: Vec<OverviewRow>,
+    /// Sum of rows across all tables.
     total_rows: usize,
+    /// Count of tables with more than one key column.
     composite_count: usize,
+    /// Sum of cached entries across TTL-cached tables.
     cached_entries: usize,
+    /// Active backing store label.
     source: String,
+    /// Reason uploads are disabled for this caller or store, if blocked.
     uploads_blocked: Option<String>,
 }
 
@@ -282,48 +306,75 @@ async fn overview<S: TableStore>(
 #[derive(Template)]
 #[template(path = "not_found.html")]
 struct NotFoundPage {
+    /// Shared page chrome and CSRF token.
     chrome: Chrome,
+    /// Active navigation item identifier.
     active: &'static str,
+    /// Asset cache-buster version string.
     asset_version: &'static str,
+    /// Requested table name that did not match.
     table: String,
 }
 
 /// A table in full.
 struct TableView {
+    /// Table name.
     name: String,
+    /// Human-readable description.
     description: String,
+    /// Total rows in the table.
     row_count: usize,
+    /// Whether the table preloads all entries.
     preload: bool,
+    /// Formatted effective TTL summary.
     ttl_text: String,
+    /// Current number of cached entries.
     cache_entries: usize,
+    /// Cache hit count.
     hits: u64,
+    /// Cache miss count.
     misses: u64,
+    /// Shortened timestamp of the latest upload, if any.
     last_upload_at: Option<String>,
+    /// Uploader of the latest CSV, if any.
     last_upload_by: Option<String>,
+    /// Filename of the latest CSV, if any.
     last_upload_file: Option<String>,
+    /// Key column badges and normalisation rules.
     key_columns: Vec<ColumnView>,
+    /// Value column badges.
     value_columns: Vec<ColumnView>,
+    /// Name of the default value column.
     default_value_column: String,
+    /// Active store source label.
     source: String,
 }
 
 /// One input of the lookup tester.
 struct TesterField {
+    /// Key column parameter name.
     name: String,
+    /// Previously submitted value to prefill the input.
     value: String,
 }
 
 /// A successful tester lookup.
 struct ResultView {
+    /// Formatted composite or single lookup key.
     key_text: String,
+    /// Default column lookup value.
     value: String,
+    /// All column name/value pairs returned by the lookup.
     values: Vec<(String, String)>,
+    /// Origin label (`from cache` or `from <source>`).
     served: String,
 }
 
 /// One row of the rows table.
 struct RowView {
+    /// Ordered key column values.
     key: Vec<String>,
+    /// Ordered value column cells.
     cells: Vec<String>,
 }
 
@@ -331,41 +382,72 @@ struct RowView {
 #[derive(Template)]
 #[template(path = "table.html")]
 struct TablePage {
+    /// Shared page chrome and CSRF token.
     chrome: Chrome,
+    /// Active navigation item identifier.
     active: &'static str,
+    /// Asset cache-buster version string.
     asset_version: &'static str,
+    /// Table metadata view model.
     t: TableView,
+    /// Reason changes are disabled for this caller or store, if blocked.
     uploads_blocked: Option<String>,
+    /// Row count flash parameter after an upload redirect.
     uploaded: Option<i64>,
+    /// Whether settings were just saved successfully.
     saved: bool,
+    /// Validation or permission error from saving settings.
     settings_error: Option<ErrorView>,
+    /// Prefilled TTL numeric input string.
     ttl_value: String,
+    /// TTL unit `<select>` options.
     ttl_units: Vec<Choice>,
+    /// Whether the preload checkbox is checked.
     preload_on: bool,
+    /// Formatted service default TTL text.
     default_ttl_text: String,
+    /// Inputs for the interactive lookup tester form.
     tester_fields: Vec<TesterField>,
+    /// Result of the interactive lookup tester, when run.
     tester_result: Option<ResultView>,
+    /// Error from the interactive lookup tester, if any.
     tester_error: Option<ErrorView>,
+    /// Active row search filter text.
     search: String,
+    /// Rows displayed on the current page.
     rows: Vec<RowView>,
+    /// Total matching row count before pagination.
     total: usize,
+    /// 1-based current page number.
     page: usize,
+    /// Total number of pages (at least 1).
     pages: usize,
+    /// Link to the previous page, when `page > 1`.
     previous_href: Option<String>,
+    /// Link to the next page, when `page < pages`.
     next_href: Option<String>,
 }
 
 /// What a table page is rendered with beyond the table itself.
 #[derive(Default)]
 struct TableExtras {
+    /// Successful tester lookup result.
     result: Option<LookupResult>,
+    /// Tester lookup error.
     error: Option<LookupError>,
+    /// Submitted key parameters to re-populate tester inputs.
     submitted: HashMap<String, String>,
+    /// Uploaded row count from query redirect.
     uploaded: Option<i64>,
+    /// Whether the `saved` flash flag is present.
     saved: bool,
+    /// Error encountered when updating table settings.
     settings_error: Option<LookupError>,
+    /// Submitted settings form values preserved after validation error.
     settings_fields: Option<HashMap<String, String>>,
+    /// Active row filter string.
     search: String,
+    /// Requested 1-based page number.
     page: usize,
 }
 
@@ -718,13 +800,21 @@ fn ttl_from_form(
 /// What the upload form holds.
 #[derive(Default)]
 struct UploadForm {
+    /// Selected or entered table name.
     table: String,
+    /// Whether the redefine-schema checkbox is ticked.
     redefine: bool,
+    /// Comma-separated key column names.
     key_columns: String,
+    /// Comma-separated value column names.
     value_columns: String,
+    /// Optional default value column name.
     default_value_column: String,
+    /// Numeric TTL input text.
     ttl_value: String,
+    /// Whether the preload checkbox is ticked.
     preload: bool,
+    /// Table description text.
     description: String,
 }
 
@@ -732,16 +822,27 @@ struct UploadForm {
 #[derive(Template)]
 #[template(path = "upload.html")]
 struct UploadPage {
+    /// Shared page chrome and CSRF token.
     chrome: Chrome,
+    /// Active navigation item identifier.
     active: &'static str,
+    /// Asset cache-buster version string.
     asset_version: &'static str,
+    /// Prefilled form values.
     form: UploadForm,
+    /// Existing table `(name, row_count)` choices.
     tables: Vec<(String, usize)>,
+    /// Key-case selector choices.
     key_cases: Vec<Choice>,
+    /// TTL unit selector choices.
     ttl_units: Vec<Choice>,
+    /// Maximum upload limit shown to the operator, in mebibytes.
     max_upload_mb: usize,
+    /// Formatted service default TTL description.
     default_ttl_text: String,
+    /// Reason uploads are disabled for this caller or store, if blocked.
     uploads_blocked: Option<String>,
+    /// Upload validation or CSRF error, if any.
     error: Option<ErrorView>,
 }
 

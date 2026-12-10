@@ -606,3 +606,43 @@ async fn a_control_id_with_xml_metacharacters_is_escaped() {
         );
     }
 }
+
+#[tokio::test]
+async fn keep_alive_connection_drains_promptly_on_shutdown() {
+    let server = start(&[]).await;
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    let req = format!(
+        "POST /soap HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/xml; charset=utf-8\r\n\
+         SOAPAction: \"urn:inthub:hl7-soap-server\"\r\nContent-Length: {}\r\n\
+         Connection: keep-alive\r\n\r\n{LIMS}",
+        LIMS.len()
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+
+    let mut buf = [0_u8; 4096];
+    let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    let reply = String::from_utf8_lossy(&buf[..n]);
+    assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+
+    // Hold `stream` open; shutdown must trigger graceful HTTP/1.1 close.
+    server.shutdown.stop();
+    tokio::time::timeout(Duration::from_secs(5), server.task)
+        .await
+        .expect("SOAP server must drain open keep-alive connections on shutdown")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn completed_connections_are_reaped_while_accepting() {
+    let server = start(&[]).await;
+    for _ in 0..15 {
+        let answer = post(server.address, LIMS).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+    }
+    assert_eq!(server.bus.all_sent(EGRESS).len(), 15);
+    server.stop().await;
+}

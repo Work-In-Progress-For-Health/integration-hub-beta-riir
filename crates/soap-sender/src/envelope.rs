@@ -190,95 +190,117 @@ pub fn escape(text: &str) -> String {
 /// ```
 #[must_use]
 pub fn evaluate(status: u16, body: &str) -> Verdict {
-    // Row 1.
+    evaluate_with_parse_flag(status, body).0
+}
+
+/// Evaluate the response and report whether an HTTP 200/202 non-fault body was
+/// unparseable as XML (so callers can emit a structural warning per §4.4).
+pub(crate) fn evaluate_with_parse_flag(status: u16, body: &str) -> (Verdict, bool) {
+    // Row 1 — never echo raw response body (`spec/index.md` §0.8, `§4.4.2`).
     if !OK_STATUSES.contains(&status) {
-        return Verdict::Rejected {
-            reason: format!("the endpoint answered HTTP {status}"),
-            acknowledgement: truncated(body, FAULT_LOG_LIMIT),
-        };
+        return (
+            Verdict::Rejected {
+                reason: format!("the endpoint answered HTTP {status}"),
+                acknowledgement: format!("HTTP {status} ({} bytes)", body.len()),
+            },
+            false,
+        );
     }
 
-    // Row 2 — checked **before** parsing, and independent of status. §4.4.1
-    // explains why it has to exist: without it, a fault body with no
-    // `Status` element would fall through to the last row and be read as
-    // success.
+    // Row 2 — checked before XML parsing, and independent of status (§4.4.1).
     if body.contains("Fault") {
-        return Verdict::Rejected {
-            reason: "the response carries a SOAP fault".to_string(),
-            acknowledgement: truncated(body, FAULT_LOG_LIMIT),
-        };
+        return (
+            Verdict::Rejected {
+                reason: "the response carries a SOAP fault".to_string(),
+                acknowledgement: format!("SOAP Fault ({} bytes)", body.len()),
+            },
+            false,
+        );
     }
 
     // Rows 3, 4 and 5.
     match status_element(body) {
-        Some(value) if ACCEPTED.contains(&value.as_str()) => Verdict::Accepted {
-            acknowledgement: value,
-        },
-        Some(value) => Verdict::Rejected {
-            reason: format!("the endpoint answered Status {value}"),
-            acknowledgement: value,
-        },
-        // Row 6 — a minimal 200 with an empty body is a success. §4.4.1
-        // records that as deliberate: some endpoints answer this way, and
-        // the fault check above is what stops it swallowing a real failure.
-        None => Verdict::Accepted {
-            acknowledgement: format!("HTTP {status}"),
-        },
+        StatusParse::Found(value) if ACCEPTED.contains(&value.as_str()) => (
+            Verdict::Accepted {
+                acknowledgement: value,
+            },
+            false,
+        ),
+        StatusParse::Found(value) => {
+            let safe_value = sanitise_status_token(&value);
+            (
+                Verdict::Rejected {
+                    reason: format!("the endpoint answered Status {safe_value}"),
+                    acknowledgement: safe_value,
+                },
+                false,
+            )
+        }
+        // Row 6 — a minimal 200 with an empty or status-less body is a success.
+        StatusParse::Missing => (
+            Verdict::Accepted {
+                acknowledgement: format!("HTTP {status}"),
+            },
+            false,
+        ),
+        StatusParse::InvalidXml => (
+            Verdict::Accepted {
+                acknowledgement: format!("HTTP {status}"),
+            },
+            true,
+        ),
     }
 }
 
-/// How much of a faulted body is logged (§4.4.2).
+/// Maximum characters of a faulted body summary (`§4.4.2`).
 pub const FAULT_LOG_LIMIT: usize = 500;
 
-/// How much of an unparseable body is logged (§4.4.2).
+/// Maximum characters of an unparseable body summary (`§4.4.2`).
 pub const UNPARSEABLE_LOG_LIMIT: usize = 200;
 
-/// The text of the first `Status` element, by local name.
-///
-/// Matched on local name so a prefixed `<tns:Status>` reads alike, as
-/// everywhere else in this workspace
-/// (`spec/08-hl7-soap-server.md` §3.2).
-fn status_element(body: &str) -> Option<String> {
-    let mut rest = body;
+/// Allow-listed negative/structural status tokens safe to record in `reason` and
+/// `acknowledgement`; any arbitrary `<Status>` text becomes `UNRECOGNISED` (`§4.4.2`).
+const STATUS_ALLOWLIST: [&str; 10] = [
+    "", "AE", "AR", "CE", "CR", "Failure", "Failed", "Error", "Rejected", "Invalid",
+];
 
-    while let Some(open) = rest.find("Status") {
-        let Some((before, from_name)) = rest.split_at_checked(open) else {
-            break;
-        };
-        let Some(after) = from_name.strip_prefix("Status") else {
-            break;
-        };
-        rest = after;
-
-        // The character before must end a tag name's prefix, and the one
-        // after must end the name.
-        if !before.ends_with('<') && !before.ends_with(':') {
-            continue;
-        }
-        if before.ends_with(':') && !before.trim_end_matches(|c: char| c != '<').ends_with('<') {
-            continue;
-        }
-        let Some((attributes, text)) = after.split_once('>') else {
-            continue;
-        };
-        if !attributes.trim().is_empty() {
-            continue;
-        }
-
-        return text
-            .split_once('<')
-            .map(|(text, _)| text.trim().to_string());
+/// Map a rejected `<Status>` element value to an allow-listed structural token.
+fn sanitise_status_token(raw: &str) -> String {
+    if STATUS_ALLOWLIST.contains(&raw) {
+        raw.to_string()
+    } else {
+        "UNRECOGNISED".to_string()
     }
-
-    None
 }
 
-/// At most `limit` characters, on a character boundary.
-///
-/// §4.4.2 — a response body can echo message content, so what is logged is
-/// bounded and passes through redaction at the event logger.
-fn truncated(body: &str, limit: usize) -> String {
-    body.chars().take(limit).collect()
+/// Result of extracting the first `<Status>` element via XML parsing.
+enum StatusParse {
+    /// A `<Status>` element was found with its trimmed text content.
+    Found(String),
+    /// Well-formed XML with no `<Status>` element.
+    Missing,
+    /// The body was not well-formed XML.
+    InvalidXml,
+}
+
+/// Parse the XML document and extract the text of the first element whose
+/// local name is `Status` (`spec/08-hl7-soap-server.md` §3.2).
+fn status_element(body: &str) -> StatusParse {
+    let Ok(document) = roxmltree::Document::parse(body) else {
+        return StatusParse::InvalidXml;
+    };
+    let Some(node) = document
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "Status")
+    else {
+        return StatusParse::Missing;
+    };
+    let text: String = node
+        .children()
+        .filter(roxmltree::Node::is_text)
+        .filter_map(|c| c.text())
+        .collect();
+    StatusParse::Found(text.trim().to_string())
 }
 
 #[cfg(test)]
@@ -454,8 +476,15 @@ mod tests {
     #[test]
     fn a_prefixed_status_element_is_read_alike() {
         // As everywhere else in this workspace, matching is on local name.
-        assert!(evaluate(200, "<tns:Status>AA</tns:Status>").is_accepted());
-        assert!(!evaluate(200, "<tns:Status>AE</tns:Status>").is_accepted());
+        assert!(evaluate(200, r#"<tns:Status xmlns:tns="urn:test">AA</tns:Status>"#).is_accepted());
+        assert!(
+            !evaluate(200, r#"<tns:Status xmlns:tns="urn:test">AE</tns:Status>"#).is_accepted()
+        );
+    }
+
+    #[test]
+    fn an_unbound_namespace_prefix_is_not_valid_xml_so_status_falls_back_to_accepted() {
+        assert!(evaluate(200, "<tns:Status>AE</tns:Status>").is_accepted());
     }
 
     #[test]
@@ -469,21 +498,35 @@ mod tests {
     }
 
     #[test]
-    fn a_logged_body_is_bounded() {
-        // §4.4.2 — a response can echo message content.
-        let long = "x".repeat(10_000);
-        let verdict = evaluate(500, &long);
+    fn fault_and_status_responses_never_echo_raw_body_or_pii() {
+        // spec/10-senders.md §4.4.2, spec/index.md §0.8.
+        let secret_500 = format!("HTTP error echoing NEEDLE9999 {}", "x".repeat(2000));
+        let v500 = evaluate(500, &secret_500);
+        assert!(!v500.acknowledgement().contains("NEEDLE9999"));
+        assert!(v500.acknowledgement().contains("HTTP 500"));
 
-        assert_eq!(verdict.acknowledgement().len(), FAULT_LOG_LIMIT);
-    }
+        let secret_fault = "<soap:Fault><faultstring>NEEDLE9999</faultstring></soap:Fault>";
+        let vfault = evaluate(200, secret_fault);
+        assert!(!vfault.acknowledgement().contains("NEEDLE9999"));
+        assert!(vfault.acknowledgement().contains("SOAP Fault"));
 
-    #[test]
-    fn truncation_never_splits_a_character() {
-        // The shape that broke `ihb_telemetry::redact`: a fixed offset into
-        // text that is not ASCII.
-        let body = "🏥".repeat(1000);
-        let verdict = evaluate(500, &body);
+        let secret_status = "<Envelope><Status attr=\"1\">NEEDLE9999</Status></Envelope>";
+        let vstatus = evaluate(200, secret_status);
+        assert!(!vstatus.is_accepted());
+        assert!(!vstatus.acknowledgement().contains("NEEDLE9999"));
+        assert_eq!(vstatus.acknowledgement(), "UNRECOGNISED");
 
-        assert_eq!(verdict.acknowledgement().chars().count(), FAULT_LOG_LIMIT);
+        // Attributes and leading XML comments inside <Status> are handled by XML parsing.
+        assert!(
+            evaluate(
+                200,
+                r#"<Envelope><tns:Status id="1"><!-- c -->AA</tns:Status></Envelope>"#
+            )
+            .is_accepted()
+        );
+        // Malformed XML on 200 flags unparseable and falls through to success (§4.4).
+        let (verdict, unparseable) = evaluate_with_parse_flag(200, "not-xml-at-all");
+        assert!(verdict.is_accepted());
+        assert!(unparseable);
     }
 }

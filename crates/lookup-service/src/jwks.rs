@@ -76,6 +76,51 @@ impl std::fmt::Debug for JwksKeys {
     }
 }
 
+/// Split a key URL into `(https, authority, host, port, path)`, accepting
+/// RFC 3986 bracketed IPv6 literals and refusing invalid hosts or ports.
+fn parse_key_url(url: &str) -> Result<(bool, &str, &str, u16, String), &'static str> {
+    let (https, rest) = match url.split_once("://") {
+        Some(("https", rest)) => (true, rest),
+        Some(("http", rest)) => (false, rest),
+        _ => return Err("the key URL is not http or https"),
+    };
+    let (authority, path) = rest
+        .split_once('/')
+        .map_or_else(|| (rest, "/".to_owned()), |(a, p)| (a, format!("/{p}")));
+    let (host, explicit_port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let (host, after) = bracketed.split_once(']').ok_or("the key host is invalid")?;
+        if after.is_empty() {
+            (host, None)
+        } else {
+            let port = after.strip_prefix(':').ok_or("the port is invalid")?;
+            (host, Some(port))
+        }
+    } else {
+        match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        }
+    };
+    if host.is_empty() {
+        return Err("the key host is invalid");
+    }
+    let port = match explicit_port {
+        None => {
+            if https {
+                443
+            } else {
+                80
+            }
+        }
+        Some(raw) => raw
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p >= 1)
+            .ok_or("the port is invalid")?,
+    };
+    Ok((https, authority, host, port, path))
+}
+
 impl JwksKeys {
     /// The key set of `tenant_id`.
     #[must_use]
@@ -107,21 +152,7 @@ impl JwksKeys {
 
     /// One `GET`, returning the body of a `200`.
     fn get(&self) -> Result<Vec<u8>, &'static str> {
-        let (https, rest) = match self.url.split_once("://") {
-            Some(("https", rest)) => (true, rest),
-            Some(("http", rest)) => (false, rest),
-            _ => return Err("the key URL is not http or https"),
-        };
-        let (authority, path) = rest
-            .split_once('/')
-            .map_or_else(|| (rest, "/".to_owned()), |(a, p)| (a, format!("/{p}")));
-        let (host, port) = match authority.rsplit_once(':') {
-            Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => (
-                host,
-                port.parse::<u16>().map_err(|_| "the port is invalid")?,
-            ),
-            _ => (authority, if https { 443 } else { 80 }),
-        };
+        let (https, authority, host, port, path) = parse_key_url(&self.url)?;
         let address = (host, port)
             .to_socket_addrs()
             .map_err(|_| "the key host could not be resolved")?
@@ -399,5 +430,51 @@ mod tests {
             parse_keys(b"not json"),
             Err(KeysError::Unavailable)
         ));
+    }
+
+    #[test]
+    fn key_urls_are_parsed_and_malformed_authorities_are_refused() {
+        assert_eq!(
+            parse_key_url("http://localhost/keys"),
+            Ok((false, "localhost", "localhost", 80, "/keys".to_owned()))
+        );
+        assert_eq!(
+            parse_key_url("https://login.microsoftonline.com/common/keys"),
+            Ok((
+                true,
+                "login.microsoftonline.com",
+                "login.microsoftonline.com",
+                443,
+                "/common/keys".to_owned()
+            ))
+        );
+        assert_eq!(
+            parse_key_url("http://[::1]/keys"),
+            Ok((false, "[::1]", "::1", 80, "/keys".to_owned()))
+        );
+        assert_eq!(
+            parse_key_url("http://[::1]:8080/keys"),
+            Ok((false, "[::1]:8080", "::1", 8080, "/keys".to_owned()))
+        );
+
+        assert_eq!(
+            parse_key_url("ftp://localhost/keys"),
+            Err("the key URL is not http or https")
+        );
+        assert_eq!(
+            parse_key_url("http:///keys"),
+            Err("the key host is invalid")
+        );
+        assert_eq!(
+            parse_key_url("http://[::1/keys"),
+            Err("the key host is invalid")
+        );
+        for bad in [
+            "http://localhost:abc/keys",
+            "http://localhost:0/keys",
+            "http://localhost:99999/keys",
+        ] {
+            assert_eq!(parse_key_url(bad), Err("the port is invalid"), "{bad}");
+        }
     }
 }

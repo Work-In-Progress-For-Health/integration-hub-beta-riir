@@ -1,0 +1,48 @@
+# spec/17-testing-and-quality.md §8.5 — advisories on a schedule.
+#
+# Twin of `.github/workflows/advisories.yml`; see it for the reason. A
+# finding fails the run, and a failed scheduled run is what raises the
+# alarm, so wire the pipeline's failure notification when it is created.
+
+trigger: none
+pr: none
+
+schedules:
+  - cron: '0 6 * * 1'
+    displayName: 'Weekly, Monday 06:00 UTC'
+    branches:
+      include:
+        - main
+    # Run even when nothing changed: the point is that the advisory
+    # database changed, not the code.
+    always: true
+
+variables:
+  POOL_NAME_NON_PROD: 'UKS-DHCW-IH-DEV-ADOManagedPool'
+
+jobs:
+  - job: Advisories
+    displayName: 'cargo deny check advisories'
+    timeoutInMinutes: 15
+    pool:
+      name: $(POOL_NAME_NON_PROD)
+    steps:
+      - checkout: self
+        fetchDepth: 1
+
+      # Same install as `templates/code-quality-template.yml`: the agent is
+      # not assumed to have a toolchain. Minimal profile, as nothing here
+      # compiles the workspace.
+      - script: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal
+          echo "##vso[task.prependpath]$HOME/.cargo/bin"
+        displayName: 'Install Rust Toolchain'
+
+      - script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo install cargo-deny --locked
+          cargo deny check advisories
+        displayName: 'Advisories (cargo-deny)'

@@ -76,6 +76,12 @@ where
 
             () = watcher.wait() => break,
 
+            Some(joined) = connections.join_next(), if !connections.is_empty() => {
+                if let Err(error) = joined {
+                    tracing::warn!(%error, "connection task panicked");
+                }
+            }
+
             accepted = listener.accept() => match accepted {
                 Ok((stream, peer)) => {
                     let receiver = Arc::clone(&receiver);

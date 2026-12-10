@@ -61,7 +61,6 @@ rust-version = "1.98"
 license = "MIT"
 repository = "https://github.com/DHCW-Digital-Health-and-Care-Wales/Integration-Hub-Beta"
 authors = ["DHCW Integration Hub team"]
-publish = false
 
 # ---------------------------------------------------------------------------
 # The HL7 crates. These are the reason this rewrite is tractable: MLLP
@@ -209,11 +208,9 @@ acs-signature = "0.1"
 # because §4.6 exists precisely so this workspace has one HTTPS client.
 azure-token-lite = "0.1"
 
-# Cosmos DB key authentication signs each request with HMAC-SHA256 over a
-# canonical string (spec/15-dashboard.md §5.7). All three are already in the
-# tree through the rustls and `azservicebus` stacks; named here so the
-# dashboard's use of them is deliberate rather than incidental.
-hmac = "0.12"
+# Cosmos DB key authentication / RS256 SHA-256 verification. Both are
+# already in the tree through the rustls and `azservicebus` stacks; named
+# here so the workspace's direct use is deliberate rather than incidental.
 sha2 = "0.10"
 base64 = "0.22"
 # RS256 verification of the lookup service's Entra bearer tokens

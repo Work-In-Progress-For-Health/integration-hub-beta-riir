@@ -118,3 +118,13 @@ fn python_written_project_file_loads() {
     assert_eq!(p.messages[0].id, "ab12cd34");
     assert_eq!(p.repeat_count, 2);
 }
+
+#[test]
+fn mllp_summary_brackets_bare_ipv6_hosts() {
+    let ep = Endpoint {
+        host: "::1".into(),
+        port: Some(2575),
+        ..Endpoint::default()
+    };
+    assert_eq!(ep.summary(), "MLLP · [::1]:2575");
+}

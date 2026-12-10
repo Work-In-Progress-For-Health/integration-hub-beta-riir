@@ -400,7 +400,7 @@ impl SqlRunner {
             database = %self.config.database,
             "opening a database connection"
         );
-        let address = format!("{}:{}", self.config.server, self.config.port);
+        let address = format_host_port(&self.config.server, self.config.port);
         let timeout = Duration::from_secs(self.config.connection_timeout_secs);
         let connect = async {
             let stream = TcpStream::connect(&address)
@@ -587,6 +587,15 @@ impl ProcedureRunner for SqlRunner {
     }
 }
 
+/// Format `server:port` for TCP connection, bracketing bare IPv6 literals.
+fn format_host_port(server: &str, port: u16) -> String {
+    if server.contains(':') && !server.starts_with('[') {
+        format!("[{server}]:{port}")
+    } else {
+        format!("{server}:{port}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,5 +744,13 @@ mod tests {
             SqlRunner::new(config.db).statement,
             "DECLARE @rc INT; EXEC @rc = dbo.prQueueMessage @P1, @P2; SELECT @rc;"
         );
+    }
+
+    #[test]
+    fn format_host_port_brackets_bare_ipv6() {
+        assert_eq!(format_host_port("sqlserver", 1433), "sqlserver:1433");
+        assert_eq!(format_host_port("127.0.0.1", 1433), "127.0.0.1:1433");
+        assert_eq!(format_host_port("::1", 1433), "[::1]:1433");
+        assert_eq!(format_host_port("[::1]", 1433), "[::1]:1433");
     }
 }

@@ -17,6 +17,72 @@
 /// A parsed `CX` repetition: the identifier and its assigning authority.
 type Cx = (Option<String>, Option<String>);
 
+/// Delimiters declared in an ER7 `MSH` segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Separators {
+    /// Field separator (`MSH` index 3), normally `|`.
+    field: char,
+    /// Component separator (`MSH-2` char 0), normally `^`.
+    component: char,
+    /// Repetition separator (`MSH-2` char 1), normally `~`.
+    repetition: char,
+    /// Subcomponent separator (`MSH-2` char 3), normally `&`.
+    subcomponent: char,
+}
+
+impl Default for Separators {
+    fn default() -> Self {
+        Self {
+            field: '|',
+            component: '^',
+            repetition: '~',
+            subcomponent: '&',
+        }
+    }
+}
+
+/// Extract the ER7 delimiters from the first valid `MSH` segment, or fall
+/// back to the HL7 defaults when no `MSH` segment is present.
+fn msh_separators(cleaned: &str) -> Separators {
+    for line in lines(cleaned) {
+        let Some(after_msh) = line.strip_prefix("MSH") else {
+            continue;
+        };
+        let Some(field) = after_msh.chars().next() else {
+            continue;
+        };
+        if field.is_alphanumeric() {
+            continue;
+        }
+        let after_sep = after_msh.get(field.len_utf8()..).unwrap_or("");
+        let encoding = after_sep.split(field).next().unwrap_or("");
+        let mut chars = encoding.chars();
+        let component = chars.next().unwrap_or('^');
+        let repetition = chars.next().unwrap_or('~');
+        let _escape = chars.next();
+        let subcomponent = chars.next().unwrap_or('&');
+        return Separators {
+            field,
+            component,
+            repetition,
+            subcomponent,
+        };
+    }
+    Separators::default()
+}
+
+/// Whether `line` is exactly `segment` (not a prefix like `PIDX` / `MRGX`)
+/// using the declared ER7 field separator.
+fn is_segment(line: &str, segment: &str, field_sep: char) -> bool {
+    line.strip_prefix(segment)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(field_sep))
+}
+
+/// Strip a leading UTF-8 BOM and surrounding whitespace.
+fn clean_body(body: &str) -> &str {
+    body.trim_start_matches('\u{feff}').trim()
+}
+
 /// `MRG-1`: the identifier being merged away and its assigning authority.
 ///
 /// The first repetition that has either is returned, as upstream.
@@ -33,11 +99,11 @@ type Cx = (Option<String>, Option<String>);
 /// ```
 #[must_use]
 pub fn mrg_identifiers(body: &str) -> Cx {
-    let cleaned = body.trim();
+    let cleaned = clean_body(body);
     if cleaned.is_empty() {
         return (None, None);
     }
-    if cleaned.starts_with('<') || cleaned.contains("<MRG") {
+    if cleaned.starts_with('<') {
         mrg_from_xml(cleaned)
     } else {
         mrg_from_er7(cleaned)
@@ -59,11 +125,11 @@ pub fn mrg_identifiers(body: &str) -> Cx {
 /// ```
 #[must_use]
 pub fn pid_identifier_by_authority(body: &str, authority: &str) -> Option<String> {
-    let cleaned = body.trim();
+    let cleaned = clean_body(body);
     if cleaned.is_empty() || authority.trim().is_empty() {
         return None;
     }
-    if cleaned.starts_with('<') || cleaned.contains("<PID") {
+    if cleaned.starts_with('<') {
         pid_from_xml(cleaned, authority)
     } else {
         pid_from_er7(cleaned, authority)
@@ -89,7 +155,7 @@ pub fn pid_identifier_by_authority(body: &str, authority: &str) -> Option<String
 /// ```
 #[must_use]
 pub fn count_segments(body: &str, segment: &str) -> usize {
-    let cleaned = body.trim();
+    let cleaned = clean_body(body);
     if cleaned.is_empty() {
         return 0;
     }
@@ -106,11 +172,9 @@ pub fn count_segments(body: &str, segment: &str) -> usize {
                 .count()
         });
     }
+    let seps = msh_separators(cleaned);
     lines(cleaned)
-        .filter(|line| {
-            line.strip_prefix(segment)
-                .is_some_and(|rest| rest.starts_with('|'))
-        })
+        .filter(|line| is_segment(line, segment, seps.field))
         .count()
 }
 
@@ -126,10 +190,11 @@ fn nonblank(text: &str) -> Option<String> {
 }
 
 /// One repetition of a CX field, in either layout.
-fn parse_cx(repetition: &str) -> Cx {
-    let components: Vec<&str> = repetition.split('^').collect();
+fn parse_cx(repetition: &str, component_sep: char, subcomponent_sep: char) -> Cx {
+    let components: Vec<&str> = repetition.split(component_sep).collect();
     let id = components.first().copied().and_then(nonblank);
-    let authority_of = |component: &str| nonblank(component.split('&').next().unwrap_or(""));
+    let authority_of =
+        |component: &str| nonblank(component.split(subcomponent_sep).next().unwrap_or(""));
     let authority = if components.len() > 3 {
         components.get(3).and_then(|c| authority_of(c))
     } else if matches!(components.len(), 2 | 3) {
@@ -145,27 +210,27 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
     text.split(['\r', '\n']).map(str::trim)
 }
 
-/// The fields of a segment line, split on the character after its name.
-fn fields(line: &str) -> Vec<&str> {
-    let separator = line.chars().nth(3).unwrap_or('|');
-    line.split(separator).collect()
+/// The fields of a segment line, split on the declared ER7 field separator.
+fn fields(line: &str, field_sep: char) -> Vec<&str> {
+    line.split(field_sep).collect()
 }
 
 /// [`mrg_identifiers`] for ER7.
 fn mrg_from_er7(cleaned: &str) -> Cx {
+    let seps = msh_separators(cleaned);
     for line in lines(cleaned) {
-        if !line.starts_with("MRG") {
+        if !is_segment(line, "MRG", seps.field) {
             continue;
         }
-        let fields = fields(line);
+        let fields = fields(line, seps.field);
         let Some(mrg_1) = fields.get(1).and_then(|f| nonblank(f)) else {
             return (None, None);
         };
-        for repetition in mrg_1.split('~') {
+        for repetition in mrg_1.split(seps.repetition) {
             let Some(repetition) = nonblank(repetition) else {
                 continue;
             };
-            let (id, authority) = parse_cx(&repetition);
+            let (id, authority) = parse_cx(&repetition, seps.component, seps.subcomponent);
             if id.is_some() || authority.is_some() {
                 return (id, authority);
             }
@@ -177,19 +242,20 @@ fn mrg_from_er7(cleaned: &str) -> Cx {
 
 /// [`pid_identifier_by_authority`] for ER7.
 fn pid_from_er7(cleaned: &str, authority: &str) -> Option<String> {
+    let seps = msh_separators(cleaned);
     for line in lines(cleaned) {
-        if !line.starts_with("PID") {
+        if !is_segment(line, "PID", seps.field) {
             continue;
         }
-        let fields = fields(line);
+        let fields = fields(line, seps.field);
         let Some(pid_3) = fields.get(3).and_then(|f| nonblank(f)) else {
             continue;
         };
-        for repetition in pid_3.split('~') {
+        for repetition in pid_3.split(seps.repetition) {
             let Some(repetition) = nonblank(repetition) else {
                 continue;
             };
-            let (id, found) = parse_cx(&repetition);
+            let (id, found) = parse_cx(&repetition, seps.component, seps.subcomponent);
             if let (Some(id), Some(found)) = (id, found)
                 && authority_matches(&found, authority)
             {
@@ -217,12 +283,15 @@ fn local<'a>(node: Node<'a, '_>) -> &'a str {
     node.tag_name().name()
 }
 
-/// The element's own leading text, as `ElementTree`'s `.text`.
+/// The element's own leading text, skipping comments before the first child element.
 fn own_text(node: Node<'_, '_>) -> Option<String> {
-    node.first_child()
-        .filter(roxmltree::Node::is_text)
-        .and_then(|child| child.text())
-        .and_then(nonblank)
+    let text: String = node
+        .children()
+        .take_while(|child| !child.is_element())
+        .filter(Node::is_text)
+        .filter_map(|child| child.text())
+        .collect();
+    nonblank(&text)
 }
 
 /// The identifier and authority inside one `CX` (or `PID.3` / `MRG.1`)
@@ -321,24 +390,24 @@ mod tests {
     fn a_cx_is_read_in_the_standard_and_the_compacted_layout() {
         // spec/10-senders.md §7.8.
         assert_eq!(
-            parse_cx("123^^^328^PI"),
+            parse_cx("123^^^328^PI", '^', '&'),
             (Some("123".into()), Some("328".into()))
         );
         assert_eq!(
-            parse_cx("123^328"),
+            parse_cx("123^328", '^', '&'),
             (Some("123".into()), Some("328".into()))
         );
         assert_eq!(
-            parse_cx("123^328^PI"),
+            parse_cx("123^328^PI", '^', '&'),
             (Some("123".into()), Some("328".into()))
         );
         // A hierarchic designator: only its first component.
         assert_eq!(
-            parse_cx("1^^^NHS&x&y^NH"),
+            parse_cx("1^^^NHS&x&y^NH", '^', '&'),
             (Some("1".into()), Some("NHS".into()))
         );
-        assert_eq!(parse_cx("123"), (Some("123".into()), None));
-        assert_eq!(parse_cx("^^^328"), (None, Some("328".into())));
+        assert_eq!(parse_cx("123", '^', '&'), (Some("123".into()), None));
+        assert_eq!(parse_cx("^^^328", '^', '&'), (None, Some("328".into())));
     }
 
     #[test]
@@ -458,5 +527,47 @@ mod tests {
         let broken = "<A><PID><x/></PID><PID/><oops";
         assert_eq!(count_segments(broken, "PID"), 0);
         assert_eq!(count_segments("<A><MRG>", "MRG"), 0);
+    }
+
+    #[test]
+    fn custom_er7_separators_count_and_extract_consistently_and_ignore_lookalikes() {
+        let starred = "MSH*^~\\&*140*140*WCRS*WCRS*2026||ADT^A40*C1*P*2.5\r\
+                       PID*1**NEW42^^^140~9999^^^NHS\r\
+                       PIDX*2**OTHER^^^140\r\
+                       MRG*OLD07^^^140\r\
+                       MRGX*IGNORE^^^140";
+        assert_eq!(count_segments(starred, "PID"), 1);
+        assert_eq!(count_segments(starred, "MRG"), 1);
+        assert_eq!(
+            mrg_identifiers(starred),
+            (Some("OLD07".into()), Some("140".into()))
+        );
+        assert_eq!(
+            pid_identifier_by_authority(starred, "140").as_deref(),
+            Some("NEW42")
+        );
+
+        let two_groups = format!("{starred}\rPID*2**SECOND^^^140");
+        assert_eq!(count_segments(&two_groups, "PID"), 2);
+    }
+
+    #[test]
+    fn bom_and_xml_comments_inside_identifiers_do_not_corrupt_values() {
+        let with_comment = format!(
+            "\u{feff}{}",
+            XML_A40
+                .replace("555", "55<!--note-->5")
+                .replace("1111111111", "11111<!--note-->11111")
+        );
+        assert_eq!(
+            pid_identifier_by_authority(&with_comment, "328").as_deref(),
+            Some("555")
+        );
+        assert_eq!(
+            mrg_identifiers(&with_comment),
+            (Some("1111111111".into()), Some("NHS".into()))
+        );
+        assert_eq!(count_segments(&with_comment, "PID"), 1);
+        assert_eq!(count_segments(&with_comment, "MRG"), 1);
     }
 }

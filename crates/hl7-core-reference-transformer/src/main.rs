@@ -41,13 +41,14 @@ fn main() -> ExitCode {
     // Before Tokio spawns any thread; see `ihb_fields::timestamp`.
     ihb_fields::timestamp::capture_local_offset();
 
-    let config = match WrdsConfig::from_env() {
-        Ok(config) => config,
-        Err(errors) => {
-            eprintln!("{NAME}: configuration is not usable:\n{errors}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let mut reader = ihb_config::Reader::from_env();
+    let config = WrdsConfig::read_into(&mut reader);
+    let runtime_config = ihb_transformer::config::Config::read_into(&mut reader);
+    if let Err(errors) = reader.finish() {
+        eprintln!("{NAME}: configuration is not usable:\n{errors}");
+        return ExitCode::FAILURE;
+    }
+
     // Built before the runtime: loading the mTLS certificate is the failure
     // we want at start (see the module doc).
     let transformer = match CoreReference::from_config(&config) {
@@ -68,5 +69,9 @@ fn main() -> ExitCode {
         }
     };
 
-    runtime.block_on(ihb_transformer::main_loop::run(transformer, NAME))
+    runtime.block_on(ihb_transformer::main_loop::run_with_config(
+        transformer,
+        runtime_config,
+        NAME,
+    ))
 }

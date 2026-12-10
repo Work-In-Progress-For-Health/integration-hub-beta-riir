@@ -241,6 +241,10 @@ impl<T: Transport, C: Clock> FhirClient<T, C> {
 
     /// Send with retries. A deadline (monotonic seconds) bounds timeouts and
     /// waits so polling cannot overrun it.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one retry loop; the deadline checks must sit beside each wait they bound"
+    )]
     async fn request(
         &mut self,
         method: Method,
@@ -256,9 +260,19 @@ impl<T: Transport, C: Clock> FhirClient<T, C> {
         let mut attempt = 1_u32;
 
         while attempt <= max {
+            let mut headers = vec![("Accept".to_string(), FHIR_JSON.to_string())];
+            headers.extend(
+                self.auth
+                    .headers(&mut self.transport, &self.clock, deadline)
+                    .await?,
+            );
+            if data.is_some() {
+                headers.push(("Content-Type".to_string(), FHIR_JSON.to_string()));
+            }
+
             let mut timeout = self.settings.timeout_seconds;
             if let Some(deadline) = deadline {
-                // A time left that cannot be computed is no time left.
+                // Recompute after `auth.headers(...)` in case OAuth2 token refresh consumed time.
                 let remaining = float::sub(deadline, self.clock.now()).unwrap_or(0.0);
                 if remaining <= 0.0 {
                     return Err(DeliveryError::Transient(format!(
@@ -266,12 +280,6 @@ impl<T: Transport, C: Clock> FhirClient<T, C> {
                     )));
                 }
                 timeout = timeout.min(remaining);
-            }
-
-            let mut headers = vec![("Accept".to_string(), FHIR_JSON.to_string())];
-            headers.extend(self.auth.headers(&mut self.transport, &self.clock).await?);
-            if data.is_some() {
-                headers.push(("Content-Type".to_string(), FHIR_JSON.to_string()));
             }
 
             let sent = self
@@ -451,21 +459,60 @@ fn check_outcome(response: &Response) -> Result<(), DeliveryError> {
     Ok(())
 }
 
-/// Condense an `OperationOutcome` (or a raw body) into a short string.
+/// Condense an `OperationOutcome` strictly to allow-listed FHIR `severity`
+/// and `code` tokens (`spec/10-senders.md` §8.6, `spec/index.md` §0.8).
+///
+/// Never reads `details.text`, `diagnostics`, non-`OperationOutcome` JSON, or
+/// raw response text so echoed patient payloads can never reach logs or DLQs.
 fn summarise_outcome(response: &Response) -> String {
-    let Some(body) = response.json() else {
-        let text = response.text();
-        let text = if text.is_empty() {
-            hyper::StatusCode::from_u16(response.status)
-                .ok()
-                .and_then(|status| status.canonical_reason())
-                .unwrap_or("no body")
-                .to_string()
-        } else {
-            text
-        };
-        return text.chars().take(MAX_DETAIL_LENGTH).collect();
+    const SEVERITY_ALLOWLIST: [&str; 4] = ["fatal", "error", "warning", "information"];
+    const CODE_ALLOWLIST: [&str; 31] = [
+        "invalid",
+        "structure",
+        "required",
+        "value",
+        "invariant",
+        "security",
+        "login",
+        "unknown",
+        "expired",
+        "forbidden",
+        "suppressed",
+        "processing",
+        "not-supported",
+        "duplicate",
+        "multiple-matches",
+        "not-found",
+        "deleted",
+        "too-long",
+        "code-invalid",
+        "extension",
+        "too-costly",
+        "business-rule",
+        "conflict",
+        "transient",
+        "lock-error",
+        "no-store",
+        "exception",
+        "timeout",
+        "incomplete",
+        "throttled",
+        "informational",
+    ];
+
+    let canonical = || {
+        hyper::StatusCode::from_u16(response.status)
+            .ok()
+            .and_then(|status| status.canonical_reason())
+            .map_or_else(|| format!("HTTP {}", response.status), str::to_string)
     };
+
+    let Some(body) = response.json() else {
+        return canonical();
+    };
+    if body.get("resourceType").and_then(serde_json::Value::as_str) != Some("OperationOutcome") {
+        return canonical();
+    }
 
     let parts: Vec<String> = body
         .get("issue")
@@ -475,27 +522,23 @@ fn summarise_outcome(response: &Response) -> String {
                 .iter()
                 .filter(|issue| issue.is_object())
                 .map(|issue| {
-                    let text = issue
-                        .pointer("/details/text")
+                    let severity = issue
+                        .get("severity")
                         .and_then(serde_json::Value::as_str)
-                        .filter(|text| !text.is_empty())
-                        .or_else(|| issue.get("diagnostics").and_then(serde_json::Value::as_str))
-                        .unwrap_or("");
-                    let field = |name: &str| {
-                        issue
-                            .get(name)
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("?")
-                    };
-                    format!("{}/{}: {text}", field("severity"), field("code"))
-                        .trim()
-                        .to_string()
+                        .filter(|s| SEVERITY_ALLOWLIST.contains(s))
+                        .unwrap_or("unknown");
+                    let code = issue
+                        .get("code")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|c| CODE_ALLOWLIST.contains(c))
+                        .unwrap_or("unknown");
+                    format!("{severity}/{code}")
                 })
                 .collect()
         });
 
     let summary = if parts.is_empty() {
-        body.to_string()
+        format!("OperationOutcome (HTTP {})", response.status)
     } else {
         parts.join("; ")
     };
@@ -723,7 +766,7 @@ mod tests {
                 error,
                 DeliveryError::Permanent {
                     status: 200,
-                    detail: format!("{severity}/processing: detail")
+                    detail: format!("{severity}/processing")
                 }
             );
         }
@@ -982,24 +1025,34 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_is_bounded_and_falls_back_to_the_raw_body() {
-        let long = format!(
-            r#"{{"issue":[{{"severity":"error","code":"x","diagnostics":"{}"}}]}}"#,
-            "d".repeat(2000)
-        );
+    fn summarise_outcome_is_bounded_and_never_echoes_raw_body_or_details() {
+        // spec/10-senders.md §8.6, spec/index.md §0.8.
+        let outcome = br#"{"resourceType":"OperationOutcome","issue":[{"severity":"error","code":"invalid","details":{"text":"NEEDLE_DETAIL"},"diagnostics":"NEEDLE_DIAG"},{"severity":"NEEDLE_SEV","code":"NEEDLE_CODE"}]}"#;
         let summary = summarise_outcome(&Response {
             status: 400,
             headers: vec![],
-            body: long.into_bytes(),
+            body: outcome.to_vec(),
         });
-        assert_eq!(summary.chars().count(), MAX_DETAIL_LENGTH);
+        assert_eq!(summary, "error/invalid; unknown/unknown");
+        assert!(!summary.contains("NEEDLE"));
+
+        let many_issues = serde_json::json!({
+            "resourceType": "OperationOutcome",
+            "issue": (0..100).map(|_| serde_json::json!({"severity": "error", "code": "processing"})).collect::<Vec<_>>()
+        });
+        let bounded = summarise_outcome(&Response {
+            status: 400,
+            headers: vec![],
+            body: many_issues.to_string().into_bytes(),
+        });
+        assert_eq!(bounded.chars().count(), MAX_DETAIL_LENGTH);
 
         let plain = summarise_outcome(&Response {
             status: 400,
             headers: vec![],
-            body: b"gateway said no".to_vec(),
+            body: b"gateway echoed NEEDLE_PLAIN".to_vec(),
         });
-        assert_eq!(plain, "gateway said no");
+        assert_eq!(plain, "Bad Request");
 
         let empty = summarise_outcome(&Response {
             status: 404,
@@ -1008,12 +1061,75 @@ mod tests {
         });
         assert_eq!(empty, "Not Found");
 
-        let no_issues = summarise_outcome(&Response {
+        let wrong_json = summarise_outcome(&Response {
             status: 400,
             headers: vec![],
-            body: br#"{"a":1}"#.to_vec(),
+            body: br#"{"resourceType":"Bundle","needle":"NEEDLE_JSON"}"#.to_vec(),
         });
-        assert_eq!(no_issues, r#"{"a":1}"#);
+        assert_eq!(wrong_json, "Bad Request");
+
+        let empty_issues = summarise_outcome(&Response {
+            status: 422,
+            headers: vec![],
+            body: br#"{"resourceType":"OperationOutcome","issue":[]}"#.to_vec(),
+        });
+        assert_eq!(empty_issues, "OperationOutcome (HTTP 422)");
+    }
+
+    #[tokio::test]
+    async fn oauth_refresh_and_poll_share_one_monotonic_deadline() {
+        // spec/10-senders.md §8.2 — time spent fetching an OAuth token is counted
+        // against the polling deadline, and GET receives the recomputed remainder.
+        struct SlowAuthTransport {
+            clock: FakeClock,
+            token_calls: usize,
+            sent: Vec<Request>,
+            script: std::collections::VecDeque<Result<Response, TransportError>>,
+        }
+        impl Transport for SlowAuthTransport {
+            async fn send(&mut self, request: Request) -> Result<Response, TransportError> {
+                if request.url.contains("/token") {
+                    self.token_calls += 1;
+                    // Simulate OAuth refresh taking 119 s on call #2!
+                    let advance = if self.token_calls == 1 { 0.0 } else { 119.0 };
+                    self.clock.advance(advance);
+                    return Ok(Response {
+                        status: 200,
+                        headers: vec![],
+                        body: br#"{"access_token":"tok","expires_in":61}"#.to_vec(),
+                    });
+                }
+                self.sent.push(request);
+                self.script.pop_front().unwrap()
+            }
+        }
+
+        let clock = FakeClock::new();
+        let auth = Auth::oauth2(
+            "https://auth.example/token",
+            "id",
+            Secret::new("sec"),
+            "scope",
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        let transport = SlowAuthTransport {
+            clock: clock.clone(),
+            token_calls: 0,
+            sent: Vec::new(),
+            script: std::collections::VecDeque::from([
+                reply(202, &[("Content-Location", "/s")], ""),
+                // Retry-After 62 pushes clock past 60s token refresh margin so next GET refreshes OAuth!
+                reply(202, &[("Retry-After", "2")], ""),
+                reply(200, &[], &outcome("information")),
+            ]),
+        };
+        let mut c = FhirClient::new(ENDPOINT, auth, Settings::default(), transport, clock).unwrap();
+        let err = c.send_bundle("{}").await.unwrap_err();
+        assert!(
+            matches!(&err, DeliveryError::Transient(m) if m.contains("Polling deadline reached")),
+            "{err:?}"
+        );
     }
 }
 

@@ -158,26 +158,61 @@ impl Target {
                 "the identity endpoint must be plain http on loopback (spec/12 §5.4.3)".to_string(),
             )
         })?;
-        let (authority, path) = rest.find('/').map_or((rest, "/"), |at| rest.split_at(at));
-        let (host, port) = match authority.rsplit_once(':') {
-            Some((host, port)) if !host.ends_with(']') || authority.contains(']') => {
-                let port = port.parse::<u16>().map_err(|_| {
+        let (authority, path) = rest
+            .find('/')
+            .and_then(|at| rest.split_at_checked(at))
+            .unwrap_or((rest, "/"));
+        let (host, port_text) = if let Some(bracketed) = authority.strip_prefix('[') {
+            let (ipv6, after) = bracketed.split_once(']').ok_or_else(|| {
+                IdentityError::Endpoint(
+                    "the identity endpoint's IPv6 host is missing ']'".to_string(),
+                )
+            })?;
+            let port_text = if after.is_empty() {
+                None
+            } else {
+                Some(after.strip_prefix(':').ok_or_else(|| {
+                    IdentityError::Endpoint(
+                        "the identity endpoint's port is not a number".to_string(),
+                    )
+                })?)
+            };
+            if ipv6 != "::1" {
+                return Err(IdentityError::Endpoint(format!(
+                    "{ipv6} is not a loopback address; the identity endpoint carries a secret and \
+                     a bearer token and is never reached over a network (spec/12 §5.4.3)"
+                )));
+            }
+            (ipv6, port_text)
+        } else {
+            let (host, port_text) = match authority.split_once(':') {
+                Some((host, port)) => (host, Some(port)),
+                None => (authority, None),
+            };
+            if !matches!(host, "localhost" | "127.0.0.1") {
+                return Err(IdentityError::Endpoint(format!(
+                    "{host} is not a loopback address; the identity endpoint carries a secret and \
+                     a bearer token and is never reached over a network (spec/12 §5.4.3)"
+                )));
+            }
+            (host, port_text)
+        };
+        let port = match port_text {
+            None => 80_u16,
+            Some(raw) => {
+                let port = raw.parse::<u16>().map_err(|_| {
                     IdentityError::Endpoint(
                         "the identity endpoint's port is not a number".to_string(),
                     )
                 })?;
-                (host, port)
+                if port == 0 {
+                    return Err(IdentityError::Endpoint(
+                        "the identity endpoint's port must not be 0".to_string(),
+                    ));
+                }
+                port
             }
-            _ => (authority, 80),
         };
-        let host = host.trim_start_matches('[').trim_end_matches(']');
-
-        if !matches!(host, "localhost" | "127.0.0.1" | "::1") {
-            return Err(IdentityError::Endpoint(format!(
-                "{host} is not a loopback address; the identity endpoint carries a secret and \
-                 a bearer token and is never reached over a network (spec/12 §5.4.3)"
-            )));
-        }
 
         Ok(Self {
             host: host.to_string(),
@@ -193,9 +228,14 @@ async fn exchange(target: &Target, headers: &[(String, String)]) -> Result<Strin
         .await
         .map_err(|error| IdentityError::Endpoint(error.to_string()))?;
 
+    let host_header = if target.host.contains(':') {
+        format!("[{}]", target.host)
+    } else {
+        target.host.clone()
+    };
     let mut request = format!(
         "GET {} HTTP/1.0\r\nHost: {}:{}\r\nAccept: application/json\r\n",
-        target.path, target.host, target.port
+        target.path, host_header, target.port
     );
     for (name, value) in headers {
         // A header value with a line break would be a second header.
@@ -281,6 +321,9 @@ mod tests {
             "http://localhost:42356/msi/token?x=1",
             "http://127.0.0.1:8081/",
             "http://[::1]:9/t",
+            "http://[::1]/t",
+            "http://localhost/msi/token",
+            "http://127.0.0.1",
         ] {
             assert!(Target::parse(ok).is_ok(), "{ok}");
         }
@@ -289,6 +332,13 @@ mod tests {
             "http://169.254.169.254/metadata/identity/oauth2/token",
             "http://example.com/t",
             "http://localhost.evil.example/t",
+            "http://localhost:0/t",
+            "http://localhost:abc/t",
+            "http://[::1/t",
+            "http://[::1]extra/t",
+            "http://[localhost]:80/t",
+            "http://[::2]:80/t",
+            "http://::1/t",
         ] {
             assert!(Target::parse(bad).is_err(), "{bad}");
         }
@@ -300,6 +350,29 @@ mod tests {
             Target::parse("http://localhost:42356/msi/token?api-version=2019-08-01").unwrap();
         assert_eq!(target.port, 42356);
         assert_eq!(target.path, "/msi/token?api-version=2019-08-01");
+
+        let ipv6 = Target::parse("http://[::1]/t").unwrap();
+        assert_eq!(ipv6.host, "::1");
+        assert_eq!(ipv6.port, 80);
+        assert_eq!(ipv6.path, "/t");
+
+        let host_only = Target::parse("http://127.0.0.1").unwrap();
+        assert_eq!(host_only.host, "127.0.0.1");
+        assert_eq!(host_only.port, 80);
+        assert_eq!(host_only.path, "/");
+    }
+
+    #[tokio::test]
+    async fn non_get_requests_are_refused_without_touching_the_network() {
+        let error = fetch(TokenRequest {
+            method: Method::Post,
+            url: "http://127.0.0.1:1/msi/token".to_string(),
+            headers: Vec::new(),
+            body: None,
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(error, IdentityError::Endpoint(_)), "{error}");
     }
 
     #[tokio::test]
@@ -333,6 +406,37 @@ mod tests {
 
         assert!(error.to_string().contains("400"), "{error}");
         assert!(!error.to_string().contains("s3cret"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn ipv6_target_formats_bracketed_host_header() {
+        let Ok(listener) = TcpListener::bind("[::1]:0").await else {
+            return;
+        };
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0; 4096];
+            let read = socket.read(&mut buffer).await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n\
+                      {\"access_token\":\"abc\",\"expires_in\":3600}",
+                )
+                .await
+                .unwrap();
+            String::from_utf8_lossy(&buffer[..read]).to_string()
+        });
+
+        let body = fetch(get(format!("http://[::1]:{port}/msi/token")))
+            .await
+            .unwrap();
+        assert!(body.contains("abc"));
+        let request = handle.await.unwrap();
+        assert!(
+            request.contains(&format!("Host: [::1]:{port}\r\n")),
+            "{request}"
+        );
     }
 
     #[tokio::test]

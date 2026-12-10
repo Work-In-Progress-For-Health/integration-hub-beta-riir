@@ -73,6 +73,7 @@
 
 use hl7_2::{Error, Message};
 
+pub mod msh;
 pub mod timestamp;
 
 /// Read a field, component or subcomponent, or `""` when it is not there.

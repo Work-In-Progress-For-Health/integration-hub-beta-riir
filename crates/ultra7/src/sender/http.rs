@@ -40,17 +40,39 @@ struct Target {
     host_header: String,
 }
 
+/// Split an authority (without userinfo) into `(host, explicit_port)`,
+/// handling RFC 3986 bracketed IPv6 literals (`[::1]` and `[::1]:8080`).
+fn split_host_port(authority: &str) -> Result<(&str, Option<&str>), &'static str> {
+    if let Some(bracketed) = authority.strip_prefix('[') {
+        let (host, after) = bracketed.split_once(']').ok_or("Invalid host in URL")?;
+        if after.is_empty() {
+            Ok((host, None))
+        } else {
+            let port = after.strip_prefix(':').ok_or("Invalid port in URL")?;
+            Ok((host, Some(port)))
+        }
+    } else {
+        Ok(match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        })
+    }
+}
+
+/// Maximum HTTP response body buffered from an endpoint (16 MiB).
+const MAX_RESPONSE_BYTES: usize = 16_777_216;
+/// One byte past [`MAX_RESPONSE_BYTES`] so `.take(READ_CAP)` detects truncation.
+const READ_CAP: u64 = 16_777_217;
+
 /// Check the scheme and split the URL. `Err` carries the `§7.3` / `§7.5`
 /// error text, which names the problem but never echoes the URL, so any
 /// userinfo in it cannot reach the terminal.
 fn validate(endpoint: &Endpoint) -> Result<Target, String> {
-    if endpoint.url.is_empty() {
+    let url = endpoint.url.trim();
+    if url.is_empty() {
         return Err("URL is required".to_owned());
     }
-    let (scheme, rest) = endpoint
-        .url
-        .split_once("://")
-        .unwrap_or((endpoint.url.as_str(), ""));
+    let (scheme, rest) = url.split_once("://").unwrap_or((url, ""));
     let scheme = scheme.to_ascii_lowercase();
     match scheme.as_str() {
         "http" => {}
@@ -62,8 +84,10 @@ fn validate(endpoint: &Endpoint) -> Result<Target, String> {
         }
         other => return Err(format!("Unsupported URL scheme: {other}")),
     }
-    let split = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(split);
+    let (authority, tail) = rest
+        .find(['/', '?', '#'])
+        .and_then(|at| rest.split_at_checked(at))
+        .unwrap_or((rest, ""));
     let tail = tail.split('#').next().unwrap_or("");
     let path = if tail.starts_with('/') {
         tail.to_owned()
@@ -71,15 +95,15 @@ fn validate(endpoint: &Endpoint) -> Result<Target, String> {
         format!("/{tail}")
     };
     let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) if !h.ends_with(']') || h.starts_with('[') => (
-            h,
-            p.parse::<u16>()
-                .map_err(|_| "Invalid port in URL".to_owned())?,
-        ),
-        _ => (authority, 80),
+    let (host, explicit_port) = split_host_port(authority).map_err(str::to_owned)?;
+    let port = match explicit_port {
+        Some(raw) => raw
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p >= 1)
+            .ok_or_else(|| "Invalid port in URL".to_owned())?,
+        None => 80,
     };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
     if host.is_empty() {
         return Err("URL has no host".to_owned());
     }
@@ -138,7 +162,13 @@ fn post(endpoint: &Endpoint, body: &[u8], headers: &[(String, String)]) -> SendR
         sock.write_all(req.as_bytes())?;
         sock.write_all(body)?;
         let mut raw = Vec::new();
-        sock.read_to_end(&mut raw)?;
+        (&mut sock).take(READ_CAP).read_to_end(&mut raw)?;
+        if raw.len() > MAX_RESPONSE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "HTTP response exceeds maximum size",
+            ));
+        }
         Ok(raw)
     };
     let raw = match exchange() {
@@ -277,14 +307,15 @@ pub fn url_host_port(url: &str) -> (String, Option<u16>) {
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) if !h.ends_with(']') || h.starts_with('[') => (h, p.parse::<u16>().ok()),
-        _ => (authority, None),
+    let Ok((host, port)) = split_host_port(authority) else {
+        return (url.to_owned(), None);
     };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
     if host.is_empty() {
         (url.to_owned(), None)
     } else {
-        (host.to_owned(), port)
+        (
+            host.to_owned(),
+            port.and_then(|p| p.parse::<u16>().ok()).filter(|p| *p >= 1),
+        )
     }
 }

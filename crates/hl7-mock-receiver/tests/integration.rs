@@ -206,6 +206,8 @@ async fn a_message_split_across_writes_is_reassembled() {
 
     let mut stream = TcpStream::connect(mock.address).await.unwrap();
     stream.write_all(head).await.unwrap();
+    // pause-ok: the pause is the stimulus, a gap between the two halves of
+    // one frame (spec/17 §5.3).
     tokio::time::sleep(Duration::from_millis(20)).await;
     stream.write_all(tail).await.unwrap();
 

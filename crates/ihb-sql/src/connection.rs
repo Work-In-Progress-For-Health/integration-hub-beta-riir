@@ -46,6 +46,7 @@ impl std::fmt::Debug for SqlConnection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SqlConnection")
             .field("server", &self.config.server)
+            .field("port", &self.config.port)
             .field("database", &self.config.database)
             .field("auth", &self.config.auth.describe())
             .field("open", &self.client.is_some())
@@ -122,7 +123,7 @@ impl SqlConnection {
     async fn open(&self) -> Result<Connected, SqlError> {
         let mut config = Config::new();
         config.host(&self.config.server);
-        config.port(1433);
+        config.port(self.config.port);
         config.database(&self.config.database);
 
         // §5.5 and §5.8. `Required` means TLS or no connection: the server
@@ -170,13 +171,14 @@ impl SqlConnection {
 
         tracing::info!(
             server = %self.config.server,
+            port = self.config.port,
             database = %self.config.database,
             auth = self.config.auth.describe(),
             encrypt = self.config.encrypt,
             "opening a database connection"
         );
 
-        let address = format!("{}:1433", self.config.server);
+        let address = format_host_port(&self.config.server, self.config.port);
         let stream = TcpStream::connect(&address)
             .await
             .map_err(|error| SqlError::Connect {
@@ -272,6 +274,15 @@ async fn statement(client: &mut Connected, sql: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// Format `server:port` for TCP connection, bracketing bare IPv6 literals.
+fn format_host_port(server: &str, port: u16) -> String {
+    if server.contains(':') && !server.starts_with('[') {
+        format!("[{server}]:{port}")
+    } else {
+        format!("{server}:{port}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,6 +291,7 @@ mod tests {
     fn config() -> SqlConfig {
         SqlConfig {
             server: "sqlserver".to_string(),
+            port: 1433,
             database: "monitoring".to_string(),
             auth: Auth::Password {
                 username: "sa".to_string(),
@@ -339,5 +351,13 @@ mod tests {
 
         assert!(matches!(error, SqlError::Token(_)), "{error:?}");
         assert!(error.to_string().contains("IDENTITY_ENDPOINT"), "{error}");
+    }
+
+    #[test]
+    fn format_host_port_brackets_bare_ipv6() {
+        assert_eq!(format_host_port("sqlserver", 1433), "sqlserver:1433");
+        assert_eq!(format_host_port("127.0.0.1", 1433), "127.0.0.1:1433");
+        assert_eq!(format_host_port("::1", 1433), "[::1]:1433");
+        assert_eq!(format_host_port("[::1]", 1433), "[::1]:1433");
     }
 }

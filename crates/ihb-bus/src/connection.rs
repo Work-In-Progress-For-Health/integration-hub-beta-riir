@@ -179,19 +179,21 @@ fn host_of(connection_string: &str) -> Option<String> {
         .map(|(_, value)| value.trim())?;
 
     let without_scheme = endpoint
-        .strip_prefix("sb://")
-        .or_else(|| endpoint.strip_prefix("amqps://"))
-        .or_else(|| endpoint.strip_prefix("amqp://"))
-        .unwrap_or(endpoint);
+        .split_once("://")
+        .map_or(endpoint, |(_, rest)| rest);
 
-    Some(
-        without_scheme
-            .trim_end_matches('/')
-            .split('/')
-            .next()
-            .unwrap_or(without_scheme)
-            .to_string(),
-    )
+    let authority = without_scheme
+        .trim_end_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme);
+
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
+        .trim();
+
+    (!host.is_empty()).then(|| host.to_string())
 }
 
 #[cfg(test)]
@@ -335,5 +337,25 @@ mod tests {
         // misconfiguration harder to diagnose for no gain.
         let endpoint = Endpoint::from_config(None, Some("inthub-prod")).unwrap();
         assert!(format!("{endpoint:?}").contains("inthub-prod"));
+    }
+
+    #[test]
+    fn host_of_strips_scheme_case_insensitively_and_strips_userinfo() {
+        // spec/03-message-bus.md §1 and spec/02-configuration.md §10.4.
+        let upper = "Endpoint=SB://inthub-prod.servicebus.windows.net/;SharedAccessKey=k";
+        assert_eq!(
+            Endpoint::from_config(Some(upper), None)
+                .unwrap()
+                .namespace(),
+            "inthub-prod.servicebus.windows.net"
+        );
+
+        let userinfo =
+            "Endpoint=sb://user:NEEDLE@inthub-prod.servicebus.windows.net/;SharedAccessKey=k";
+        let resolved = Endpoint::from_config(Some(userinfo), None)
+            .unwrap()
+            .namespace();
+        assert_eq!(resolved, "inthub-prod.servicebus.windows.net");
+        assert!(!resolved.contains("NEEDLE"), "{resolved}");
     }
 }

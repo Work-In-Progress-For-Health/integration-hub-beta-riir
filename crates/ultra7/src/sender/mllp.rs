@@ -11,6 +11,18 @@ use crate::model::{Endpoint, Message};
 const START_BLOCK: u8 = 0x0b;
 /// MLLP end block (followed by CR).
 const END_BLOCK: u8 = 0x1c;
+/// Maximum MLLP reply frame buffered from a downstream peer (16 MiB).
+const MAX_FRAME_BYTES: usize = 16_777_216;
+
+/// Trim whitespace and strip `[`/`]` from a bracketed IPv6 literal (`None` if empty).
+fn clean_mllp_host(host: &str) -> Option<&str> {
+    let trimmed = host.trim();
+    let bare = trimmed
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    (!bare.is_empty()).then_some(bare)
+}
 
 /// Segment separators to CR, edges trimmed (`§7.2`).
 ///
@@ -52,28 +64,25 @@ pub fn send_mllp(endpoint: &Endpoint, message: &Message) -> SendResult {
     let Some(port) = endpoint.port.filter(|p| *p != 0) else {
         return SendResult::failure(0.0, String::new(), "Host and port are required");
     };
-    if endpoint.host.is_empty() {
+    let Some(host) = clean_mllp_host(&endpoint.host) else {
         return SendResult::failure(0.0, String::new(), "Host and port are required");
-    }
+    };
     let frame = frame_of(message);
 
     let timeout = timeout_of(endpoint);
     let start = Instant::now();
     let exchange = || -> std::io::Result<Vec<u8>> {
-        let addr = (endpoint.host.as_str(), port)
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::NotFound, "host did not resolve")
-            })?;
+        let addr = (host, port).to_socket_addrs()?.next().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "host did not resolve")
+        })?;
         let mut sock = TcpStream::connect_timeout(&addr, timeout)?;
         sock.set_read_timeout(Some(timeout))?;
         sock.set_write_timeout(Some(timeout))?;
         sock.write_all(&frame)?;
-        // Read to the end block, EOF or the timeout (`§7.2`).
+        // Read to the end block, EOF or the timeout (`§7.2`), within MAX_FRAME_BYTES.
         let mut buf = Vec::new();
         let mut chunk = [0_u8; 4096];
-        while !buf.contains(&END_BLOCK) {
+        loop {
             let n = sock.read(&mut chunk)?;
             if n == 0 {
                 break;
@@ -81,7 +90,17 @@ pub fn send_mllp(endpoint: &Endpoint, message: &Message) -> SendResult {
             let read = chunk
                 .get(..n)
                 .ok_or_else(|| std::io::Error::other("read more than the buffer"))?;
+            let done = read.contains(&END_BLOCK);
             buf.extend_from_slice(read);
+            if buf.len() > MAX_FRAME_BYTES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "MLLP reply exceeds maximum frame size",
+                ));
+            }
+            if done {
+                break;
+            }
         }
         Ok(buf)
     };
@@ -188,16 +207,13 @@ impl MllpStreamSession {
         let Some(port) = self.endpoint.port.filter(|p| *p != 0) else {
             return Err(std::io::Error::other("Host and port are required"));
         };
-        if self.endpoint.host.is_empty() {
+        let Some(host) = clean_mllp_host(&self.endpoint.host) else {
             return Err(std::io::Error::other("Host and port are required"));
-        }
+        };
         let timeout = timeout_of(&self.endpoint);
-        let addr = (self.endpoint.host.as_str(), port)
-            .to_socket_addrs()?
-            .next()
-            .ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::NotFound, "host did not resolve")
-            })?;
+        let addr = (host, port).to_socket_addrs()?.next().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "host did not resolve")
+        })?;
         let sock = TcpStream::connect_timeout(&addr, timeout)?;
         sock.set_read_timeout(Some(timeout))?;
         sock.set_write_timeout(Some(timeout))?;
@@ -272,6 +288,12 @@ impl MllpStreamSession {
                 .get(..n)
                 .ok_or_else(|| std::io::Error::other("read more than the buffer"))?;
             self.buffer.extend_from_slice(read);
+            if self.buffer.len() > MAX_FRAME_BYTES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "MLLP reply exceeds maximum frame size",
+                ));
+            }
         }
     }
 }

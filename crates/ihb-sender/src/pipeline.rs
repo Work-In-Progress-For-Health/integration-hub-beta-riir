@@ -237,6 +237,18 @@ where
     let (store, events, metrics) = (*store, *events, *metrics);
 
     // ---- Step 1: decode. -------------------------------------------
+    if let Some(body_error) = &message.body_error {
+        let error = DeliveryError::Unexpected(format!("could not read message body: {body_error}"));
+        tracing::error!("{}", error.log_line("unknown"));
+        events.log_message_failed(
+            "[Unreadable AMQP body]",
+            &error.to_string(),
+            Some(error.validation_result()),
+            None,
+        );
+        return Settlement::Retry;
+    }
+
     let Ok(body) = std::str::from_utf8(&message.body) else {
         let error = DeliveryError::Unexpected("the message body is not valid UTF-8".to_string());
         tracing::error!("{}", error.log_line("unknown"));
@@ -401,12 +413,11 @@ where
 
             // ---- Step 11: even when the acknowledgement was negative
             // (§2.1), for the transports that do not classify it.
+            let ack =
+                sanitise_acknowledgement(verdict.acknowledgement(), events.redaction_enabled());
             events.log_message_processed(
                 body,
-                Some(&format!(
-                    "Message sent successfully, received ACK: {}",
-                    verdict.acknowledgement()
-                )),
+                Some(&format!("Message sent successfully, received ACK: {ack}")),
                 correlation_id,
             );
 
@@ -425,6 +436,21 @@ where
             }
         }
     }
+}
+
+/// Redact unrecognised acknowledgement payloads when redaction is enabled so
+/// `MESSAGE_PROCESSED` descriptions cannot leak downstream patient echoes.
+fn sanitise_acknowledgement(ack: &str, redaction_enabled: bool) -> String {
+    const ALLOWED_TOKENS: [&str; 12] = [
+        "AA", "CA", "AE", "AR", "CE", "CR", "Success", "OK", "HTTP 200", "HTTP 202", "200", "202",
+    ];
+    if !redaction_enabled || ack.is_empty() || ALLOWED_TOKENS.contains(&ack) {
+        return ack.to_string();
+    }
+    if ack.starts_with("MSH|") {
+        return ihb_telemetry::redact::redact_hl7(ack);
+    }
+    "[redacted]".to_string()
 }
 
 /// Everything a sender holds for its lifetime, as against per message.
@@ -598,6 +624,7 @@ mod tests {
         };
         let message = Incoming {
             body: b"MSH|^~\\&|A|B|C|D|20250505||ADT^A31|M1|P|2.5".to_vec(),
+            body_error: None,
             message_id: None,
             session_id: None,
             properties: ihb_bus::Properties::default(),
@@ -676,6 +703,7 @@ mod tests {
     fn incoming(body: &[u8], session: Option<&str>, delivery_count: Option<u32>) -> Incoming {
         Incoming {
             body: body.to_vec(),
+            body_error: None,
             message_id: None,
             session_id: session.map(str::to_string),
             properties: ihb_bus::Properties::default(),
@@ -844,5 +872,35 @@ mod tests {
         assert_eq!(stored.len(), 1);
         let json = String::from_utf8(stored[0].body.clone()).unwrap();
         assert!(json.contains("not an hl7 message"), "{json}");
+    }
+
+    #[tokio::test]
+    async fn unreadable_amqp_body_is_retried_and_never_delivered() {
+        let mut msg = incoming(b"", Some("s"), None);
+        msg.body_error = Some("AMQP body could not be read as binary data".to_string());
+        let (settlement, stored) = run_with_store(
+            &mut Failing(DeliveryError::Unexpected("must not be called".to_string())),
+            &msg,
+            "fallback",
+        )
+        .await;
+        assert_eq!(settlement, Settlement::Retry);
+        assert_eq!(stored.len(), 0, "nothing may be stored for a retry");
+    }
+
+    #[test]
+    fn non_allowlisted_acknowledgements_are_redacted_when_enabled() {
+        assert_eq!(sanitise_acknowledgement("Success", true), "Success");
+        assert_eq!(sanitise_acknowledgement("HTTP 200", true), "HTTP 200");
+        assert_eq!(
+            sanitise_acknowledgement("custom SECRET body", true),
+            "[redacted]"
+        );
+        assert_eq!(
+            sanitise_acknowledgement("custom SECRET body", false),
+            "custom SECRET body"
+        );
+        let er7 = sanitise_acknowledgement("MSH|^~\\&|A\rMSA|AA|M1|SECRET", true);
+        assert!(!er7.contains("SECRET"), "{er7}");
     }
 }

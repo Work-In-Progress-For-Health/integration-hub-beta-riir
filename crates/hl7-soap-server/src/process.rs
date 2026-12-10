@@ -355,7 +355,64 @@ fn sorted(values: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use ihb_bus::error::BusError;
+    use ihb_bus::fake::{FakeBus, FakeSender};
+    use ihb_bus::retry::Disposition;
+
     use super::*;
+
+    const EGRESS: &str = "lims-transformer-ingress";
+    const STORE: &str = "messagestore";
+    const LIMS: &str = include_str!("../../../local/sample_messages/lims-to-mpi.sample.xml");
+
+    struct FixedMint;
+
+    impl Mint for FixedMint {
+        fn correlation_id(&self) -> String {
+            "fixed-correlation-id".to_string()
+        }
+        fn received_at(&self) -> String {
+            "2026-08-20T09:15:00+00:00".to_string()
+        }
+    }
+
+    struct FailingSink(&'static str);
+
+    #[allow(clippy::unused_async_trait_impl)]
+    impl MessageSink for FailingSink {
+        async fn send(&self, _message: Outgoing) -> Result<(), BusError> {
+            Err(BusError::Send {
+                destination: self.0.to_string(),
+                attempts: 1,
+                reason: "broker unavailable".to_string(),
+                disposition: Disposition::Retry,
+            })
+        }
+
+        fn entity(&self) -> &str {
+            self.0
+        }
+    }
+
+    fn base_config(extra: &[(&str, &str)]) -> Config {
+        let mut pairs: Vec<(String, String)> = [
+            ("WORKFLOW_ID", "lims-soapserver"),
+            ("MICROSERVICE_ID", "hl7-soap-server"),
+            ("HEALTH_BOARD", "WLIMS"),
+            ("PEER_SERVICE", "MPI"),
+            ("EGRESS_QUEUE_NAME", EGRESS),
+            ("EGRESS_SESSION_ID", "lims-soapserver"),
+            ("MESSAGE_STORE_QUEUE_NAME", STORE),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        for (key, value) in extra {
+            pairs.retain(|(name, _)| name != key);
+            pairs.push(((*key).to_string(), (*value).to_string()));
+        }
+        Config::from_pairs(pairs).expect("test configuration is complete")
+    }
 
     #[test]
     fn an_allow_list_renders_sorted_and_comma_spaced() {
@@ -366,5 +423,88 @@ mod tests {
         );
         assert_eq!(sorted(&["328".to_string()]), "328");
         assert_eq!(sorted(&[]), "");
+    }
+
+    #[tokio::test]
+    async fn a_failing_egress_returns_a_500_server_fault_and_never_acknowledges() {
+        // spec/08-hl7-soap-server.md §3.1 and AGENTS.md: never acknowledge a
+        // message that was not delivered.
+        let processor = Processor::with_mint(
+            base_config(&[]),
+            FailingSink(EGRESS),
+            Option::<FakeSender>::None,
+            FixedMint,
+        );
+        let fault = processor.process(LIMS).await.unwrap_err();
+        assert_eq!(fault.status, 500);
+        assert_eq!(fault.code, "Server");
+        assert_eq!(
+            fault.reason,
+            "Unexpected server error while processing SOAP request."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failing_message_store_is_swallowed_and_the_message_still_delivers() {
+        // spec/08-hl7-soap-server.md §3.4 and AGENTS.md: a failure to persist
+        // is logged and swallowed; forwarding proceeds and succeeds.
+        let bus = FakeBus::new();
+        let processor = Processor::with_mint(
+            base_config(&[("MESSAGE_STORE_ENABLED", "true")]),
+            bus.sender(EGRESS),
+            Some(FailingSink(STORE)),
+            FixedMint,
+        );
+        let accepted = processor
+            .process(LIMS)
+            .await
+            .expect("store failure must not block delivery");
+        assert_ne!(accepted.control_id, "");
+        assert_eq!(bus.all_sent(EGRESS).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_allowed_structure_with_no_schema_in_the_flow_is_a_500_configuration_fault() {
+        // spec/08-hl7-soap-server.md §3.1: structure in ALLOWED_HL7_STRUCTURES
+        // that is absent from the flow schema map is 500 Server.Configuration.
+        let bus = FakeBus::new();
+        let processor = Processor::with_mint(
+            base_config(&[("ALLOWED_HL7_STRUCTURES", "ACK")]),
+            bus.sender(EGRESS),
+            Option::<FakeSender>::None,
+            FixedMint,
+        );
+        let fault = processor
+            .process("<Envelope><Body><ACK><MSH/></ACK></Body></Envelope>")
+            .await
+            .unwrap_err();
+        assert_eq!(fault.status, 500);
+        assert_eq!(fault.code, "Server.Configuration");
+        assert_eq!(fault.reason, "SOAP schema mapping is not configured.");
+        assert_eq!(bus.all_sent(EGRESS), [] as [ihb_bus::Incoming; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_schema_invalid_payload_is_a_400_without_echoing_patient_values() {
+        // spec/08-hl7-soap-server.md §3.1, §5.4 and AGENTS.md rule 1.
+        let bus = FakeBus::new();
+        let processor = Processor::with_mint(
+            base_config(&[]),
+            bus.sender(EGRESS),
+            Option::<FakeSender>::None,
+            FixedMint,
+        );
+        let invalid = LIMS
+            .replace("<ns0:PID>", "<ns0:PIDX>")
+            .replace("</ns0:PID>", "</ns0:PIDX>")
+            .replace("Lims2val", "SECRET_PATIENT_999");
+        let fault = processor.process(&invalid).await.unwrap_err();
+        assert_eq!(fault.status, 400);
+        assert!(
+            !fault.reason.contains("SECRET_PATIENT_999"),
+            "{}",
+            fault.reason
+        );
+        assert_eq!(bus.all_sent(EGRESS), [] as [ihb_bus::Incoming; 0]);
     }
 }

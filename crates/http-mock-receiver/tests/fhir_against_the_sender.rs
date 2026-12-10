@@ -127,8 +127,12 @@ async fn an_error_outcome_after_polling_is_permanent_even_though_the_post_was_ac
         .await
         .unwrap_err();
 
+    // The detail is the allow-listed `severity/code` only; the outcome's
+    // free text can carry patient data and is never echoed
+    // (`spec/10-senders.md` §8.6, Codex 2026-12-03 #3).
     assert!(
-        matches!(&error, DeliveryError::Permanent { detail, .. } if detail.contains("Patient could not be matched")),
+        matches!(&error, DeliveryError::Permanent { detail, .. }
+            if detail == "error/business-rule" && !detail.contains("Patient")),
         "{error:?}"
     );
     mock.stop().await;

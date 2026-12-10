@@ -1,10 +1,8 @@
 //! The NHS Wales Integration Hub operations dashboard.
 //!
-//! Implements [`spec/15-dashboard.md`]. Flow health, queue depths,
+//! Implements `spec/15-dashboard.md`. Flow health, queue depths,
 //! exceptions, message throughput, and three alarm rules with e-mail
 //! escalation.
-//!
-//! [`spec/15-dashboard.md`]: ../../../spec/15-dashboard.md
 //!
 //! # The guarantee everything else is arranged around
 //!

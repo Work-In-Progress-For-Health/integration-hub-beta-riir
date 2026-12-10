@@ -184,6 +184,26 @@ fn sanitise(raw: &str) -> String {
                 }
             }
             out.push_str("<value>");
+        } else if c == '&' {
+            // Unquoted XML entity / numeric character references (`&NAME;`,
+            // `&#123;`) can appear verbatim in parser diagnostics.
+            let mut look = chars.clone();
+            let mut closed = false;
+            for inner in look.by_ref() {
+                if inner == ';' {
+                    closed = true;
+                    break;
+                }
+                if inner.is_whitespace() || matches!(inner, '&' | '<' | '>' | '\'' | '"') {
+                    break;
+                }
+            }
+            if closed {
+                chars = look;
+                out.push_str("<value>");
+            } else {
+                out.push(c);
+            }
         } else {
             out.push(c);
         }
@@ -430,7 +450,7 @@ fn validate_with_xsd_schema(xml: &str, schema: &Path) -> Result<Findings, Valida
         let _ = runtime.end_validation();
 
         outcome
-            .map_err(|error| ValidationError::xml(format!("{error:?}")))
+            .map_err(|error| ValidationError::xml(sanitise(&format!("{error:?}"))))
             .map(|_outcome| runtime.sink.raw.clone())
     })??;
 
@@ -444,7 +464,8 @@ fn validate_with_xsd_schema(xml: &str, schema: &Path) -> Result<Findings, Valida
 
 /// Validate with `uppsala`, the cross-check.
 fn validate_with_uppsala(xml: &str, schema: &Path) -> Result<Findings, ValidationError> {
-    let document = uppsala::parse(xml).map_err(|error| ValidationError::xml(error.to_string()))?;
+    let document = uppsala::parse(xml)
+        .map_err(|error| ValidationError::xml(sanitise(&format!("{error:?}"))))?;
 
     let raw = with_uppsala_validator(schema, |validator| {
         validator
@@ -728,5 +749,61 @@ mod tests {
         let first = with_xsd_schema_validator(&path, |v, _| std::ptr::from_ref(v)).unwrap();
         let second = with_xsd_schema_validator(&path, |v, _| std::ptr::from_ref(v)).unwrap();
         assert!(std::ptr::eq(first, second));
+    }
+
+    #[test]
+    fn malformed_xml_parse_errors_are_sanitised() {
+        // spec/index.md §0.8 — quoted values in XML parser errors must never
+        // echo payload content.
+        let path = schema_path(Flow::Phw, "ADT_A05").unwrap();
+        let malformed = "<ADT_A05><PID a=\"NEEDLE9999999999\"></WRONG>";
+
+        let Err(xsd_err) = validate_with_xsd_schema(malformed, &path) else {
+            panic!("expected xsd-schema XML parse error");
+        };
+        assert!(
+            !xsd_err.to_string().contains("NEEDLE9999999999"),
+            "{xsd_err}"
+        );
+
+        let Err(uppsala_err) = validate_with_uppsala(malformed, &path) else {
+            panic!("expected uppsala XML parse error");
+        };
+        assert!(
+            !uppsala_err.to_string().contains("NEEDLE9999999999"),
+            "{uppsala_err}"
+        );
+
+        let Err(public_err) = validate_file(malformed, &path) else {
+            panic!("expected validate_file XML parse error");
+        };
+        assert!(
+            !public_err.to_string().contains("NEEDLE9999999999"),
+            "{public_err}"
+        );
+
+        assert_eq!(
+            sanitise("bad entity &NEEDLE; here"),
+            "bad entity <value> here"
+        );
+        assert_eq!(
+            sanitise("bad ref &#9999999999; here"),
+            "bad ref <value> here"
+        );
+        assert_eq!(sanitise("plain a & b"), "plain a & b");
+
+        for payload in [
+            "<ADT_A05><PID>&NEEDLE9999999999;</PID></ADT_A05>",
+            "<ADT_A05><PID>&#9999999999;</PID></ADT_A05>",
+        ] {
+            if let Err(err) = validate_with_uppsala(payload, &path) {
+                assert!(!err.to_string().contains("NEEDLE9999999999"), "{err}");
+                assert!(!err.to_string().contains("9999999999"), "{err}");
+            }
+            if let Err(err) = validate_file(payload, &path) {
+                assert!(!err.to_string().contains("NEEDLE9999999999"), "{err}");
+                assert!(!err.to_string().contains("9999999999"), "{err}");
+            }
+        }
     }
 }

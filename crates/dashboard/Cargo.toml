@@ -25,21 +25,16 @@ kql-sanitize.workspace = true
 askama.workspace = true
 base64.workspace = true
 axum.workspace = true
-futures-util = { workspace = true, features = ["alloc"] }
-hmac.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 ihb-config.workspace = true
-ihb-health.workspace = true
 ihb-runtime.workspace = true
 ihb-telemetry.workspace = true
 ihb-identity.workspace = true
 ihb-tls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
-thiserror.workspace = true
 time.workspace = true
 time-tz.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "sync", "time", "signal"] }

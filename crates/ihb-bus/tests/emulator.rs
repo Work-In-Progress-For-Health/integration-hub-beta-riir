@@ -344,6 +344,8 @@ async fn a_session_lock_is_renewed_while_a_batch_is_held() {
     // Longer than one renewal interval, so at least one fires while the
     // "handler" is running. The handler holds no lock, which is what lets
     // renewal happen at all.
+    // pause-ok: real time is the thing under test; the broker's lock must
+    // outlive its duration, which no virtual clock reaches (spec/17 §5.3).
     tokio::time::sleep(Duration::from_secs(25)).await;
 
     // spec/03-message-bus.md §5.1.4 — stop the renewer BEFORE settling and

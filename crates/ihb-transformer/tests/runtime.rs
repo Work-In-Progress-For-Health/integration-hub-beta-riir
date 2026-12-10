@@ -295,3 +295,208 @@ async fn a_transformer_may_correct_an_outgoing_property() {
     assert_eq!(sent[0].properties["MessageType"], "A31");
     assert_eq!(sent[0].properties["CorrelationId"], "minted-at-ingress");
 }
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use tracing::Subscriber;
+use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id, Record};
+
+#[derive(Debug, Clone)]
+struct CapturedEvent {
+    fields: BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+struct EventFieldVisitor(BTreeMap<String, String>);
+
+impl Visit for EventFieldVisitor {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        self.0.insert(field.name().to_string(), value.to_string());
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        self.0
+            .insert(field.name().to_string(), format!("{value:?}"));
+    }
+}
+
+#[derive(Clone, Default)]
+struct EventCapture(Arc<Mutex<Vec<CapturedEvent>>>);
+
+impl Subscriber for EventCapture {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _span: &Attributes<'_>) -> Id {
+        Id::from_u64(1)
+    }
+    fn record(&self, _span: &Id, _values: &Record<'_>) {}
+    fn record_follows_from(&self, _span: &Id, _follows: &Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut visitor = EventFieldVisitor::default();
+        event.record(&mut visitor);
+        self.0
+            .lock()
+            .unwrap()
+            .push(CapturedEvent { fields: visitor.0 });
+    }
+    fn enter(&self, _span: &Id) {}
+    fn exit(&self, _span: &Id) {}
+}
+
+/// A transformer that overrides `processed_audit_text`, as `Phw` does for `§3.5`.
+struct CustomAudit {
+    seen_sending_app: String,
+}
+
+impl Transformer for CustomAudit {
+    fn name(&self) -> &'static str {
+        "Custom"
+    }
+
+    fn transform(&mut self, message: &Message) -> Result<Message, TransformError> {
+        self.seen_sending_app = ihb_fields::read(message, "MSH-3.1");
+        Ok(message.clone())
+    }
+
+    fn processed_audit_text(&self, _message: &Message) -> String {
+        format!("HL7 transformations applied: saw {}", self.seen_sending_app)
+    }
+}
+
+/// A sink that always refuses sends.
+struct FailingSink;
+
+#[allow(clippy::unused_async_trait_impl)]
+impl MessageSink for FailingSink {
+    async fn send(&self, _message: Outgoing) -> Result<(), ihb_bus::error::BusError> {
+        Err(ihb_bus::error::BusError::Send {
+            destination: EGRESS.to_string(),
+            attempts: 1,
+            reason: "egress down".to_string(),
+            disposition: ihb_bus::retry::Disposition::Retry,
+        })
+    }
+
+    fn entity(&self) -> &str {
+        EGRESS
+    }
+}
+
+fn capture_batch<T: Transformer>(transformer: T, body: &str) -> (Vec<Outcome>, Vec<CapturedEvent>) {
+    let capture = EventCapture::default();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let bus = FakeBus::new();
+    let mut rt_runner = Runtime::new(config(), transformer, bus.sender(EGRESS));
+    let outcomes = tracing::subscriber::with_default(capture.clone(), || {
+        rt.block_on(async {
+            let message = received(body, tracking()).await;
+            rt_runner
+                .process_batch(std::slice::from_ref(&message))
+                .await
+        })
+    });
+    let captured = capture.0.lock().unwrap().clone();
+    (outcomes, captured)
+}
+
+#[test]
+fn processed_audit_text_names_sending_app_or_unknown() {
+    // spec/09-transformers.md §1.5: "{name} transformation applied for SENDING_APP: {MSH-3.1}",
+    // or `UNKNOWN` when `MSH-3.1` is empty.
+    let (outcomes, events) = capture_batch(Renamer { refuse: false }, MESSAGE);
+    assert_eq!(outcomes, vec![Outcome::Handled]);
+    let processed = events
+        .iter()
+        .find(|e| e.fields.get("event_type").map(String::as_str) == Some("MESSAGE_PROCESSED"))
+        .expect("MESSAGE_PROCESSED emitted");
+    assert_eq!(
+        processed
+            .fields
+            .get("validation_result")
+            .map(String::as_str),
+        Some("Test transformation applied for SENDING_APP: 252")
+    );
+
+    let no_app = MESSAGE.replacen("|252|252|", "|||", 1);
+    let (outcomes, events) = capture_batch(Renamer { refuse: false }, &no_app);
+    assert_eq!(outcomes, vec![Outcome::Handled]);
+    let processed = events
+        .iter()
+        .find(|e| e.fields.get("event_type").map(String::as_str) == Some("MESSAGE_PROCESSED"))
+        .expect("MESSAGE_PROCESSED emitted");
+    assert_eq!(
+        processed
+            .fields
+            .get("validation_result")
+            .map(String::as_str),
+        Some("Test transformation applied for SENDING_APP: UNKNOWN")
+    );
+}
+
+#[test]
+fn custom_processed_audit_text_from_transformer_reaches_the_event() {
+    // spec/09-transformers.md §3.5: overrides like `Phw::processed_audit_text`
+    // must reach `MESSAGE_PROCESSED` when driven by `Runtime::process_batch`.
+    let (outcomes, events) = capture_batch(
+        CustomAudit {
+            seen_sending_app: String::new(),
+        },
+        MESSAGE,
+    );
+    assert_eq!(outcomes, vec![Outcome::Handled]);
+    let processed = events
+        .iter()
+        .find(|e| e.fields.get("event_type").map(String::as_str) == Some("MESSAGE_PROCESSED"))
+        .expect("MESSAGE_PROCESSED emitted");
+    assert_eq!(
+        processed
+            .fields
+            .get("validation_result")
+            .map(String::as_str),
+        Some("HL7 transformations applied: saw 252")
+    );
+}
+
+#[tokio::test]
+async fn unparseable_er7_or_failed_egress_returns_unexpected_and_forwards_nothing() {
+    // spec/09-transformers.md §1.6 row 2 and §1.7.
+    let (mut rt_runner, bus) = runtime(false);
+    let bad = received("NOT_AN_HL7_MESSAGE", tracking()).await;
+    let outcomes = rt_runner.process_batch(std::slice::from_ref(&bad)).await;
+    assert!(matches!(
+        outcomes.as_slice(),
+        [Outcome::NotHandled { reason }] if reason.starts_with("Unexpected error during message processing:")
+    ));
+    assert_eq!(bus.all_sent(EGRESS), Vec::new());
+
+    let mut failing_runner = Runtime::new(config(), Renamer { refuse: false }, FailingSink);
+    let good = received(MESSAGE, tracking()).await;
+    let outcomes = failing_runner
+        .process_batch(std::slice::from_ref(&good))
+        .await;
+    assert!(matches!(
+        outcomes.as_slice(),
+        [Outcome::NotHandled { reason }] if reason.starts_with("Unexpected error during message processing:")
+    ));
+}
+
+#[tokio::test]
+async fn unreadable_amqp_body_returns_not_handled_and_forwards_nothing() {
+    let (mut runner, bus) = runtime(false);
+    let mut bad = received(MESSAGE, tracking()).await;
+    bad.body.clear();
+    bad.body_error = Some("AMQP body could not be read as binary data".to_string());
+
+    let outcomes = runner.process_batch(std::slice::from_ref(&bad)).await;
+    assert!(matches!(
+        outcomes.as_slice(),
+        [Outcome::NotHandled { reason }] if reason.contains("AMQP body")
+    ));
+    assert_eq!(bus.all_sent(EGRESS), Vec::new());
+}

@@ -77,6 +77,15 @@ mod overview {
                 .contains("#325083")
         );
         assert_eq!(get(&app.router, "/static/upload.js").await.status, 200);
+        for script_path in ["/static/theme-init.js", "/static/theme-toggle.js"] {
+            let reply = get(&app.router, script_path).await;
+            assert_eq!(reply.status, 200, "{script_path}");
+            assert_eq!(
+                reply.header("content-type"),
+                "text/javascript; charset=utf-8",
+                "{script_path}"
+            );
+        }
         assert_eq!(
             get(&app.router, "/static/DHCW-logo-RGB-White.png")
                 .await
@@ -358,6 +367,67 @@ mod upload_page {
         .await;
         assert_eq!(reply.status, 422);
         assert!(reply.body.contains("TTL must be a whole number"));
+    }
+
+    /// `spec/20-lookup-service.md` §4.2, §9.1, §9.4.
+    #[tokio::test]
+    async fn upload_form_handles_non_multipart_invalid_case_and_lower_normalisation() {
+        use std::fmt::Write as _;
+        let app = writable().await;
+
+        let non_multipart = post_form(&app.router, "/upload", &[("table", "codes")]).await;
+        assert_eq!(non_multipart.status, 422);
+        assert!(non_multipart.body.contains("multipart/form-data"));
+
+        let bad_case = post_multipart(
+            &app.router,
+            "/upload",
+            vec![
+                Field::Text("table", "codes_bad_case".to_owned()),
+                Field::Text("key_columns", "code".to_owned()),
+                Field::Text("key_case", "sideways".to_owned()),
+                Field::File("file", "c.csv", b"code,label\na,Alpha\n".to_vec()),
+            ],
+        )
+        .await;
+        assert_eq!(bad_case.status, 422);
+        assert!(
+            bad_case
+                .body
+                .contains("Key case must be one of preserve, upper, lower"),
+            "{}",
+            bad_case.body
+        );
+
+        let mut csv = String::from("code,label\n");
+        for i in 0..60 {
+            let _ = writeln!(csv, "MATCH{i:03},v{i}");
+        }
+        let created = post_multipart(
+            &app.router,
+            "/upload",
+            vec![
+                Field::Text("table", "lower_codes".to_owned()),
+                Field::Text("key_columns", "code".to_owned()),
+                Field::Text("value_columns", "label".to_owned()),
+                Field::Text("default_value_column", "label".to_owned()),
+                Field::Text("key_case", "lower".to_owned()),
+                Field::File("file", "lower.csv", csv.into_bytes()),
+            ],
+        )
+        .await;
+        assert_eq!(created.status, 303, "{}", created.body);
+
+        let table_page = get(&app.router, "/tables/lower_codes?search=match").await;
+        assert_eq!(table_page.status, 200);
+        assert!(table_page.body.contains("lower"), "{}", table_page.body);
+        assert!(
+            table_page.body.contains("&#38;search=match")
+                || table_page.body.contains("&amp;search=match")
+                || table_page.body.contains("&search=match"),
+            "{}",
+            table_page.body
+        );
     }
 }
 

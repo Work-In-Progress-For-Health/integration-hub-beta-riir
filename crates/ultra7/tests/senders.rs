@@ -428,7 +428,33 @@ fn destination_text() {
         describe_destination(&rest("https://example.test/x")),
         "example.test"
     );
+    assert_eq!(describe_destination(&rest("http://[::1]/ingest")), "::1");
+    assert_eq!(
+        describe_destination(&rest("http://[::1]:8080/ingest")),
+        "::1 on port 8080"
+    );
     assert_eq!(describe_destination(&rest("not a url")), "not a url");
+}
+
+/// `§7.3`, `§7.5`: invalid URL authorities and ports fail without echoing the URL.
+#[test]
+fn rest_rejects_malformed_authority_or_port_without_echoing_url() {
+    for bad in [
+        "http://user:secret@127.0.0.1:abc/ingest",
+        "http://127.0.0.1:0/ingest",
+        "http://[::1/ingest",
+        "http:///ingest",
+    ] {
+        let e = Endpoint {
+            kind: EndpointKind::Rest,
+            url: bad.into(),
+            ..Endpoint::default()
+        };
+        let r = send_rest(&e, &Message::new("m", MessageFormat::Json, "{}"));
+        assert!(!r.ok, "{bad}");
+        let err = r.error.unwrap();
+        assert!(!err.contains("secret") && !err.contains("/ingest"), "{err}");
+    }
 }
 
 /// `spec/ultra7-test-message-sender.md` §4.2, RCA-IN-2: an iteration that
@@ -502,4 +528,43 @@ fn a_damaged_chunked_reply_is_malformed_not_read_leniently() {
         assert!(!r.ok);
         assert_eq!(r.error.as_deref(), Some("Malformed HTTP response"));
     }
+}
+
+#[test]
+fn trimmed_hosts_and_urls_match_endpoint_validation() {
+    let blank_host = send_mllp(
+        &Endpoint {
+            host: "   ".into(),
+            port: Some(2575),
+            ..Endpoint::default()
+        },
+        &hl7(MSG),
+    );
+    assert!(!blank_host.ok);
+    assert_eq!(
+        blank_host.error.as_deref(),
+        Some("Host and port are required")
+    );
+
+    let (mllp_port, _) = mllp_server(Some(b"\x0bMSA|AA|1\x1c\r"));
+    let mut padded_mllp = mllp_endpoint(mllp_port);
+    padded_mllp.host = " 127.0.0.1 ".into();
+    assert!(send_mllp(&padded_mllp, &hl7(MSG)).ok);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let http_port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut buf = [0_u8; 4096];
+        let _ = conn.read(&mut buf);
+        conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .unwrap();
+    });
+    let padded_rest = Endpoint {
+        kind: EndpointKind::Rest,
+        url: format!("  http://127.0.0.1:{http_port}/hl7  "),
+        timeout_seconds: 2.0,
+        ..Endpoint::default()
+    };
+    assert!(send_rest(&padded_rest, &Message::new("m", MessageFormat::Json, "{}")).ok);
 }

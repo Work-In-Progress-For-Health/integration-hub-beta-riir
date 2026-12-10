@@ -247,3 +247,65 @@ async fn an_invalid_page_or_page_size_is_refused_not_replaced() {
     let (status, _) = app.get_json("/api/contacts?page=2&per_page=5").await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn malformed_contact_fields_and_import_write_failures_are_refused() {
+    // spec/15-dashboard.md §10.3.
+    let app = app(InMemory::new());
+
+    let mut non_string_name = contact();
+    non_string_name["first_name"] = serde_json::json!(123);
+    let (status, body) = app
+        .json_request("POST", "/api/contacts", &non_string_name)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("must be a string"),
+        "{body}"
+    );
+
+    let mut non_string_opt = contact();
+    non_string_opt["notes"] = serde_json::json!(42);
+    let (status, body) = app
+        .json_request("POST", "/api/contacts", &non_string_opt)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("must be a string"),
+        "{body}"
+    );
+
+    let mut bad_flows = contact();
+    bad_flows["flow_ids"] = serde_json::json!("phw-to-mpi");
+    let (status, body) = app.json_request("POST", "/api/contacts", &bad_flows).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "Linked flows must be a list of flow ids");
+
+    let mut null_opts = contact();
+    null_opts["notes"] = serde_json::Value::Null;
+    null_opts["flow_ids"] = serde_json::Value::Null;
+    let (status, _) = app.json_request("POST", "/api/contacts", &null_opts).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, body) = app
+        .json_request("PUT", "/api/contacts/any", &serde_json::json!([1]))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "JSON body must be an object");
+
+    let store = InMemory::new();
+    store.fail_writes("throttled");
+    let failing = common::app(store);
+    let (status, text) = failing
+        .send(
+            "POST",
+            "/api/contacts/import",
+            Some("text/csv"),
+            b"first_name,last_name,organisation_type,organisation_name,email\nA,B,Team,C,a@b.co\n"
+                .to_vec(),
+        )
+        .await;
+    let result: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{text}");
+    assert_eq!(result["persistence_failed"], true);
+}

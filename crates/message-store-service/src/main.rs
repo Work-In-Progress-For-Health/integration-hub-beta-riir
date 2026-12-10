@@ -58,14 +58,13 @@ fn main() -> ExitCode {
 ///
 /// Built once by [`config`] before any socket is bound, so a bad value
 /// fails the container at start rather than on the first batch.
+#[derive(Debug)]
 struct Config {
     /// `INGRESS_QUEUE_NAME` — the message-store queue.
     ingress_queue_name: String,
     /// `MAX_BATCH_SIZE` — messages per receive and so per transaction.
-    /// Default 100, which stays under the 233-row statement limit of §5.6.
-    /// Read with `integer_or`, so `0` is accepted and would make the loop
-    /// receive nothing forever; `optional_positive_integer` would reject it.
-    max_batch_size: usize,
+    /// Positive integer, defaulting to `100` to stay under §5.6's limit.
+    max_batch_size: u32,
     /// `MICROSERVICE_ID`.
     microservice_id: String,
     /// `HEALTH_BOARD`, a metric dimension.
@@ -74,10 +73,8 @@ struct Config {
     peer_service: String,
     /// Where the health check binds.
     health_check: std::net::SocketAddr,
-    /// `SERVICE_BUS_CONNECTION_STRING`.
-    connection_string: Option<ihb_config::Secret>,
-    /// `SERVICE_BUS_NAMESPACE`.
-    namespace: Option<String>,
+    /// Resolved Service Bus endpoint (connection string or namespace).
+    endpoint: Endpoint,
     /// `HL7_LOG_REDACTION_ENABLED`.
     redaction_enabled: bool,
     /// The database settings of §5.
@@ -93,20 +90,44 @@ struct Config {
 /// all of them. An unparseable `HEALTH_CHECK_HOST` is not one of them: it
 /// falls back to loopback rather than failing.
 fn config() -> Result<Config, ihb_config::ConfigErrors> {
-    let mut reader = Reader::from_env();
+    config_from(Reader::from_env())
+}
 
+/// Parse configuration from an explicit [`Reader`], accumulated for §1.4.
+fn config_from(mut reader: Reader) -> Result<Config, ihb_config::ConfigErrors> {
     let ingress_queue_name = reader.required_string("INGRESS_QUEUE_NAME");
     let microservice_id = reader.string_or("MICROSERVICE_ID", "message_store_service");
     let health_board = reader.string_or("HEALTH_BOARD", "UNKNOWN");
     let peer_service = reader.string_or("PEER_SERVICE", "SQL");
-    let max_batch_size = reader.integer_or("MAX_BATCH_SIZE", 100_usize);
+    let max_batch_size = reader
+        .optional_positive_integer::<u32>("MAX_BATCH_SIZE")
+        .unwrap_or(100);
 
     let health_host = reader.string_or("HEALTH_CHECK_HOST", ihb_health::DEFAULT_HOST);
     let health_port: Option<u16> = reader.optional_positive_integer("HEALTH_CHECK_PORT");
 
-    let sql = SqlConfig::read(&mut reader)?;
+    let connection_string = reader.optional_secret("SERVICE_BUS_CONNECTION_STRING");
+    let namespace = reader.optional_string("SERVICE_BUS_NAMESPACE");
+    let resolved_endpoint = match Endpoint::from_config(
+        connection_string.as_ref().map(ihb_config::Secret::expose),
+        namespace.as_deref(),
+    ) {
+        Ok(endpoint) => Some(endpoint),
+        Err(error) => {
+            reader.conflict(error.to_string());
+            None
+        }
+    };
 
-    let config = Config {
+    let sql = SqlConfig::read(&mut reader)?;
+    let redaction_enabled = reader.lenient_bool_or("HL7_LOG_REDACTION_ENABLED", true);
+
+    reader.finish()?;
+
+    // Unreachable None: `Err` above recorded a conflict on `reader`, so `finish()` exited early.
+    let endpoint = resolved_endpoint.unwrap_or_else(|| Endpoint::Namespace(String::new()));
+
+    Ok(Config {
         ingress_queue_name,
         max_batch_size,
         microservice_id,
@@ -118,14 +139,10 @@ fn config() -> Result<Config, ihb_config::ConfigErrors> {
                 .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
             health_port.unwrap_or(ihb_health::DEFAULT_PORT),
         ),
-        connection_string: reader.optional_secret("SERVICE_BUS_CONNECTION_STRING"),
-        namespace: reader.optional_string("SERVICE_BUS_NAMESPACE"),
-        redaction_enabled: reader.lenient_bool_or("HL7_LOG_REDACTION_ENABLED", true),
+        endpoint,
+        redaction_enabled,
         sql,
-    };
-
-    reader.finish()?;
-    Ok(config)
+    })
 }
 
 /// Everything after the runtime exists.
@@ -146,7 +163,10 @@ async fn run() -> ExitCode {
         }
     };
 
-    let telemetry = ihb_telemetry::otel::configure(&telemetry_config(&config.microservice_id));
+    let telemetry = ihb_telemetry::otel::configure(&ihb_telemetry::otel::Config::from_env(
+        &config.microservice_id,
+        "INFO",
+    ));
 
     // `spec/18-deployment.md` §4.3 — a configured CA bundle that cannot be
     // used stops the service here, rather than becoming a TLS failure in
@@ -164,7 +184,7 @@ async fn run() -> ExitCode {
         "message-store-service starting"
     );
 
-    let Some(receiver) = open_receiver(&config).await else {
+    let Some((bus, receiver)) = open_receiver(&config).await else {
         return ExitCode::FAILURE;
     };
 
@@ -174,6 +194,12 @@ async fn run() -> ExitCode {
             Ok(check) => check,
             Err(error) => {
                 tracing::error!(%error, %address, "could not start the health check");
+                if let Err(close_err) = receiver.close().await {
+                    tracing::warn!(%close_err, "the receiver did not close cleanly");
+                }
+                if let Err(close_err) = bus.close().await {
+                    tracing::warn!(%close_err, "Service Bus client did not close cleanly");
+                }
                 return ExitCode::FAILURE;
             }
         };
@@ -200,10 +226,7 @@ async fn run() -> ExitCode {
     let mut unhealthy = false;
 
     while watcher.is_running() {
-        let batch = match receiver
-            .receive(u32::try_from(config.max_batch_size).unwrap_or(u32::MAX))
-            .await
-        {
+        let batch = match receiver.receive(config.max_batch_size).await {
             Ok(batch) => batch,
             Err(error) => {
                 tracing::error!(%error, "receive failed");
@@ -262,6 +285,9 @@ async fn run() -> ExitCode {
     if let Err(error) = receiver.close().await {
         tracing::warn!(%error, "the receiver did not close cleanly");
     }
+    if let Err(error) = bus.close().await {
+        tracing::warn!(%error, "Service Bus client did not close cleanly");
+    }
     health.stop().await;
 
     if unhealthy {
@@ -271,32 +297,30 @@ async fn run() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Connect and open the ingress receiver, reporting why not.
+/// Connect and open the ingress receiver, returning both so the AMQP client stays open until shutdown.
 ///
 /// `spec/01-architecture.md` §2.3.3 — the message-store queue is **not**
 /// session-enabled, so this is a plain receiver rather than a session one.
-async fn open_receiver(config: &Config) -> Option<ihb_bus::live::LiveReceiver> {
-    let endpoint = Endpoint::from_config(
-        config
-            .connection_string
-            .as_ref()
-            .map(ihb_config::Secret::expose),
-        config.namespace.as_deref(),
-    )
-    .inspect_err(|error| tracing::error!(%error, "Service Bus is not configured"))
-    .ok()?;
-
-    let bus = LiveBus::connect(&endpoint)
+async fn open_receiver(config: &Config) -> Option<(LiveBus, ihb_bus::live::LiveReceiver)> {
+    let bus = LiveBus::connect(&config.endpoint)
         .await
         .inspect_err(|error| tracing::error!(%error, "could not reach Service Bus"))
         .ok()?;
 
-    bus.queue_receiver(&config.ingress_queue_name)
+    let Ok(receiver) = bus
+        .queue_receiver(&config.ingress_queue_name)
         .await
         .inspect_err(|error| {
             tracing::error!(%error, queue = %config.ingress_queue_name, "could not open the receiver");
         })
-        .ok()
+    else {
+        if let Err(error) = bus.close().await {
+            tracing::warn!(%error, "Service Bus client did not close cleanly");
+        }
+        return None;
+    };
+
+    Some((bus, receiver))
 }
 
 /// Build, insert and commit one batch.
@@ -334,24 +358,67 @@ async fn process(
     }
 }
 
-/// Telemetry configuration, read straight from the environment.
-///
-/// Not through [`Reader`]: telemetry is configured before the rest of the
-/// configuration is validated so that a validation failure can itself be
-/// logged, and the OTEL variables are optional with fixed defaults.
-fn telemetry_config(default_service: &str) -> ihb_telemetry::otel::Config {
-    let read = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    };
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
 
-    ihb_telemetry::otel::Config {
-        service_name: read("OTEL_SERVICE_NAME").unwrap_or_else(|| default_service.to_string()),
-        log_level: read("LOG_LEVEL").unwrap_or_else(|| "INFO".to_string()),
-        azure_log_level: read("AZURE_LOG_LEVEL").unwrap_or_else(|| "WARN".to_string()),
-        rust_log: read("RUST_LOG"),
-        connection_string: read("APPLICATIONINSIGHTS_CONNECTION_STRING"),
+    fn minimal_pairs() -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("INGRESS_QUEUE_NAME", "local-inthub-messagestore"),
+            (
+                "SERVICE_BUS_CONNECTION_STRING",
+                "Endpoint=sb://localhost;SharedAccessKeyName=k;SharedAccessKey=SECRET_SB_NEEDLE;UseDevelopmentEmulator=true",
+            ),
+            ("SQL_SERVER", "127.0.0.1"),
+            ("SQL_DATABASE", "IntegrationHub"),
+            ("SQL_USERNAME", "sa"),
+            ("MSSQL_SA_PASSWORD", "SECRET_SQL_NEEDLE"),
+        ]
+    }
+
+    #[test]
+    fn minimal_config_applies_defaults_and_blanks() {
+        // spec/02-configuration.md §1.1, §7.1.
+        let mut pairs = minimal_pairs();
+        pairs.push(("MAX_BATCH_SIZE", "  "));
+        pairs.push(("MICROSERVICE_ID", "\t"));
+        pairs.push(("HEALTH_BOARD", ""));
+        let cfg = config_from(Reader::from_pairs(pairs)).unwrap();
+        assert_eq!(cfg.max_batch_size, 100);
+        assert_eq!(cfg.microservice_id, "message_store_service");
+        assert_eq!(cfg.health_board, "UNKNOWN");
+        assert_eq!(cfg.peer_service, "SQL");
+    }
+
+    #[test]
+    fn zero_or_overflowing_max_batch_size_is_rejected() {
+        // spec/02-configuration.md §1.6, §7.1.
+        for bad in ["0", "5000000000"] {
+            let mut pairs = minimal_pairs();
+            pairs.push(("MAX_BATCH_SIZE", bad));
+            let errors = config_from(Reader::from_pairs(pairs)).unwrap_err();
+            assert!(errors.to_string().contains("MAX_BATCH_SIZE"), "{errors}");
+        }
+    }
+
+    #[test]
+    fn missing_variables_including_service_bus_are_accumulated() {
+        // spec/02-configuration.md §1.4, §2.1.1.
+        let errors = config_from(Reader::from_pairs(Vec::<(&str, &str)>::new())).unwrap_err();
+        let rendered = errors.to_string();
+        assert!(rendered.contains("INGRESS_QUEUE_NAME"), "{rendered}");
+        assert!(rendered.contains("SQL_SERVER"), "{rendered}");
+        assert!(rendered.contains("SQL_DATABASE"), "{rendered}");
+        assert!(rendered.contains("Service Bus"), "{rendered}");
+    }
+
+    #[test]
+    fn debug_output_redacts_secrets() {
+        // spec/02-configuration.md §10.4.
+        let cfg = config_from(Reader::from_pairs(minimal_pairs())).unwrap();
+        let debug = format!("{cfg:?}");
+        assert!(!debug.contains("SECRET_SB_NEEDLE"), "{debug}");
+        assert!(!debug.contains("SECRET_SQL_NEEDLE"), "{debug}");
     }
 }

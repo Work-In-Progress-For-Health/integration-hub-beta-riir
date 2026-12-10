@@ -22,6 +22,7 @@
 //! [`ihb_sender`].
 
 pub mod client;
+pub mod config;
 pub mod envelope;
 
 pub use client::{Endpoint, SoapClient};

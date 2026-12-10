@@ -34,6 +34,9 @@ enum Answer {
     Silence,
     /// Close the connection without replying.
     Hangup,
+    /// A positive acknowledgement, then close: the peer that restarts
+    /// between messages (§3.2).
+    AcceptThenClose,
 }
 
 /// A listener that answers each *connection* from a script, in order.
@@ -44,6 +47,8 @@ struct Receiver {
     address: std::net::SocketAddr,
     /// How many connections have been accepted.
     connections: Arc<AtomicUsize>,
+    /// How many connections the receiver has closed after replying.
+    closed: Arc<AtomicUsize>,
     /// The listener task, kept alive for the test's duration.
     _task: tokio::task::JoinHandle<()>,
 }
@@ -53,6 +58,8 @@ async fn listener(script: Vec<Answer>) -> Receiver {
     let address = listener.local_addr().unwrap();
     let connections = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&connections);
+    let closed = Arc::new(AtomicUsize::new(0));
+    let closed_counter = Arc::clone(&closed);
 
     let task = tokio::spawn(async move {
         loop {
@@ -62,6 +69,7 @@ async fn listener(script: Vec<Answer>) -> Receiver {
             let index = counter.fetch_add(1, Ordering::SeqCst);
             let answer = script.get(index).copied().unwrap_or(Answer::Accept);
 
+            let closed = Arc::clone(&closed_counter);
             tokio::spawn(async move {
                 // One exchange per connection is all these tests need,
                 // except the reuse test, which loops.
@@ -76,6 +84,14 @@ async fn listener(script: Vec<Answer>) -> Receiver {
 
                     match answer {
                         Answer::Hangup => return,
+                        Answer::AcceptThenClose => {
+                            reply(&mut stream, "AA").await;
+                            // The FIN is sent when the socket is dropped, so
+                            // the counter is raised only after it.
+                            drop(stream);
+                            closed.fetch_add(1, Ordering::SeqCst);
+                            return;
+                        }
                         Answer::Silence => {
                             // Hold the connection open, saying nothing.
                             tokio::time::sleep(Duration::from_secs(3600)).await;
@@ -96,6 +112,7 @@ async fn listener(script: Vec<Answer>) -> Receiver {
     Receiver {
         address,
         connections,
+        closed,
         _task: task,
     }
 }
@@ -268,19 +285,35 @@ async fn a_connection_the_peer_closed_is_rebuilt_rather_than_reused() {
     // §3.2 — the reason the staleness check exists. A receiver that
     // restarts between messages leaves a socket that looks open and is not;
     // writing to it succeeds and the reply never comes.
-    let receiver = listener(vec![Answer::Accept, Answer::Accept]).await;
+    let receiver = listener(vec![Answer::AcceptThenClose, Answer::Accept]).await;
     let mut client = client(&receiver, Duration::from_secs(5));
 
     assert!(client.deliver(MESSAGE).await.unwrap().is_accepted());
 
-    // Let the receiver's per-connection task notice nothing more is coming
-    // and give the socket time to report closed. The listener's task loops,
-    // so this test does not close it directly; instead the second delivery
-    // proves reuse or rebuild, and either way must succeed.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Wait for the receiver to have closed its end, not for a guess at how
+    // long that takes (spec/17 §5.3). The counter rises after the drop, so
+    // the FIN is already queued on the client's socket.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while receiver.closed.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the receiver closed its end within the deadline");
+    // One turn of the runtime's I/O driver. `is_stale` peeks with a waker
+    // that does nothing, so it sees the close only once the driver has
+    // recorded it; a yield does not turn the driver, a timer sleep does. In
+    // service the connection has been idle for far longer than a turn.
+    // pause-ok: the driver turn is the thing being waited for.
+    tokio::time::sleep(Duration::from_millis(5)).await;
 
     assert!(
         client.deliver(MESSAGE).await.unwrap().is_accepted(),
-        "the second message is delivered whether the connection was reused or rebuilt"
+        "the second message is delivered over a rebuilt connection"
+    );
+    assert_eq!(
+        receiver.connections.load(Ordering::SeqCst),
+        2,
+        "the closed connection was not reused: a second one was opened"
     );
 }

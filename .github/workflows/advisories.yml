@@ -1,0 +1,33 @@
+# spec/17-testing-and-quality.md §8.5 — advisories on a schedule.
+#
+# The gate runs `cargo deny check` when code changes. A RustSec advisory is
+# published against a dependency this workspace has not touched, so a gate
+# that only runs on a change cannot see it. This run reads the committed
+# `Cargo.lock` weekly and fails on a finding.
+#
+# Its twin is `pipeline-ado/advisories.yml` (same reason as the gate's two
+# dialects, `spec/21-local-ci.md` §8). Only advisories are checked here:
+# licences do not change under a fixed lock file.
+
+name: advisories
+
+on:
+  schedule:
+    # Mondays 06:00 UTC, before the working week.
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+jobs:
+  advisories:
+    name: advisories (spec/17 §8.5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+
+      - run: cargo deny check advisories

@@ -39,8 +39,10 @@ pub mod chunk;
 pub mod config;
 pub mod connection;
 pub mod error;
+pub mod sanitize;
 
 pub use chunk::{MAX_PARAMETERS, PARAMETERS_PER_ROW, ROWS_PER_STATEMENT, chunks};
 pub use config::{Auth, SqlConfig};
 pub use connection::SqlConnection;
 pub use error::SqlError;
+pub use sanitize::sanitize_sql_error;

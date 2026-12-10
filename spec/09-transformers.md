@@ -1015,8 +1015,10 @@ authority `NHS`. `MERGE` pairs `MRG-1` with the `PID-3` of the same authority.
 An authority is `CX.4.1` only (never the compacted `ID^AUTH` layout of
 `10` §7.8), authorities compare **exactly** (not case-insensitively), and an
 identifier is **never trimmed**, so a leading zero or a padded value arrives
-unchanged. ER7 and HL7 v2 XML are both read. An `A40` with no `NHS`
-identifier is refused by `NHS_ID_UPDATE` and still merged.
+unchanged. ER7 and HL7 v2 XML are both read; in XML `PID.3` is scoped to
+`<PID>`. Both `NHS_ID_UPDATE` and `MERGE` refuse messages with more than one
+`PID` or `MRG` segment. An `A40` with no `NHS` identifier is refused by
+`NHS_ID_UPDATE` and still merged.
 
 §11.4 **Logging.** Only the `MSH` is read for logging (`msh.rs`, the
 extractor of `10` §7.5): a `PID` never reaches a log line or an event.
@@ -1033,8 +1035,7 @@ without its body. The inbound message is completed only after the publish.
 §11.6 **Failures.** A message that cannot be mapped can never succeed on
 redelivery, so it is **dead-lettered** with reason **`MappingFailed`**, the
 description being one of `Empty message body`, `Malformed XML message`,
-`Unsupported trigger event: {MSH-9.2 or UNKNOWN}`, `Multiple patient groups
-are not supported` (merge only), `Missing old identifier`, `Missing old
+`Unsupported trigger event: {MSH-9.2 or UNKNOWN}`, `Multiple patient groups are not supported`, `Missing old identifier`, `Missing old
 assigning authority`, `Missing new identifier`, `Missing sending LIMS
 authority`, `Missing LIMS identifier`, `Missing NHS identifier` (none contains
 an identifier). A body that is not UTF-8 is dead-lettered as `InvalidEncoding`

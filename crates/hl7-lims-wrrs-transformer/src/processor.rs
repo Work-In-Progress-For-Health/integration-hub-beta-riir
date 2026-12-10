@@ -98,6 +98,21 @@ pub async fn process_one<E: MessageSink>(
     let correlation = correlation_id_for_event(&values.correlation_id);
     let shown_id = message.message_id.clone().unwrap_or_default();
 
+    if let Some(body_error) = &message.body_error {
+        let description = format!(
+            "Invalid HL7 message - MessageId: {shown_id}, CorrelationId: {}: {body_error}",
+            values.correlation_id
+        );
+        tracing::error!(message_id = %shown_id, "{INVALID_MESSAGE_REASON}: unreadable AMQP body");
+        events.log_message_failed(
+            "[Unreadable AMQP body]",
+            &description,
+            Some(INVALID_MESSAGE_REASON),
+            correlation,
+        );
+        return dead_letter(INVALID_MESSAGE_REASON, description);
+    }
+
     // Undecodable bytes can never be parsed, so dead-letter rather than burn
     // delivery attempts (upstream `_decode_or_dead_letter`). The lossy copy
     // goes only to the event, which redacts.
@@ -520,5 +535,18 @@ mod tests {
         )
         .await;
         assert_eq!(out, [Disposition::Abandon], "the tail is left unattempted");
+    }
+
+    #[tokio::test]
+    async fn unreadable_amqp_body_is_dead_lettered() {
+        let bus = FakeBus::new();
+        let mut msg = inbound(&bus, A31, Some("bad-body"));
+        msg.body.clear();
+        msg.body_error = Some("AMQP body could not be read as binary data".to_string());
+        let outcome = run(&bus, &msg).await;
+        assert!(
+            matches!(outcome, Disposition::DeadLetter { ref reason, .. } if reason == INVALID_MESSAGE_REASON)
+        );
+        assert!(bus.all_sent("out").is_empty());
     }
 }

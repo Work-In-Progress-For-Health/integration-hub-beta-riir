@@ -199,11 +199,7 @@ where
 }
 
 /// §6 — the WSDL, addressed at the host the request arrived on.
-fn wsdl_response(
-    request: &Request<Incoming>,
-    bound: SocketAddr,
-    tls: bool,
-) -> Response<Full<Bytes>> {
+fn wsdl_response<B>(request: &Request<B>, bound: SocketAddr, tls: bool) -> Response<Full<Bytes>> {
     // §6.2 — the first value of `X-Forwarded-Proto`, trimmed. Behind Azure
     // Container Apps ingress the connection into this process is plaintext
     // even when the client used HTTPS, so without this the WSDL would
@@ -298,5 +294,59 @@ mod tests {
 
         assert_eq!(response.headers()[CONTENT_TYPE], XML_CONTENT_TYPE);
         assert_eq!(response.headers()[CONTENT_LENGTH], "4");
+    }
+
+    #[tokio::test]
+    async fn wsdl_address_follows_forwarded_proto_tls_and_bound_fallback() {
+        // spec/08-hl7-soap-server.md §6.2–§6.3.
+        let bound: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+
+        let forwarded = Request::builder()
+            .uri("/soap?wsdl")
+            .header(FORWARDED_PROTO, " https , http ")
+            .header(HOST, "public.example:8443")
+            .body(())
+            .unwrap();
+        let forwarded_bytes = wsdl_response(&forwarded, bound, false)
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let forwarded_xml = String::from_utf8(forwarded_bytes.to_vec()).unwrap();
+        assert!(
+            forwarded_xml.contains(r#"location="https://public.example:8443/soap""#),
+            "{forwarded_xml}"
+        );
+
+        let tls_fallback = Request::builder().uri("/soap?wsdl").body(()).unwrap();
+        let tls_bytes = wsdl_response(&tls_fallback, bound, true)
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let tls_xml = String::from_utf8(tls_bytes.to_vec()).unwrap();
+        assert!(
+            tls_xml.contains(r#"location="https://127.0.0.1:8080/soap""#),
+            "{tls_xml}"
+        );
+
+        let plain_fallback = Request::builder()
+            .uri("/soap?wsdl")
+            .header(HOST, "   ")
+            .body(())
+            .unwrap();
+        let plain_bytes = wsdl_response(&plain_fallback, bound, false)
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        let plain_xml = String::from_utf8(plain_bytes.to_vec()).unwrap();
+        assert!(
+            plain_xml.contains(r#"location="http://127.0.0.1:8080/soap""#),
+            "{plain_xml}"
+        );
     }
 }

@@ -121,6 +121,14 @@ with a read timeout of `ACK_TIMEOUT_SECONDS`.
 §3.2 Before each send, the connection is checked for closure and rebuilt if
 the peer has gone away. A rebuild is logged at info.
 
+§3.2.1 The staleness check sees a close only after the runtime's I/O driver
+has registered it (`poll_peek` with a waker that does nothing). A peer that
+closes in the instant before a send is therefore not detected, and that send
+fails with a connection error rather than being rebuilt. A connection idle
+for longer than one driver turn is detected. Found by
+`a_connection_the_peer_closed_is_rebuilt_rather_than_reused`, which waits a
+driver turn for this reason.
+
 §3.3 The message is MLLP-framed, written, and a framed reply is read.
 
 §3.4 **Timeout retry.** A read timeout closes the connection, opens a new
@@ -214,13 +222,16 @@ exists at all — a fault must not slip through as "no status element".
 
 §4.4.1a **Checked arithmetic** (`rust-checked-arithmetic`): `soap-sender` denies
 `arithmetic_side_effects`, `as_conversions`, `indexing_slicing`, `string_slice`,
-`integer_division` and `unreachable`. `status_element` reads the `Status`
-element on remainders, not byte offsets, with the same results as before on
-400,000 generated bodies.
+`integer_division` and `unreachable`. `status_element` parses XML via
+`roxmltree` and reads the first element whose local name is `Status`
+(concatenating its text nodes across attributes and comments); an HTTP 200/202
+non-fault body that is not well-formed XML logs a structural warning with byte
+count and falls through to success (§4.4.1).
 
-§4.4.2 At most 500 characters of a faulted body, and 200 of an unparseable
-one, are logged. Response bodies may echo message content, so what is logged
-MUST pass through redaction.
+§4.4.2 Failure acknowledgements and logs MUST NEVER include raw SOAP response
+bodies, `<faultstring>` text, or unrecognised `<Status>` text (`spec/index.md`
+§0.8): record only the HTTP status, byte length, or an allow-listed status token
+(`UNRECOGNISED` otherwise).
 
 §4.4.3 **Checked arithmetic** (`rust-checked-arithmetic`): `fhir-sender` denies
 `arithmetic_side_effects`, `as_conversions`, `indexing_slicing`, `string_slice`,
@@ -232,7 +243,10 @@ without matching the lowercased origin as a prefix (the same results as before
 on 200,000 generated URL pairs and the cases with an uppercase host).
 
 §4.5 `WS_SECURITY_ENABLED` is reserved and MUST be `false`. A `true` value
-is a startup failure until this section specifies the header.
+is a startup failure until this section specifies the header. `SOAP_ENDPOINT_URL`
+MUST be a valid `http://` or `https://` URL without embedded credentials,
+checked at startup; `SOAP_CLIENT_CERT_PATH` supplies a PEM certificate+key
+bundle for mutual TLS on `https://` endpoints.
 
 ### §4.6 The WIS envelope (`SOAP_ENVELOPE_FORMAT=wis`)
 
@@ -553,15 +567,21 @@ now drops it. `TRRR_MAPPING_TYPE` is no longer read by this service
 **The payload** must be a JSON object holding **exactly** the fields of its
 request type, each a **string**. Blank strings are allowed (`spProcessIdUpdate`
 accepts them: the source message did not map that value); a request with
-**every** field blank is refused, since it carries nothing to process. Both
+**every** field blank is refused, since it carries nothing to process. Every
+parameter must be **ASCII** and within the mock procedure's `VARCHAR` width
+(`100` for `*Identifier`, `50` for `*AssigningAuthority`), matching §7.8.1's
+rule so parameter binding cannot silently truncate an identifier; confirm
+deployed TRRR column widths against production SQL before go-live. Both
 request kinds appear in the log as `request_type`; the identifiers never do.
 
 A body that is not a request is dead-lettered with reason **`InvalidPayload`**,
 before any call, with one of these descriptions: `Payload is not valid JSON`,
 `Payload must be a JSON object`, `Missing or invalid {type} fields: {names}`,
-`Unexpected fields for {type}: {names, sorted}`, `All {type} fields are
-blank`. They name fields and **never a value**, because the values include the
-NHS number. Database failures are §7.3's, unchanged.
+`Unexpected fields for {type}: {names, sorted}`, `All {type} fields are blank`,
+`TRRR field {name} contains non-ASCII characters`,
+`TRRR field {name} exceeds maximum length of {limit} characters`. They name
+fields and **never a value**, because the values include the NHS number.
+Database failures are §7.3's, unchanged.
 
 **Logging without the body.** The body is the NHS number, so nothing of it is
 logged or put in an event. The log line and the `MESSAGE_*` events carry the
@@ -679,10 +699,9 @@ record. Upstream passes the whole body to `MESSAGE_RECEIVED`,
 `FHIR Bundle, {n} bytes (content not logged)` instead, which is a
 deliberate deviation (`AGENTS.md`: patient data never reaches a log). The
 `OperationOutcome` detail that §8.2 puts in `MESSAGE_FAILED` and in a dead
-letter is Promptly's own text and could in principle echo a value from the
-Bundle; it is kept because it is what an operator needs, and bounded to 500
-characters. **Open:** confirm with Promptly that diagnostics never echo
-patient values; if they can, redact them as §7.4 does for SQL server messages.
+letter is restricted strictly to allow-listed FHIR `issue.severity` and
+`issue.code` tokens (`unknown` for unrecognised tokens), and NEVER includes
+`details.text`, `diagnostics`, non-`OperationOutcome` JSON, or raw response text.
 
 §8.7 **Configuration.**
 

@@ -413,16 +413,35 @@ fn is_local(endpoint: &str) -> bool {
     let without_scheme = endpoint
         .split_once("://")
         .map_or(endpoint, |(_, rest)| rest);
-    let host = without_scheme
-        .split(['/', ':'])
+    let authority = without_scheme
+        .split(['/', '?', '#'])
         .next()
         .unwrap_or(without_scheme);
 
-    matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]")
-        // The Compose service name, which is what the emulator is called
-        // from inside the local stack.
-        || host == "cosmos"
-        || host == "cosmos-emulator"
+    if authority.contains('@') {
+        return false;
+    }
+
+    let host = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, rest)) = after_open.split_once(']') else {
+            return false;
+        };
+        if !rest.is_empty() && !rest.starts_with(':') {
+            return false;
+        }
+        ipv6
+    } else {
+        match authority.split_once(':') {
+            None => authority,
+            Some((_, rest)) if rest.contains(':') => authority,
+            Some((host, _)) => host,
+        }
+    };
+
+    matches!(
+        host,
+        "localhost" | "127.0.0.1" | "::1" | "cosmos" | "cosmos-emulator"
+    )
 }
 
 #[cfg(test)]
@@ -580,6 +599,8 @@ mod tests {
         for endpoint in [
             "https://localhost:8081",
             "https://127.0.0.1:8081/",
+            "https://[::1]:8081/",
+            "https://[::1]/",
             "https://cosmos:8081",
             "https://cosmos-emulator:8081",
         ] {
@@ -597,11 +618,14 @@ mod tests {
     fn a_hostname_that_merely_contains_localhost_is_not_local() {
         // The reason `is_local` looks at the host rather than doing a
         // substring search. `cosmos.localhost.example.com` resolves on the
-        // public internet.
+        // public internet, and userinfo (`localhost:secret@...`) targets the
+        // host after `@`.
         for endpoint in [
             "https://cosmos.localhost.example.com",
             "https://localhost.attacker.example",
             "https://not-localhost",
+            "https://localhost:secret@evil.example.com/",
+            "https://localhost@evil.example.com/",
         ] {
             let errors = with(&[
                 ("COSMOS_ENDPOINT", endpoint),

@@ -9,7 +9,6 @@ repository.workspace = true
 
 [dependencies]
 env-reader.workspace = true
-uuid.workspace = true
 
 [lints]
 workspace = true

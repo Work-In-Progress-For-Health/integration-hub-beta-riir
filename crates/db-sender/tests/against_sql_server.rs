@@ -18,6 +18,9 @@
 //! MSSQL_SA_PASSWORD=... cargo test -p db-sender --features sqlserver --test against_sql_server
 //! ```
 //!
+//! Optional overrides when SQL Edge is published elsewhere: `MSSQL_TEST_HOST`
+//! (default `127.0.0.1`) and `MSSQL_TEST_PORT` (default `1433`).
+//!
 //! Behind the `sqlserver` feature so a plain `cargo test` needs no database.
 //! The container is Azure SQL Edge (`spec/18-deployment.md` §5.3); it speaks
 //! the same TDS and T-SQL for everything used here.
@@ -28,6 +31,7 @@
 use db_sender::AppConfig;
 use db_sender::db::{FailureKind, ProcedureRunner, SqlRunner};
 use db_sender::idupdate::IdUpdate;
+use db_sender::trrr::parse_request;
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
@@ -35,24 +39,76 @@ use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 /// The script that creates `DRS` and both procedures.
 const SCRIPT: &str = include_str!("../../../local/sql/init-drs-db.sql");
 
+/// The script that creates `Clinical_Results` and `dbo.spProcessIdUpdate`.
+const TRRR_SCRIPT: &str = include_str!("../../../local/sql/init-clinical-results-db.sql");
+
 fn password() -> String {
     std::env::var("MSSQL_SA_PASSWORD").expect("MSSQL_SA_PASSWORD; see this file's documentation")
 }
 
+/// Host for the SQL Edge test container (`MSSQL_TEST_HOST`, default `127.0.0.1`).
+fn test_host() -> String {
+    std::env::var("MSSQL_TEST_HOST")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "127.0.0.1".to_string())
+}
+
+/// TCP port for the SQL Edge test container (`MSSQL_TEST_PORT`, default `1433`).
+fn test_port() -> u16 {
+    std::env::var("MSSQL_TEST_PORT")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map_or(1433, |value| {
+            value
+                .parse::<u16>()
+                .expect("MSSQL_TEST_PORT must be a valid port")
+        })
+}
+
 /// A raw client, for applying the script and reading rows back.
 async fn raw(database: &str) -> Client<Compat<TcpStream>> {
+    let host = test_host();
+    let port = test_port();
     let mut config = Config::new();
-    config.host("127.0.0.1");
-    config.port(1433);
+    config.host(&host);
+    config.port(port);
     config.database(database);
     config.encryption(EncryptionLevel::Required);
     config.authentication(AuthMethod::sql_server("sa", password()));
     config.trust_cert();
-    let stream = TcpStream::connect("127.0.0.1:1433").await.unwrap();
+    let stream = TcpStream::connect((host.as_str(), port)).await.unwrap();
     stream.set_nodelay(true).unwrap();
-    Client::connect(config, stream.compat_write())
+    Box::pin(Client::connect(config, stream.compat_write()))
         .await
         .unwrap()
+}
+
+/// Run one GO-delimited script once under a `OnceCell`.
+async fn apply_batches(script: &str) {
+    let mut client = raw("master").await;
+    let mut batch = String::new();
+    let mut batches = Vec::new();
+    for line in script.lines() {
+        if line.trim().eq_ignore_ascii_case("go") {
+            batches.push(std::mem::take(&mut batch));
+        } else {
+            batch.push_str(line);
+            batch.push('\n');
+        }
+    }
+    batches.push(batch);
+    for batch in batches.iter().filter(|b| !b.trim().is_empty()) {
+        client
+            .simple_query(batch.as_str())
+            .await
+            .unwrap_or_else(|e| panic!("applying the script: {e}\n{batch}"))
+            .into_results()
+            .await
+            .unwrap();
+    }
 }
 
 /// Apply the script, batch by batch, once per test binary.
@@ -61,44 +117,38 @@ async fn raw(database: &str) -> Client<Compat<TcpStream>> {
 /// keeps parallel tests from creating the same objects at once.
 async fn apply_script() {
     static APPLIED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
-    APPLIED
-        .get_or_init(|| async {
-            let mut client = raw("master").await;
-            let mut batch = String::new();
-            let mut batches = Vec::new();
-            for line in SCRIPT.lines() {
-                if line.trim().eq_ignore_ascii_case("go") {
-                    batches.push(std::mem::take(&mut batch));
-                } else {
-                    batch.push_str(line);
-                    batch.push('\n');
-                }
-            }
-            batches.push(batch);
-            for batch in batches.iter().filter(|b| !b.trim().is_empty()) {
-                client
-                    .simple_query(batch.as_str())
-                    .await
-                    .unwrap_or_else(|e| panic!("applying the script: {e}\n{batch}"))
-                    .into_results()
-                    .await
-                    .unwrap();
-            }
-        })
-        .await;
+    APPLIED.get_or_init(|| apply_batches(SCRIPT)).await;
+}
+
+/// Apply the TRRR script, batch by batch, once per test binary.
+async fn apply_trrr_script() {
+    static APPLIED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+    APPLIED.get_or_init(|| apply_batches(TRRR_SCRIPT)).await;
 }
 
 fn runner(procedure: &str, procedure_type: &str) -> SqlRunner {
-    runner_with_timeout(procedure, procedure_type, "60")
+    runner_for_database("DRS", procedure, procedure_type, "60")
 }
 
 fn runner_with_timeout(procedure: &str, procedure_type: &str, command_timeout: &str) -> SqlRunner {
+    runner_for_database("DRS", procedure, procedure_type, command_timeout)
+}
+
+fn runner_for_database(
+    database: &str,
+    procedure: &str,
+    procedure_type: &str,
+    command_timeout: &str,
+) -> SqlRunner {
     let password = password();
+    let host = test_host();
+    let port = test_port().to_string();
     let config = AppConfig::from_pairs([
         ("INGRESS_TOPIC_NAME", "t"),
         ("INGRESS_SUBSCRIPTION_NAME", "s"),
-        ("DB_SERVER", "127.0.0.1"),
-        ("DB_NAME", "DRS"),
+        ("DB_SERVER", host.as_str()),
+        ("DB_PORT", port.as_str()),
+        ("DB_NAME", database),
         ("DB_STORED_PROCEDURE", procedure),
         ("DB_PROCEDURE_TYPE", procedure_type),
         ("DB_USERNAME", "sa"),
@@ -120,8 +170,8 @@ fn unique(prefix: &str) -> String {
     format!("{prefix}{nanos}")
 }
 
-async fn scalar(sql: &str) -> Option<String> {
-    let mut client = raw("DRS").await;
+async fn scalar_in(database: &str, sql: &str) -> Option<String> {
+    let mut client = raw(database).await;
     client
         .query(sql, &[])
         .await
@@ -130,6 +180,10 @@ async fn scalar(sql: &str) -> Option<String> {
         .await
         .unwrap()
         .and_then(|row| row.get::<&str, _>(0).map(str::to_string))
+}
+
+async fn scalar(sql: &str) -> Option<String> {
+    scalar_in("DRS", sql).await
 }
 
 #[tokio::test]
@@ -300,4 +354,54 @@ async fn a_command_timeout_is_transient() {
         .await
         .unwrap_err();
     assert_eq!(error.kind, FailureKind::Transient, "{error}");
+}
+
+/// `spec/10-senders.md` §7.10 (Codex Dec 7 #4): a 100-byte ASCII TRRR
+/// identifier fits `VARCHAR(100)` verbatim, while 101 bytes is rejected before
+/// touching the database so nothing is truncated or written.
+#[tokio::test]
+async fn trrr_validates_varchar_bounds_against_the_supplied_schema() {
+    apply_trrr_script().await;
+    let prefix = unique("TR");
+    let accepted_id = format!("{prefix}{}", "X".repeat(100 - prefix.len()));
+    assert_eq!(accepted_id.len(), 100);
+    let accepted_json = format!(
+        r#"{{"LIMSIdentifier":"{accepted_id}","NewIdentifier":"9999999999","NewIdentifierAssigningAuthority":"NHS"}}"#
+    );
+    let request = parse_request(&accepted_json).expect("100 ASCII bytes fits VARCHAR(100)");
+    runner_for_database("Clinical_Results", "dbo.spProcessIdUpdate", "trrr", "60")
+        .execute_trrr(&request)
+        .await
+        .expect("the server accepts 100 ASCII bytes");
+
+    let stored = scalar_in(
+        "Clinical_Results",
+        &format!(
+            "SELECT TOP 1 LIMSIdentifier FROM dbo.TRRRIdentifierUpdate \
+             WHERE LIMSIdentifier = '{accepted_id}' ORDER BY Id DESC"
+        ),
+    )
+    .await;
+    assert_eq!(stored.as_deref(), Some(accepted_id.as_str()));
+
+    let rejected_prefix = unique("NO");
+    let rejected_id = format!(
+        "{rejected_prefix}{}",
+        "Y".repeat(101 - rejected_prefix.len())
+    );
+    assert_eq!(rejected_id.len(), 101);
+    let rejected_json = format!(
+        r#"{{"LIMSIdentifier":"{rejected_id}","NewIdentifier":"9999999999","NewIdentifierAssigningAuthority":"NHS"}}"#
+    );
+    assert!(parse_request(&rejected_json).is_err());
+
+    let written = scalar_in(
+        "Clinical_Results",
+        &format!(
+            "SELECT CAST(COUNT(*) AS varchar(10)) FROM dbo.TRRRIdentifierUpdate \
+             WHERE LIMSIdentifier LIKE '{rejected_prefix}%'"
+        ),
+    )
+    .await;
+    assert_eq!(written.as_deref(), Some("0"));
 }

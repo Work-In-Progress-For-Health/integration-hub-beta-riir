@@ -158,6 +158,10 @@ async fn dispatch<R: ProcedureRunner>(
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// # }).unwrap();
 /// ```
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear decide-and-settle sequence for a message; each arm is a disposition"
+)]
 pub async fn process_one<R: ProcedureRunner>(
     message: &Incoming,
     runner: &mut R,
@@ -168,6 +172,30 @@ pub async fn process_one<R: ProcedureRunner>(
     let procedure = &config.db.stored_procedure;
     let values = LogValues::from_properties(&message.properties);
     let correlation = correlation_id_for_event(&values.correlation_id);
+
+    if message.body_error.is_some() {
+        tracing::error!(
+            correlation_id = %values.correlation_id,
+            target_procedure = %procedure,
+            "message payload is not a readable AMQP data body; dead-lettering"
+        );
+        events.log_message_failed(
+            "",
+            &format!(
+                "Database procedure execution failed for {procedure}: \
+                 Message payload is not a readable AMQP data body"
+            ),
+            None,
+            correlation,
+        );
+        return Disposition::DeadLetter {
+            reason: ENCODING_REASON.into(),
+            description: format!(
+                "Message payload is not a readable AMQP data body - CorrelationId: {}",
+                values.correlation_id
+            ),
+        };
+    }
 
     // Not in the upstream (it raised `UnicodeDecodeError` out of the
     // handler). `spec/index.md` §0.6 forbids sending a payload that is not
@@ -750,5 +778,78 @@ mod tests {
             run_id_update(A31, &mut transient).await,
             Disposition::Abandon
         );
+    }
+
+    #[tokio::test]
+    async fn wcrs_update_identifier_enforces_single_group_across_separators_with_zero_calls() {
+        let wcrs_config = AppConfig::from_pairs([
+            ("INGRESS_TOPIC_NAME", "t"),
+            ("INGRESS_SUBSCRIPTION_NAME", "s"),
+            ("DB_PROCEDURE_TYPE", "update_identifier"),
+            ("DB_USERNAME", "sa"),
+            ("DB_PASSWORD", "pwd"),
+            ("DB_ENCRYPT", "No"),
+        ])
+        .unwrap();
+        let events = EventLogger::new("cav-pms-to-wcrs", "wcrs_db_sender");
+        let metrics = Metrics::new("cav-pms-to-wcrs", "wcrs_db_sender", "CAV", "WCRS");
+
+        let single_star = "MSH*^~\\&*140*140*WCRS*WCRS*2026**ADT^A40*C1*P*2.5\r\
+                           PID*1**NEW42^^^140\r\
+                           MRG*OLD07^^^140";
+        let mut ok_runner = Fake::ok();
+        let ok = process_one(
+            &inbound(single_star),
+            &mut ok_runner,
+            &wcrs_config,
+            &events,
+            &metrics,
+        )
+        .await;
+        assert_eq!(ok, Disposition::Complete);
+        assert_eq!(
+            ok_runner.identifier_calls,
+            vec![idupdate::IdentifierUpdate {
+                old_identifier: "OLD07".into(),
+                old_authority: "140".into(),
+                new_identifier: "NEW42".into(),
+            }]
+        );
+
+        let two_pipe = "MSH|^~\\&|140|140|WCRS|WCRS|2026||ADT^A40|C2|P|2.5\r\
+                        PID|1||FIRST^^^140\r\
+                        MRG|OLD1^^^140\r\
+                        PID|2||SECOND^^^140";
+        let two_star = two_pipe.replace('|', "*");
+        for body in [two_pipe, two_star.as_str()] {
+            let mut runner = Fake::ok();
+            let outcome =
+                process_one(&inbound(body), &mut runner, &wcrs_config, &events, &metrics).await;
+            let Disposition::DeadLetter { reason, .. } = outcome else {
+                panic!("expected MultiplePatientGroups dead letter");
+            };
+            assert_eq!(reason, idupdate::MULTIPLE_PATIENT_GROUPS);
+            assert!(runner.identifier_calls.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn unreadable_amqp_body_is_dead_lettered_without_calling_procedure() {
+        let mut bad = inbound("");
+        bad.body_error = Some("the AMQP message body is not a Data section".into());
+        let mut runner = Fake::ok();
+        let outcome = process_one(
+            &bad,
+            &mut runner,
+            &config(),
+            &EventLogger::new("w", "m"),
+            &Metrics::new("w", "m", "h", "p"),
+        )
+        .await;
+        let Disposition::DeadLetter { reason, .. } = outcome else {
+            panic!("expected InvalidMessageEncoding dead letter");
+        };
+        assert_eq!(reason, ENCODING_REASON);
+        assert!(runner.calls.is_empty());
     }
 }

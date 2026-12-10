@@ -43,6 +43,7 @@ ever deployed**. Do not let it ride along as a cutover detail.
 | 10 | Bad `Content-Length` gets a bare `400` | `hl7-soap-server` | Visible difference |
 | 11 | BusWatch reports peeked messages as the count | `buswatch` | Visible difference |
 | 12 | BusWatch broker timeouts are seconds | `buswatch` | Visible difference |
+| 14 | `lims-trrr-mapper` refuses multi-patient `NHS_ID_UPDATE` | `lims-trrr-mapper` | Safety tightening |
 | 13 | BusWatch uses the brand's blue | `buswatch` | Cosmetic |
 
 **Every container is covered.** Deviations 4, 5 and 7 apply to *all* of
@@ -335,6 +336,31 @@ pages will not match.
 **What is being decided.** Which value is right. Flagged rather than
 silently reconciled — if `#2C3E72` is the correct brand value then the
 specification is wrong and should be corrected.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## Recording the outcome
+
+---
+
+## 14 — `lims-trrr-mapper` refuses multi-patient groups in `NHS_ID_UPDATE` too
+
+**Python.** Rejects >1 `PID`/`MRG` segment only on `MERGE`; flattens all `PID-3`
+occurrences across segments on `NHS_ID_UPDATE`.
+
+**Rust.** Refuses `pid_segments > 1 || mrg_segments > 1` with `Multiple patient
+groups are not supported` on both `MERGE` and `NHS_ID_UPDATE`, and scopes XML
+`PID.3` strictly under `<PID>`, so a malformed multi-patient message cannot
+associate one patient's LIMS identifier with another patient's NHS number.
+
+**What is being decided.** Whether any upstream multi-`PID` `A31`/`A40` expects
+association mapping instead of dead-lettering.
+
+Evidence: [`spec/09-transformers.md`](../spec/09-transformers.md) §11.3, §11.6.
 
 | Confirmed by | Date | Decision |
 |---|---|---|

@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use ihb_config::{ConfigErrors, Reader};
+use ihb_config::{ConfigErrors, Reader, Secret};
 
 /// The default connection string (§2.1).
 ///
@@ -46,7 +46,7 @@ pub struct Config {
     /// safe direction for a tool that shows unredacted bodies (§1.2).
     pub listen: SocketAddr,
     /// `SERVICEBUS_CONNECTION_STRING` — note the spelling (§2).
-    pub connection_string: String,
+    pub connection_string: Secret,
     /// `BUSWATCH_QUEUE_NAMES`. Empty means discover (§2.2).
     pub queue_names: Vec<String>,
     /// `BUSWATCH_PEEK_COUNT` — messages summarised per queue; positive.
@@ -99,8 +99,9 @@ impl Config {
             // estate uses. Preserved so an existing `buswatch.env` keeps
             // working; renaming it would be tidier and would break a file
             // somebody has on their machine.
-            connection_string: reader
-                .string_or("SERVICEBUS_CONNECTION_STRING", DEFAULT_CONNECTION_STRING),
+            connection_string: Secret::new(
+                reader.string_or("SERVICEBUS_CONNECTION_STRING", DEFAULT_CONNECTION_STRING),
+            ),
             queue_names: reader.list("BUSWATCH_QUEUE_NAMES"),
             peek_count: reader
                 .optional_positive_integer("BUSWATCH_PEEK_COUNT")
@@ -431,12 +432,15 @@ mod tests {
         // tidier and would break an existing `buswatch.env`.
         let config =
             Config::from_pairs([("SERVICEBUS_CONNECTION_STRING", "Endpoint=sb://x;")]).unwrap();
-        assert_eq!(config.connection_string, "Endpoint=sb://x;");
+        assert_eq!(config.connection_string.expose(), "Endpoint=sb://x;");
 
         // The estate's spelling is deliberately *not* read.
         let ignored =
             Config::from_pairs([("SERVICE_BUS_CONNECTION_STRING", "Endpoint=sb://x;")]).unwrap();
-        assert_eq!(ignored.connection_string, DEFAULT_CONNECTION_STRING);
+        assert_eq!(
+            ignored.connection_string.expose(),
+            DEFAULT_CONNECTION_STRING
+        );
     }
 
     #[test]
@@ -449,6 +453,7 @@ mod tests {
         assert!(
             config
                 .connection_string
+                .expose()
                 .contains("UseDevelopmentEmulator=true")
         );
     }
@@ -458,5 +463,32 @@ mod tests {
         let config = Config::from_pairs([("BUSWATCH_QUEUE_NAMES", "a, b ,c")]).unwrap();
 
         assert_eq!(config.queue_names, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn debug_output_redacts_connection_string_and_invalid_counts_accumulate() {
+        // spec/02-configuration.md §1.4, §1.6, §10.4.
+        let cfg = Config::from_pairs([(
+            "SERVICEBUS_CONNECTION_STRING",
+            "Endpoint=sb://localhost;SharedAccessKey=SECRET_BW_NEEDLE",
+        )])
+        .unwrap();
+        let debug = format!("{cfg:?}");
+        assert!(!debug.contains("SECRET_BW_NEEDLE"), "{debug}");
+        assert!(debug.contains("<redacted>"), "{debug}");
+
+        let errors = Config::from_pairs([
+            ("BUSWATCH_PEEK_COUNT", "0"),
+            ("BUSWATCH_DETAIL_SEARCH_LIMIT", "0"),
+            ("BUSWATCH_MAX_PARALLEL_QUEUE_FETCHES", "abc"),
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(errors.contains("BUSWATCH_PEEK_COUNT"), "{errors}");
+        assert!(errors.contains("BUSWATCH_DETAIL_SEARCH_LIMIT"), "{errors}");
+        assert!(
+            errors.contains("BUSWATCH_MAX_PARALLEL_QUEUE_FETCHES"),
+            "{errors}"
+        );
     }
 }

@@ -201,11 +201,19 @@ mod tests {
         assert_eq!(float::mul(2.0, 4.0), Some(8.0));
         assert_eq!(float::div(9.0, 3.0), Some(3.0));
         assert_eq!(float::div(1.0, 0.0), None);
+        assert_eq!(float::div(1.0, -0.0), None);
         assert_eq!(float::div(0.0, 0.0), None);
+        assert_eq!(float::div(f64::MAX, 0.1), None);
+        assert_eq!(float::div(1.0, f64::NAN), None);
+        assert_eq!(float::div(f64::NAN, 1.0), None);
         assert_eq!(float::add(f64::MAX, f64::MAX), None);
-        assert_eq!(float::mul(f64::MAX, 2.0), None);
-        assert_eq!(float::sub(f64::INFINITY, 1.0), None);
         assert_eq!(float::add(f64::NAN, 1.0), None);
+        assert_eq!(float::sub(f64::INFINITY, 1.0), None);
+        assert_eq!(float::sub(1.0, f64::NAN), None);
+        assert_eq!(float::sub(-f64::MAX, f64::MAX), None);
+        assert_eq!(float::mul(f64::MAX, 2.0), None);
+        assert_eq!(float::mul(1.0, f64::INFINITY), None);
+        assert_eq!(float::mul(f64::NAN, 2.0), None);
         assert_eq!(float::finite(f64::NEG_INFINITY), None);
     }
 

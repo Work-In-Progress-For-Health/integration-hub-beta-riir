@@ -18,9 +18,6 @@ name = "xml-fhir-proms-transformer"
 path = "src/main.rs"
 
 [dependencies]
-ihb-config.workspace = true
-ihb-runtime.workspace = true
-ihb-telemetry.workspace = true
 ihb-transformer.workspace = true
 roxmltree.workspace = true
 serde.workspace = true
@@ -30,10 +27,6 @@ time.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "signal"] }
 tracing.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true
-tokio-test.workspace = true
 
 [lints]
 workspace = true

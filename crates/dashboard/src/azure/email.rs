@@ -195,12 +195,7 @@ impl Mailer {
         // a hash of the body are all signed, and the two extra headers are
         // sent because the service recomputes the signature from them. See
         // `acs_signature` for what each of those gets wrong on its own.
-        let host = url
-            .split_once("://")
-            .and_then(|(_, rest)| rest.split('/').next())
-            .unwrap_or_default()
-            .to_string();
-        let path = url.split_once(&host).map_or("/", |(_, rest)| rest);
+        let (host, path) = split_acs_url(url)?;
 
         let signer = acs_signature::Signer::new(self.acs.access_key.expose()).map_err(|error| {
             // §5.8.6 — the key never appears.
@@ -212,13 +207,37 @@ impl Mailer {
             })
         })?;
 
-        let request = signer.sign("POST", path, &host, &acs_signature::now(), body.as_bytes());
+        let request = signer.sign("POST", path, host, &acs_signature::now(), body.as_bytes());
 
         self.client
             .post_json_with(url, &request.headers(), body.to_string())
             .await
             .map(|_| ())
     }
+}
+
+/// Extract the host authority and path-with-query from an ACS URL (`§5.8.1`).
+fn split_acs_url(url: &str) -> Result<(&str, &str), HttpError> {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Err(HttpError::Url(
+            "the ACS endpoint URL has no scheme".to_string(),
+        ));
+    };
+    if !matches!(scheme, "http" | "https") {
+        return Err(HttpError::Url(
+            "the ACS endpoint URL scheme must be http or https".to_string(),
+        ));
+    }
+    let (host, path) = rest
+        .find('/')
+        .and_then(|at| rest.split_at_checked(at))
+        .unwrap_or((rest, "/"));
+    if host.is_empty() {
+        return Err(HttpError::Url(
+            "the ACS endpoint URL names no host".to_string(),
+        ));
+    }
+    Ok((host, path))
 }
 
 #[cfg(test)]
@@ -396,5 +415,23 @@ mod tests {
         let rendered = format!("{:?}", mailer());
 
         assert!(!rendered.contains("c2VjcmV0LWtleQ"), "{rendered}");
+    }
+
+    #[test]
+    fn split_acs_url_extracts_host_and_signed_path() {
+        assert_eq!(
+            split_acs_url("https://x.communication.azure.com/emails:send?api-version=2023-03-31")
+                .unwrap(),
+            (
+                "x.communication.azure.com",
+                "/emails:send?api-version=2023-03-31"
+            )
+        );
+        assert_eq!(
+            split_acs_url("https://x.communication.azure.com").unwrap(),
+            ("x.communication.azure.com", "/")
+        );
+        assert!(split_acs_url("https:///emails:send").is_err());
+        assert!(split_acs_url("not-a-url").is_err());
     }
 }

@@ -69,6 +69,18 @@ where
     E: MessageSink,
 {
     // ---- Step 1: decode. -------------------------------------------
+    if let Some(body_error) = &message.body_error {
+        let reason = format!("could not read message body: {body_error}");
+        tracing::error!(reason = %reason, "Unexpected error during message processing");
+        events.log_message_failed(
+            "[Unreadable AMQP body]",
+            &reason,
+            Some("Unexpected processing error"),
+            None,
+        );
+        return Outcome::not_handled(reason);
+    }
+
     let Ok(body) = std::str::from_utf8(&message.body) else {
         // Not in §1.6's table because the Python could not reach it: it
         // decoded with `errors="replace"` and mapped the replacement
@@ -114,8 +126,8 @@ where
     // (`spec/16-proms-transformer.md` §1.1). For an ER7 transformer the
     // blanket implementation does the parse, and reports a failure as
     // `Unexpected` so §1.6's second row keeps its own wording.
-    let (mapped, egress_properties) =
-        match transformer.transform_payload_with_properties(body, &message.properties) {
+    let (mapped, egress_properties, processed_audit) =
+        match transformer.transform_for_runtime(body, &message.properties) {
             Ok(mapped) => mapped,
             Err(TransformError::Unexpected(reason)) => {
                 // §1.6's second row.
@@ -136,7 +148,7 @@ where
         };
 
     // ---- Step 7: forward, with the properties as received. ---------
-    let outgoing = Outgoing::new(mapped.clone())
+    let outgoing = Outgoing::new(mapped)
         // §1.3.2 — no message id. Only ingress sets one.
         .with_optional_session(egress_session_id)
         // §1.3.3 -- the incoming properties unless the transformer corrected
@@ -156,11 +168,7 @@ where
     }
 
     // ---- Step 8. ---------------------------------------------------
-    events.log_message_processed(
-        body,
-        Some(&transformer.processed_audit_text_for(&mapped)),
-        correlation_id,
-    );
+    events.log_message_processed(body, Some(&processed_audit), correlation_id);
 
     // ---- Step 9. ---------------------------------------------------
     Outcome::Handled

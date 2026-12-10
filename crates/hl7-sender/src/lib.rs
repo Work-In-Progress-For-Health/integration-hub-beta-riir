@@ -30,6 +30,7 @@
 
 pub mod ack;
 pub mod client;
+pub mod config;
 
 pub use ack::evaluate;
 pub use client::{Destination, MllpClient};

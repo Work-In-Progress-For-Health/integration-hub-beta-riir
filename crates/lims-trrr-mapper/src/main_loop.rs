@@ -74,7 +74,7 @@ pub fn require_topics(config: &Config) -> Result<(), String> {
 /// The exit code is the report, because this is what `main` returns:
 /// failure for an unusable configuration or an unreachable bus, success after
 /// a clean shutdown. `default_service` names the service in start-up
-/// messages printed before telemetry exists. `MAX_BATCH_SIZE` defaults to 1
+/// messages printed before telemetry exists. `MAX_BATCH_SIZE` defaults to 10
 /// here rather than the shared 100 (§11.2).
 #[allow(
     clippy::too_many_lines,
@@ -83,7 +83,7 @@ pub fn require_topics(config: &Config) -> Result<(), String> {
 pub async fn run(default_service: &str) -> ExitCode {
     let config = match Config::from_env() {
         Ok(mut config) => {
-            // Unset means the service default of 1, not the shared 100.
+            // Unset means the service default of 10, not the shared 100.
             if !std::env::var("MAX_BATCH_SIZE").is_ok_and(|v| !v.trim().is_empty()) {
                 config.max_batch_size = DEFAULT_BATCH_SIZE;
             }
@@ -107,21 +107,10 @@ pub async fn run(default_service: &str) -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let service = std::env::var("OTEL_SERVICE_NAME")
-        .or_else(|_| std::env::var("MICROSERVICE_ID"))
-        .unwrap_or_else(|_| default_service.to_string());
-    let telemetry = ihb_telemetry::otel::configure(&ihb_telemetry::otel::Config {
-        service_name: service,
-        // Transformers default to ERROR (`spec/02-configuration.md` §5).
-        log_level: env_or("LOG_LEVEL", "ERROR"),
-        azure_log_level: env_or("AZURE_LOG_LEVEL", "WARN"),
-        rust_log: std::env::var("RUST_LOG")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-        connection_string: std::env::var("APPLICATIONINSIGHTS_CONNECTION_STRING")
-            .ok()
-            .filter(|v| !v.trim().is_empty()),
-    });
+    let telemetry = ihb_telemetry::otel::configure(&ihb_telemetry::otel::Config::from_env(
+        default_service,
+        "ERROR",
+    ));
 
     // `spec/18-deployment.md` §4.3.
     if !ihb_tls::startup_check() {
@@ -252,15 +241,6 @@ pub fn parse_mapping(raw: Option<&str>) -> Result<Mapping, String> {
     };
     Mapping::parse(text)
         .ok_or_else(|| "TRRR_MAPPING_TYPE must be NHS_ID_UPDATE or MERGE".to_string())
-}
-
-/// An environment variable, or `default` when unset or blank.
-fn env_or(name: &str, default: &str) -> String {
-    std::env::var(name)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| default.to_string())
 }
 
 /// The subscription receiver, with a session when one is configured.

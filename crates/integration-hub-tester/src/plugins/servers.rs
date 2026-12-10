@@ -49,14 +49,15 @@ impl Hl7ServerPlugin {
     /// The NACK block for a rejection (`spec/07-hl7-server.md` §4.3).
     fn nack_block(
         message: Option<&hl7_2::Message>,
+        sniffed_control_id: Option<&str>,
         rejection: &Rejection,
         now: &str,
     ) -> Vec<String> {
         let nack = match message {
-            Some(m) if !ihb_fields::read(m, "MSH-10").is_empty() => {
+            Some(m) if m.raw().segment("MSH").is_some() => {
                 ack::build_nack(m, rejection.ack_code, &rejection.reason, now)
             }
-            _ => ack::build_generic_nack(&rejection.reason, None, now),
+            _ => ack::build_generic_nack(&rejection.reason, sniffed_control_id, now),
         };
         vec![display(&nack)]
     }
@@ -99,7 +100,12 @@ impl Plugin for Hl7ServerPlugin {
                 let rejection = Rejection::unparseable(format!("Invalid HL7 Message: {error}"));
                 lines.push(heading("PARSE FAILURE"));
                 lines.push(format!("  x  {}", rejection.reason));
-                lines.extend(Self::nack_block(None, &rejection, &now));
+                lines.extend(Self::nack_block(
+                    None,
+                    ack::sniff_control_id(&er7).as_deref(),
+                    &rejection,
+                    &now,
+                ));
                 return Ok(Outcome::rejected(
                     lines.join("\n"),
                     "could not parse - AE NACK (generic) preview generated",
@@ -121,8 +127,13 @@ impl Plugin for Hl7ServerPlugin {
         let checked = if is_accepted_message_type(&code, &trigger, &structure) {
             check_fields(&message, Some(PREVIEW_VERSION), &[], None)
         } else {
+            let named = [code.as_str(), trigger.as_str(), structure.as_str()]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("^");
             Err(Rejection::unsupported_message_type(format!(
-                "Unsupported Message Type: {code}^{trigger}^{structure}"
+                "Unsupported Message Type: {named}"
             )))
         };
 
@@ -137,7 +148,7 @@ impl Plugin for Hl7ServerPlugin {
                     "AE - Application Error"
                 }
             )));
-            lines.extend(Self::nack_block(Some(&message), &rejection, &now));
+            lines.extend(Self::nack_block(Some(&message), None, &rejection, &now));
             return Ok(Outcome::rejected(
                 lines.join("\n"),
                 format!(
@@ -379,5 +390,45 @@ impl Plugin for Hl7SoapServerPlugin {
         } else {
             Outcome::rejected(output, format!("HTTP {status} - see output"))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hl7_server_plugin_matches_pipeline_nack_and_unsupported_type_rules() {
+        let two_comp = "MSH|^~\\&|192|192|200|200|20250624161510||ORU^R01|C1|P|2.5\rPID|1||1";
+        let outcome = Hl7ServerPlugin.run(two_comp).unwrap();
+        assert!(!outcome.ok);
+        assert!(
+            outcome.output.contains("Unsupported Message Type: ORU^R01"),
+            "{}",
+            outcome.output
+        );
+        assert!(!outcome.output.contains("ORU^R01^"), "{}", outcome.output);
+
+        let empty_ctrl =
+            "MSH|^~\\&|192|192|200|200|20250624161510||ADT^A28^ADT_A05||P|2.3\rPID|1||1";
+        let empty_outcome = Hl7ServerPlugin.run(empty_ctrl).unwrap();
+        assert!(!empty_outcome.ok);
+        assert!(
+            empty_outcome
+                .output
+                .contains("\nMSA|AR||Message has wrong version")
+                || empty_outcome.output.contains("MSA | AR"),
+            "{}",
+            empty_outcome.output
+        );
+
+        let unparseable_with_id = "MSH#^~\\&#a#b#c#d#e##f#SNIFF99|P\rBAD";
+        let parse_outcome = Hl7ServerPlugin.run(unparseable_with_id).unwrap();
+        assert!(!parse_outcome.ok);
+        assert!(
+            parse_outcome.output.contains("SNIFF99"),
+            "{}",
+            parse_outcome.output
+        );
     }
 }

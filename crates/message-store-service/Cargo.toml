@@ -39,10 +39,5 @@ time.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "sync", "time", "signal"] }
 tracing.workspace = true
 
-[dev-dependencies]
-ihb-bus.workspace = true
-tokio = { workspace = true, features = ["sync"] }
-tokio-test.workspace = true
-
 [lints]
 workspace = true

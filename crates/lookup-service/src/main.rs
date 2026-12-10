@@ -51,7 +51,9 @@ async fn run() -> ExitCode {
         }
     };
 
-    let telemetry = ihb_telemetry::otel::configure(&telemetry_config());
+    let telemetry = ihb_telemetry::otel::configure(
+        &ihb_telemetry::otel::Config::from_env_standalone("lookup-service", "INFO"),
+    );
 
     tracing::warn!(
         "the lookup service is Phase 1 and not production ready \
@@ -124,24 +126,5 @@ async fn run() -> ExitCode {
             tracing::error!(%error, "lookup-service stopped with an error");
             ExitCode::FAILURE
         }
-    }
-}
-
-/// Telemetry settings, read from the environment.
-fn telemetry_config() -> ihb_telemetry::otel::Config {
-    let read = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-    };
-    ihb_telemetry::otel::Config {
-        service_name: read("OTEL_SERVICE_NAME").unwrap_or_else(|| "lookup-service".to_string()),
-        log_level: read("LOG_LEVEL").unwrap_or_else(|| "INFO".to_string()),
-        // The Azure SDK's HTTP logging includes request URLs, and Cosmos row
-        // URLs contain lookup keys (§1.3); keep it at WARN or above.
-        azure_log_level: read("AZURE_LOG_LEVEL").unwrap_or_else(|| "WARN".to_string()),
-        rust_log: read("RUST_LOG"),
-        connection_string: read("APPLICATIONINSIGHTS_CONNECTION_STRING"),
     }
 }

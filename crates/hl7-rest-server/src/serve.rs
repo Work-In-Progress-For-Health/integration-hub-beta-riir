@@ -128,12 +128,19 @@ pub async fn serve<H: Handler>(
 
             () = watcher.wait() => break,
 
+            Some(joined) = connections.join_next(), if !connections.is_empty() => {
+                if let Err(error) = joined {
+                    tracing::warn!(%error, "connection task panicked");
+                }
+            }
+
             accepted = listener.accept() => match accepted {
                 Ok((stream, peer)) => {
                     let handler = Arc::clone(&handler);
                     let acceptor = acceptor.clone();
+                    let watcher = watcher.clone();
                     connections.spawn(async move {
-                        if let Err(error) = connection(stream, peer, acceptor, handler).await {
+                        if let Err(error) = connection(stream, peer, acceptor, handler, watcher).await {
                             tracing::warn!(%peer, %error, "connection ended with an error");
                         }
                     });
@@ -150,12 +157,40 @@ pub async fn serve<H: Handler>(
     Ok(())
 }
 
+/// Timeout applied to a peer's TLS handshake so a stalled peer cannot hold
+/// shutdown open indefinitely.
+const TLS_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Serve HTTP/1.1 on `io` while allowing graceful shutdown on `watcher`.
+async fn serve_http<I, S>(
+    io: I,
+    service: S,
+    watcher: &Watcher,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+where
+    I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    S: hyper::service::HttpService<hyper::body::Incoming, ResBody = Full<Bytes>>,
+    S::Error: std::error::Error + Send + Sync + 'static,
+{
+    let mut conn = std::pin::pin!(
+        hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(io), service)
+    );
+    tokio::select! {
+        result = conn.as_mut() => Ok(result?),
+        () = watcher.wait() => {
+            conn.as_mut().graceful_shutdown();
+            Ok(conn.await?)
+        }
+    }
+}
+
 /// One connection, over TLS or not.
 async fn connection<H: Handler>(
     stream: TcpStream,
     peer: SocketAddr,
     acceptor: Option<TlsAcceptor>,
     handler: Arc<H>,
+    watcher: Watcher,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let service = service_fn(move |request| {
         let handler = Arc::clone(&handler);
@@ -164,15 +199,17 @@ async fn connection<H: Handler>(
 
     match acceptor {
         Some(acceptor) => {
-            let stream = acceptor.accept(stream).await?;
-            hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .await?;
+            let accepted = tokio::select! {
+                () = watcher.wait() => return Ok(()),
+                res = tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)) => res,
+            };
+            let stream = accepted.map_err(|_| {
+                io::Error::new(io::ErrorKind::TimedOut, "TLS handshake timed out")
+            })??;
+            serve_http(stream, service, &watcher).await?;
         }
         None => {
-            hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .await?;
+            serve_http(stream, service, &watcher).await?;
         }
     }
     Ok(())

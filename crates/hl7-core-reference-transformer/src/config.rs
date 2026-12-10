@@ -70,14 +70,21 @@ impl WrdsConfig {
         Self::read(Reader::from_pairs(pairs))
     }
 
-    /// The shared body of the two constructors.
-    ///
-    /// `reader.finish()` runs after every value is read so all problems are
-    /// reported together (`spec/02-configuration.md` §1.4), not just the
-    /// first.
-    fn read(mut reader: Reader) -> Result<Self, ConfigErrors> {
-        let config = Self {
-            endpoint_url: reader.required_string("WRDS_ENDPOINT_URL"),
+    /// Read every WRDS variable into `reader` without calling [`Reader::finish`],
+    /// so binaries can validate runtime and WRDS settings together
+    /// (`spec/02-configuration.md` §1.4).
+    pub fn read_into(reader: &mut Reader) -> Self {
+        let endpoint_url = reader.required_string("WRDS_ENDPOINT_URL");
+        if !endpoint_url.is_empty() && !valid_http_url(&endpoint_url) {
+            reader.invalid(
+                "WRDS_ENDPOINT_URL",
+                "an http:// or https:// URL",
+                endpoint_url.clone(),
+            );
+        }
+
+        Self {
+            endpoint_url,
             timeout: Duration::from_secs(
                 reader
                     .optional_positive_integer::<u64>("WRDS_TIMEOUT_SECONDS")
@@ -90,10 +97,25 @@ impl WrdsConfig {
             local_fixture_path: reader
                 .optional_string("WRDS_LOCAL_FIXTURE_PATH")
                 .map(PathBuf::from),
-        };
+        }
+    }
+
+    /// The shared body of the two constructors.
+    ///
+    /// `reader.finish()` runs after every value is read so all problems are
+    /// reported together (`spec/02-configuration.md` §1.4), not just the
+    /// first.
+    fn read(mut reader: Reader) -> Result<Self, ConfigErrors> {
+        let config = Self::read_into(&mut reader);
         reader.finish()?;
         Ok(config)
     }
+}
+
+/// Whether `url` uses `http://` or `https://` and includes a valid host
+/// without embedded credentials.
+fn valid_http_url(url: &str) -> bool {
+    wrds_service::validate_endpoint_url(url).is_ok()
 }
 
 #[cfg(test)]
@@ -169,5 +191,30 @@ mod tests {
             errors.to_string().contains("WRDS_TIMEOUT_SECONDS"),
             "{errors}"
         );
+    }
+
+    #[test]
+    fn non_http_url_is_rejected_and_errors_accumulate_with_runtime_config() {
+        // spec/09-transformers.md §8.7 and spec/02-configuration.md §1.4.
+        for bad in [
+            "wrds.internal/svc",
+            "ftp://wrds.example/svc",
+            "https://",
+            "https://user:pass@wrds.example/svc",
+            "http://[::1/svc",
+        ] {
+            let err = WrdsConfig::from_pairs([("WRDS_ENDPOINT_URL", bad)]).unwrap_err();
+            assert!(err.to_string().contains("WRDS_ENDPOINT_URL"), "{err}");
+        }
+        assert!(
+            WrdsConfig::from_pairs([("WRDS_ENDPOINT_URL", "HTTPS://wrds.example/svc")]).is_ok()
+        );
+
+        let mut reader = Reader::from_pairs([("WRDS_ENDPOINT_URL", "bad")]);
+        let _ = WrdsConfig::read_into(&mut reader);
+        let _ = ihb_transformer::config::Config::read_into(&mut reader);
+        let combined = reader.finish().unwrap_err().to_string();
+        assert!(combined.contains("WRDS_ENDPOINT_URL"), "{combined}");
+        assert!(combined.contains("WORKFLOW_ID"), "{combined}");
     }
 }

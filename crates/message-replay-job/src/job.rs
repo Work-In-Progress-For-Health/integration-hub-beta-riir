@@ -72,9 +72,9 @@ pub async fn fetch(
 /// Takes the connection out of `sql` and only puts it back on success: a
 /// failure leaves `sql` without a client, so the retry in [`fetch`]
 /// reconnects instead of reusing a connection in an unknown state
-/// (`spec/12-message-store.md` §5.2). Missing or `NULL` columns read as
-/// empty/zero rather than failing; the `INNER JOIN` in the fetch means a
-/// row whose message was purged from `monitoring.Message` is simply absent.
+/// (`spec/12-message-store.md` §5.2). `NULL` or unexpectedly typed required
+/// columns fail with [`SqlError::Statement`] rather than panicking or
+/// fabricating empty/zero values (`spec/13-message-replay.md` §3.4, §7.3).
 async fn fetch_once(
     sql: &mut SqlConnection,
     batch_id: Uuid,
@@ -96,25 +96,44 @@ async fn fetch_once(
     let mut page = Vec::with_capacity(rows.len());
     for row in rows {
         page.push(Row {
-            replay_id: row.get("ReplayId").unwrap_or_default(),
-            message_id: row.get("MessageId").unwrap_or_default(),
-            raw_payload: row
-                .get::<&str, _>("RawPayload")
-                .unwrap_or_default()
-                .to_string(),
-            correlation_id: row
-                .get::<&str, _>("CorrelationId")
-                .unwrap_or_default()
-                .to_string(),
-            session_id: row
-                .get::<&str, _>("SessionId")
-                .unwrap_or_default()
-                .to_string(),
+            replay_id: required_id(&row, "ReplayId")?,
+            message_id: required_id(&row, "MessageId")?,
+            raw_payload: required_str(&row, "RawPayload")?,
+            correlation_id: required_str(&row, "CorrelationId")?,
+            session_id: required_str(&row, "SessionId")?,
         });
     }
 
     sql.restore(client);
     Ok(page)
+}
+
+/// Read a required `BIGINT` (or `INT`, widened losslessly) column without
+/// panicking or inventing `0` (`spec/13-message-replay.md` §3.4, §7.3).
+fn required_id(row: &tiberius::Row, column: &'static str) -> Result<i64, SqlError> {
+    if let Ok(value) = row.try_get::<i64, _>(column) {
+        return value
+            .ok_or_else(|| SqlError::Statement(format!("column {column} is unexpectedly NULL")));
+    }
+    if let Ok(value) = row.try_get::<i32, _>(column) {
+        return value
+            .map(i64::from)
+            .ok_or_else(|| SqlError::Statement(format!("column {column} is unexpectedly NULL")));
+    }
+    Err(SqlError::Statement(format!(
+        "column {column} has an unexpected SQL type"
+    )))
+}
+
+/// Read a required string column without panicking or inventing an empty value
+/// (`spec/13-message-replay.md` §3.4, §7.3).
+fn required_str(row: &tiberius::Row, column: &'static str) -> Result<String, SqlError> {
+    let value = row
+        .try_get::<&str, _>(column)
+        .map_err(|_| SqlError::Statement(format!("column {column} has an unexpected SQL type")))?;
+    value
+        .map(str::to_string)
+        .ok_or_else(|| SqlError::Statement(format!("column {column} is unexpectedly NULL")))
 }
 
 /// Send a page, with §5.2's classification.

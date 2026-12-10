@@ -389,3 +389,115 @@ async fn a_message_at_exactly_the_limit_is_still_accepted() {
     drop(stream);
     server.stop().await;
 }
+
+#[tokio::test]
+async fn pipelined_valid_frames_in_one_read_do_not_trip_single_message_limit() {
+    // spec/07-hl7-server.md §2.3, §2.5 — MAX_MESSAGE_SIZE_BYTES limits each
+    // frame individually, never two pipelined frames arriving in one socket read.
+    let message = phw_sample();
+    let framed = frame(&message);
+    let limit = framed.len();
+
+    let server = start(&[("MAX_MESSAGE_SIZE_BYTES", &limit.to_string())]).await;
+
+    let mut both = Vec::with_capacity(framed.len() * 2);
+    both.extend_from_slice(&framed);
+    both.extend_from_slice(&framed);
+
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    stream.write_all(&both).await.unwrap();
+
+    let ack1 = read_frame(&mut stream).await.expect("first AA ACK");
+    let ack2 = read_frame(&mut stream).await.expect("second AA ACK");
+    assert!(ack1.contains("MSA|AA|"), "{ack1}");
+    assert!(ack2.contains("MSA|AA|"), "{ack2}");
+    assert_eq!(server.bus.all_sent(EGRESS).len(), 2);
+
+    drop(stream);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn inter_frame_crlf_is_accepted_after_first_frame_but_rejected_before_first() {
+    // spec/07-hl7-server.md §2.6.1 vs §2.4.
+    let server = start(&[]).await;
+    let framed = frame(&phw_sample());
+
+    // Leading CRLF before the very first frame is rejected (§2.4).
+    let mut bad = TcpStream::connect(server.address).await.unwrap();
+    let mut before_first = Vec::with_capacity(framed.len() + 2);
+    before_first.extend_from_slice(b"\r\n");
+    before_first.extend_from_slice(&framed);
+    bad.write_all(&before_first).await.unwrap();
+    assert!(
+        read_frame(&mut bad).await.is_none(),
+        "leading CRLF before frame 1 must drop without ACK"
+    );
+
+    // Inter-frame CRLF after frame 1 (both same-write and split-write) succeeds (§2.6.1).
+    let mut good = TcpStream::connect(server.address).await.unwrap();
+    let mut same_write = Vec::with_capacity(framed.len() * 2 + 2);
+    same_write.extend_from_slice(&framed);
+    same_write.extend_from_slice(b"\r\n");
+    same_write.extend_from_slice(&framed);
+    good.write_all(&same_write).await.unwrap();
+
+    assert!(read_frame(&mut good).await.unwrap().contains("MSA|AA|"));
+    assert!(read_frame(&mut good).await.unwrap().contains("MSA|AA|"));
+
+    // Split write starting with CRLF on an already-established frame boundary.
+    good.write_all(b"\r\n").await.unwrap();
+    good.write_all(&framed).await.unwrap();
+    assert!(read_frame(&mut good).await.unwrap().contains("MSA|AA|"));
+    assert_eq!(server.bus.all_sent(EGRESS).len(), 3);
+
+    drop(good);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn frames_exceeding_framer_default_sixteen_mib_honour_server_limit() {
+    // spec/07-hl7-server.md §2.3, §6 — Framer's internal 16 MiB default must
+    // not truncate larger configured MAX_MESSAGE_SIZE_BYTES limits.
+    let sample = phw_sample();
+    let pad_len = (16 * 1024 * 1024) + 1024;
+    let mut big_payload = String::with_capacity(sample.len() + pad_len + 16);
+    big_payload.push_str(&sample);
+    big_payload.push_str("\rNTE|1||");
+    big_payload.extend(std::iter::repeat_n('A', pad_len));
+    let framed = frame(&big_payload);
+
+    let tight_limit = framed.len() - 100;
+    let server = start(&[("MAX_MESSAGE_SIZE_BYTES", &tight_limit.to_string())]).await;
+
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    let _ = stream.write_all(&framed).await;
+    let nack = read_frame(&mut stream)
+        .await
+        .expect("oversized frame receives generic AE NACK");
+    let expected = format!(
+        "Message size ({} bytes) exceeds maximum allowed size ({tight_limit} bytes)",
+        framed.len()
+    );
+    assert!(nack.contains("MSA|AE|"), "{nack}");
+    assert!(nack.contains(&expected), "{nack}");
+
+    drop(stream);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn completed_connections_are_reaped_while_accepting() {
+    let server = start(&[]).await;
+    let framed = frame(&phw_sample());
+
+    for _ in 0..20 {
+        let mut stream = TcpStream::connect(server.address).await.unwrap();
+        stream.write_all(&framed).await.unwrap();
+        let ack = read_frame(&mut stream).await.unwrap();
+        assert!(ack.contains("MSA|AA|"), "{ack}");
+    }
+    assert_eq!(server.bus.all_sent(EGRESS).len(), 20);
+
+    server.stop().await;
+}
