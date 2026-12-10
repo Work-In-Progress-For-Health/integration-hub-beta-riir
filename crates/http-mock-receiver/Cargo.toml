@@ -35,9 +35,9 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-fhir-sender = { version = "0.1", path = "../fhir-sender" }
+fhir-sender = { version = "0.2", path = "../fhir-sender" }
 ihb-sender.workspace = true
-soap-sender = { version = "0.1", path = "../soap-sender" }
+soap-sender = { version = "0.2", path = "../soap-sender" }
 
 [lints]
 workspace = true

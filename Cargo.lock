@@ -395,7 +395,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "buswatch"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "askama",
  "axum",
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "dashboard"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "acs-signature",
  "askama",
@@ -768,7 +768,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "db-sender"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ihb-bus",
  "ihb-config",
@@ -1026,7 +1026,7 @@ dependencies = [
 
 [[package]]
 name = "fhir-sender"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -1379,7 +1379,7 @@ checksum = "f0b02503c86cbdc93afeaea59977cba0a5f6807a99df1c03088edc483bac1653"
 
 [[package]]
 name = "hl7-chemo-transformer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hl7-2",
  "ihb-fields",
@@ -1393,7 +1393,7 @@ dependencies = [
 
 [[package]]
 name = "hl7-core-reference-transformer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hl7-2",
  "ihb-bus",
@@ -1408,7 +1408,7 @@ dependencies = [
 
 [[package]]
 name = "hl7-lims-wrrs-transformer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hl7-2",
  "ihb-bus",
@@ -1428,7 +1428,7 @@ dependencies = [
 
 [[package]]
 name = "hl7-mock-receiver"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hl7-2",
  "hl7-2-mllp",
@@ -1445,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "hl7-phw-transformer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hl7-2",
  "ihb-fields",
@@ -1459,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "hl7-pims-transformer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hl7-2",
  "ihb-bus",
@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "hl7-rest-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hl7-2",
  "http-body-util",
@@ -1502,7 +1502,7 @@ dependencies = [
 
 [[package]]
 name = "hl7-sender"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hl7-2",
  "hl7-2-mllp",
@@ -1516,7 +1516,7 @@ dependencies = [
 
 [[package]]
 name = "hl7-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hl7-2",
  "hl7-2-mllp",
@@ -1538,7 +1538,7 @@ dependencies = [
 
 [[package]]
 name = "hl7-soap-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hl7-2-soap",
  "http-body-util",
@@ -1561,7 +1561,7 @@ dependencies = [
 
 [[package]]
 name = "hl7-wds-transformer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hl7-2",
  "ihb-bus",
@@ -1616,7 +1616,7 @@ dependencies = [
 
 [[package]]
 name = "http-mock-receiver"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fhir-sender",
  "http-body-util",
@@ -1844,7 +1844,7 @@ dependencies = [
 
 [[package]]
 name = "ihb-bus"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "azservicebus",
  "fe2o3-amqp-types",
@@ -1860,14 +1860,14 @@ dependencies = [
 
 [[package]]
 name = "ihb-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "env-reader",
 ]
 
 [[package]]
 name = "ihb-e2e"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hl7-2-mllp",
  "hl7-mock-receiver",
@@ -1886,7 +1886,7 @@ dependencies = [
 
 [[package]]
 name = "ihb-fields"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hl7-2",
  "roxmltree 0.21.2",
@@ -1895,7 +1895,7 @@ dependencies = [
 
 [[package]]
 name = "ihb-health"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tcp-health-check",
  "tokio",
@@ -1903,7 +1903,7 @@ dependencies = [
 
 [[package]]
 name = "ihb-identity"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "azure-token-lite",
  "thiserror 2.0.21",
@@ -1912,7 +1912,7 @@ dependencies = [
 
 [[package]]
 name = "ihb-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "graceful-worker",
  "tokio",
@@ -1920,7 +1920,7 @@ dependencies = [
 
 [[package]]
 name = "ihb-sender"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ihb-bus",
  "ihb-config",
@@ -1937,7 +1937,7 @@ dependencies = [
 
 [[package]]
 name = "ihb-sql"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ihb-config",
  "ihb-identity",
@@ -1951,7 +1951,7 @@ dependencies = [
 
 [[package]]
 name = "ihb-telemetry"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "hl7-2-redact",
@@ -1966,7 +1966,7 @@ dependencies = [
 
 [[package]]
 name = "ihb-tls"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rustls-extra-roots",
  "tokio-rustls",
@@ -1974,7 +1974,7 @@ dependencies = [
 
 [[package]]
 name = "ihb-transformer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hl7-2",
  "ihb-bus",
@@ -1992,7 +1992,7 @@ dependencies = [
 
 [[package]]
 name = "ihb-validation"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "hl7-2",
@@ -2031,7 +2031,7 @@ dependencies = [
 
 [[package]]
 name = "integration-hub-tester"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hl7-2",
  "hl7-2-soap",
@@ -2135,7 +2135,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "lims-trrr-mapper"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ihb-bus",
  "ihb-config",
@@ -2181,7 +2181,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lookup-service"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "askama",
  "aws-lc-rs",
@@ -2226,7 +2226,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "message-replay-job"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ihb-bus",
  "ihb-config",
@@ -2242,7 +2242,7 @@ dependencies = [
 
 [[package]]
 name = "message-store-service"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures-util",
  "ihb-bus",
@@ -2910,7 +2910,7 @@ dependencies = [
 
 [[package]]
 name = "rest-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hl7-rest-server",
  "http-body-util",
@@ -3368,7 +3368,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "soap-sender"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -4055,7 +4055,7 @@ dependencies = [
 
 [[package]]
 name = "ultra7"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "roxmltree 0.21.2",
  "serde",
@@ -4468,7 +4468,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wrds-service"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -4490,7 +4490,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xml-fhir-proms-transformer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ihb-transformer",
  "roxmltree 0.21.2",
@@ -4532,7 +4532,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "hl7-2",

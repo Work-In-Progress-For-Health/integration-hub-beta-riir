@@ -1242,6 +1242,17 @@ the fix unblocks.
       before reading the body; the close reset the connection).
 - [x] Docs: crate counts and map, test layout, `llms.txt`/`llms.json`, and
       two agent skills under `skills/`.
+- [x] Coverage (`make test-coverage`, no services): **85.1 % of lines**
+      (41,377 of 48,632), up from 84.0 % on 2026-11-24.
+- [x] Workspace version 0.1.0 → 0.2.0. Nothing is published: every crate is
+      `publish = false`, and the images are built by `pipeline-ado/`.
+- [!] Benchmarks (`make test-benchmarks`) ran but **measured nothing**: the
+      machine's load average was 171 on 16 CPUs (a dozen concurrent builds).
+      Recorded only so nobody mistakes them for a regression: xsd-schema
+      272 µs, uppsala 1,042 µs, both 1,839 µs, dictionary route 318 µs, against
+      `spec/06` §9.5.3's 95, 113, 207 and 68 µs. Re-run on an idle machine;
+      uppsala 0.12 now validates `ID` types properly and may genuinely cost
+      more.
 
 ### Open from this run
 

@@ -52,7 +52,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 # The MSRV is current stable minus two. See
 # spec/rust-msrv-n-minus-2.md; it is recorded here and nowhere else,
@@ -100,24 +100,24 @@ version = "0.2.1"
 # ---------------------------------------------------------------------------
 
 [workspace.dependencies]
-ihb-config = { version = "0.1", path = "crates/ihb-config" }
-ihb-tls = { version = "0.1", path = "crates/ihb-tls" }
-ihb-health = { version = "0.1", path = "crates/ihb-health" }
-ihb-telemetry = { version = "0.1", path = "crates/ihb-telemetry" }
-ihb-runtime = { version = "0.1", path = "crates/ihb-runtime" }
-ihb-fields = { version = "0.1", path = "crates/ihb-fields" }
-ihb-validation = { version = "0.1", path = "crates/ihb-validation" }
-ihb-bus = { version = "0.1", path = "crates/ihb-bus" }
-ihb-transformer = { version = "0.1", path = "crates/ihb-transformer" }
-ihb-sender = { version = "0.1", path = "crates/ihb-sender" }
-wrds-service = { version = "0.1", path = "crates/wrds-service" }
-ihb-identity = { version = "0.1", path = "crates/ihb-identity" }
-ihb-sql = { version = "0.1", path = "crates/ihb-sql" }
-hl7-mock-receiver = { version = "0.1", path = "crates/hl7-mock-receiver" }
-hl7-sender = { version = "0.1", path = "crates/hl7-sender" }
-hl7-phw-transformer = { version = "0.1", path = "crates/hl7-phw-transformer" }
-hl7-server = { version = "0.1", path = "crates/hl7-server" }
-hl7-rest-server = { version = "0.1", path = "crates/hl7-rest-server" }
+ihb-config = { version = "0.2", path = "crates/ihb-config" }
+ihb-tls = { version = "0.2", path = "crates/ihb-tls" }
+ihb-health = { version = "0.2", path = "crates/ihb-health" }
+ihb-telemetry = { version = "0.2", path = "crates/ihb-telemetry" }
+ihb-runtime = { version = "0.2", path = "crates/ihb-runtime" }
+ihb-fields = { version = "0.2", path = "crates/ihb-fields" }
+ihb-validation = { version = "0.2", path = "crates/ihb-validation" }
+ihb-bus = { version = "0.2", path = "crates/ihb-bus" }
+ihb-transformer = { version = "0.2", path = "crates/ihb-transformer" }
+ihb-sender = { version = "0.2", path = "crates/ihb-sender" }
+wrds-service = { version = "0.2", path = "crates/wrds-service" }
+ihb-identity = { version = "0.2", path = "crates/ihb-identity" }
+ihb-sql = { version = "0.2", path = "crates/ihb-sql" }
+hl7-mock-receiver = { version = "0.2", path = "crates/hl7-mock-receiver" }
+hl7-sender = { version = "0.2", path = "crates/hl7-sender" }
+hl7-phw-transformer = { version = "0.2", path = "crates/hl7-phw-transformer" }
+hl7-server = { version = "0.2", path = "crates/hl7-server" }
+hl7-rest-server = { version = "0.2", path = "crates/hl7-rest-server" }
 
 # --- runtime ---------------------------------------------------------------
 tokio = { version = "1", default-features = false }
