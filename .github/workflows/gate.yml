@@ -49,10 +49,13 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install cargo-deny
+      # The gate's `test` step runs nextest; without it the hosted gate
+      # failed after 62 s (testing audit, tasks.md A4). Prebuilt binaries,
+      # so neither costs a compile.
+      - name: Install cargo-deny and cargo-nextest
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-deny
+          tool: cargo-deny,cargo-nextest
 
       # spec/21 §1 — the steps are not listed here. `cargo xtask gate` is
       # the one definition (fmt-check, clippy, test, doc, the two verifies

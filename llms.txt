@@ -18,12 +18,16 @@ is never acknowledged unless it was delivered; the gate is `cargo xtask gate`
 - [spec/index.md](spec/index.md): the normative specification
 - [tasks.md](tasks.md): what is done and what is next
 - [plan.md](plan.md): the plan, and the deliberate deviations from the Python
+- [skills/integration-hub-beta-riir-skill/SKILL.md](skills/integration-hub-beta-riir-skill/SKILL.md): run, try and debug it locally
+- [skills/integration-hub-beta-riir-maintainer-skill/SKILL.md](skills/integration-hub-beta-riir-maintainer-skill/SKILL.md): change, review and release it
 
 ## Specification
 
 - [spec/01-architecture.md](spec/01-architecture.md): the services and the flows between them
 - [spec/02-configuration.md](spec/02-configuration.md): every environment variable
 - [spec/03-message-bus.md](spec/03-message-bus.md): Service Bus behaviour
+- [spec/06-validation.md](spec/06-validation.md): HL7 validation, ER7 and v2.xml, the two XSD engines
+- [spec/09-transformers.md](spec/09-transformers.md): the transformers, classifiers and mappers
 - [spec/10-senders.md](spec/10-senders.md): the HL7, SOAP, database and FHIR senders
 - [spec/17-testing-and-quality.md](spec/17-testing-and-quality.md): the gate and lints
 - [spec/21-local-ci.md](spec/21-local-ci.md): tiers, the evidence record, hooks

@@ -34,6 +34,16 @@
           "title": "plan.md",
           "url": "plan.md",
           "note": "the plan, and the deliberate deviations from the Python"
+        },
+        {
+          "title": "skills/integration-hub-beta-riir-skill/SKILL.md",
+          "url": "skills/integration-hub-beta-riir-skill/SKILL.md",
+          "note": "run, try and debug it locally"
+        },
+        {
+          "title": "skills/integration-hub-beta-riir-maintainer-skill/SKILL.md",
+          "url": "skills/integration-hub-beta-riir-maintainer-skill/SKILL.md",
+          "note": "change, review and release it"
         }
       ]
     },
@@ -54,6 +64,16 @@
           "title": "spec/03-message-bus.md",
           "url": "spec/03-message-bus.md",
           "note": "Service Bus behaviour"
+        },
+        {
+          "title": "spec/06-validation.md",
+          "url": "spec/06-validation.md",
+          "note": "HL7 validation, ER7 and v2.xml, the two XSD engines"
+        },
+        {
+          "title": "spec/09-transformers.md",
+          "url": "spec/09-transformers.md",
+          "note": "the transformers, classifiers and mappers"
         },
         {
           "title": "spec/10-senders.md",

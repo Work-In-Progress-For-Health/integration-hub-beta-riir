@@ -18,6 +18,14 @@
 Anything needing a service is behind a feature, so a plain
 `cargo test --workspace` never fails for want of a broker.
 
+**Integration tests are one binary per crate** (`spec/17` §4.3a). Where a
+crate has `tests/main.rs`, a new test file is a `mod` there, or it is
+never compiled (`autotests = false`). Run one with
+`cargo nextest run -p ultra7 -E 'test(senders::)'` or
+`cargo test -p ultra7 --test main senders::`. The live suites
+(`emulator`, `against_sql_server`, `in_compose`, `phw_to_mpi`) stay their
+own targets, so `--test emulator` still works.
+
 ```sh
 podman compose -f local/docker-compose.yml --profile bus up -d
 cargo test -p ihb-bus --features emulator --test emulator -- --test-threads=1
@@ -75,6 +83,11 @@ that test chose.
 **A test double must not lie.** `Live::throughput` once returned a
 hardcoded `"24h"` and ignored its argument, so every test of it passed and
 the feature was broken.
+
+**A stub server reads the whole request before it answers.** One that
+replies after a single `read` and closes leaves the body unread, the kernel
+resets the connection, and the reply can be lost: a test failed that way
+only under the loaded full-workspace run (`ultra7` `senders.rs`).
 
 **Golden corpora beat remembered constants.** Two of four FHIR constants
 written from memory were wrong. Extracting all 52 into a corpus with a

@@ -19,6 +19,8 @@ what runs today.
 | Know what is done and what is next | [`tasks.md`](tasks.md) |
 | Know why the Rust differs from the Python | [`plan.md` §9](plan.md#9-deliberate-deviations-from-the-python) |
 | Work in this repository as an AI agent | [`AGENTS.md`](AGENTS.md) |
+| Use it, as an agent skill | [`skills/integration-hub-beta-riir-skill`](skills/integration-hub-beta-riir-skill/SKILL.md) |
+| Maintain it, as an agent skill | [`skills/integration-hub-beta-riir-maintainer-skill`](skills/integration-hub-beta-riir-maintainer-skill/SKILL.md) |
 
 ---
 
@@ -39,8 +41,8 @@ specification is right and the code is a defect.
 | [`06-validation.md`](spec/06-validation.md) | HL7 validation, ER7 ↔ v2.xml |
 | [`07-hl7-server.md`](spec/07-hl7-server.md) | MLLP ingress |
 | [`08-hl7-soap-server.md`](spec/08-hl7-soap-server.md) | SOAP/HTTP ingress |
-| [`09-transformers.md`](spec/09-transformers.md) | The three HL7 transformers |
-| [`10-senders.md`](spec/10-senders.md) | MLLP and SOAP egress |
+| [`09-transformers.md`](spec/09-transformers.md) | The transformers, classifiers and mappers |
+| [`10-senders.md`](spec/10-senders.md) | MLLP, SOAP, database and FHIR egress |
 | [`11-mock-receivers.md`](spec/11-mock-receivers.md) | Test doubles |
 | [`12-message-store.md`](spec/12-message-store.md) | Persistence to Azure SQL |
 | [`13-message-replay.md`](spec/13-message-replay.md) | Replaying stored messages |
@@ -49,8 +51,12 @@ specification is right and the code is a defect.
 | [`16-proms-transformer.md`](spec/16-proms-transformer.md) | WPAS XML → FHIR PROMs |
 | [`17-testing-and-quality.md`](spec/17-testing-and-quality.md) | Tests, fixtures, lints, the gate |
 | [`18-deployment.md`](spec/18-deployment.md) | Containers, Compose, pipelines, cutover |
+| [`19-rest-servers.md`](spec/19-rest-servers.md) | REST ingress (JSON, ER7, v2.xml, SOAP) |
+| [`20-lookup-service.md`](spec/20-lookup-service.md) | Reference-data lookup service |
 | [`21-local-ci.md`](spec/21-local-ci.md) | Local CI: one gate command, tiers, hooks, evidence |
 | [`rust-msrv-n-minus-2.md`](spec/rust-msrv-n-minus-2.md) | The minimum supported Rust version |
+| [`ultra7-test-message-sender.md`](spec/ultra7-test-message-sender.md) | The `ultra7` test-message sender |
+| [`integration-hub-tester-component-preview.md`](spec/integration-hub-tester-component-preview.md) | The one-component previewer |
 | [`agents-directory-name-is-lowercase.md`](spec/agents-directory-name-is-lowercase.md) | What an agents directory is called |
 
 ---
@@ -63,7 +69,7 @@ Written to be followed with a console open, not read.
 | --- | --- |
 | [`docs/cutover-runbook.md`](docs/cutover-runbook.md) | Per-container cutover, verification, rollback |
 | [`docs/deviation-sign-off.md`](docs/deviation-sign-off.md) | The 13 deviations, for the Hub team to confirm |
-| [`docs/upstream/uppsala-id-type-resolution.md`](docs/upstream/uppsala-id-type-resolution.md) | A verified upstream bug report, ready to file |
+| [`docs/upstream/uppsala-id-type-resolution.md`](docs/upstream/uppsala-id-type-resolution.md) | An upstream bug report, filed as kushaldas/uppsala#39 and fixed in 0.12 |
 | [`docs/upstream/pims-lookup-auth-mismatch.md`](docs/upstream/pims-lookup-auth-mismatch.md) | PIMS sends `X-API-Key`; the lookup service accepts only bearer tokens. Decision for the Hub team |
 | [`docs/local-ci-assessment.md`](docs/local-ci-assessment.md) | Local CI/CD: the evidence, the options weighed, the recommendation |
 | [`docs/upstream-sync-2026-10.md`](docs/upstream-sync-2026-10.md) | What was ported from the Python after upstream #413, and what was not |
@@ -77,7 +83,7 @@ Written to be followed with a console open, not read.
 | [`AGENTS.md`](AGENTS.md) | The rules that apply to every task |
 | [`CLAUDE.md`](CLAUDE.md) | The same, for Claude Code specifically |
 | [`agents/conventions.md`](agents/conventions.md) | How code here is written |
-| [`agents/workspace.md`](agents/workspace.md) | The 26 crates, and how to add one |
+| [`agents/workspace.md`](agents/workspace.md) | The 39 crates, and how to add one |
 | [`agents/testing.md`](agents/testing.md) | Test layers, isolation, timing |
 | [`agents/deployment.md`](agents/deployment.md) | Images, Compose, pipelines |
 

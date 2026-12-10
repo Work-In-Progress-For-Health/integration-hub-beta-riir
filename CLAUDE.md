@@ -21,7 +21,7 @@ cargo test  -p ihb-bus                   # one crate
 cargo test  -p dashboard alarm           # one crate, filtered
 ```
 
-The full suite is over 1,200 tests and takes a few minutes. Test one crate
+The full suite is over 2,200 tests and takes a few minutes. Test one crate
 while iterating; run the workspace before saying anything is done.
 
 Some suites need services and are behind features, so a plain
@@ -99,7 +99,7 @@ are the most valuable ones in it.
 spec/          the normative specification — start here
 agents/        longer per-area guides for agents
 docs/          operational documents (cutover runbook, deviation sign-off)
-crates/        26 crates; see agents/workspace.md
+crates/        39 crates; see agents/workspace.md
 xtask/         workspace automation
 local/         Compose stack, .env files, sample messages
 docker/        one parameterised Dockerfile for every service

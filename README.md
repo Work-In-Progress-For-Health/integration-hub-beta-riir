@@ -156,7 +156,7 @@ crates/
   ihb-e2e                the whole chain, in process and in Compose
 ```
 
-26 crates plus `xtask`. [`agents/workspace.md`](agents/workspace.md)
+39 crates plus `xtask`. [`agents/workspace.md`](agents/workspace.md)
 explains how they fit together; [`tasks.md`](tasks.md) is the order they
 were built in.
 

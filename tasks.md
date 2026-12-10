@@ -1158,12 +1158,13 @@ the fix unblocks.
       an empty payload, and `buswatch` (`src/live.rs` `text_of`) should render
       a structural `[body unreadable: …]`. Test: zero stored rows for the
       message, and a deferred settlement.
-- [ ] **A4 · CI is red on GitHub before it starts** (testing audit). The
-      hosted tier-1 gate fails after 62 s because `cargo-nextest` is not
-      installed. Install a pinned prebuilt nextest beside `cargo-deny` in
-      `.github/workflows/gate.yml`; add `check-arithmetic` and `check-pauses`
-      to `pipeline-ado/templates/code-quality-template.yml`, which has
-      drifted from `cargo xtask gate`. Record the first complete hosted run.
+- [~] **A4 · CI is red on GitHub before it starts** (testing audit). The
+      hosted tier-1 gate failed after 62 s because `cargo-nextest` was not
+      installed. **Done 2026-12-10:** `.github/workflows/gate.yml` installs
+      prebuilt `cargo-nextest` beside `cargo-deny` (not yet run on a hosted
+      runner). **Open:** add `check-arithmetic` and `check-pauses` to
+      `pipeline-ado/templates/code-quality-template.yml`, which has drifted
+      from `cargo xtask gate`; record the first complete hosted run.
 - [ ] **A5 · Idle session renewal needs a live test** (Codex 12-07 #5). The
       fix is in (`SESSION_RECEIVE_WAIT` 15 s, so renewal at 20 s can take the
       receiver mutex). Add the emulator test the audit asked for: an idle
@@ -1209,6 +1210,66 @@ the fix unblocks.
       (`spec/14` §6.1), and `cargo test -p db-sender --features sqlserver` for
       the new TRRR 100/101-byte boundary test (Codex 12-07 #4). Confirm the
       deployed `spProcessIdUpdate` parameter widths with the Hub team.
+
+## Update run, 2026-12-10
+
+### Done (each verified by `cargo clippy -D warnings` and the full nextest run)
+
+- [x] Committed the audit remediation the working tree held since 7–8 Dec,
+      after fixing what kept it from the gate: 13 clippy pedantic findings,
+      a missing `client_cert_path` in an `http-mock-receiver` test, a FHIR
+      mock test that still expected echoed free text, and an mTLS test that
+      used the process-default crypto provider (`e3c8ab7`).
+- [x] Audits moved into A1–A9 above and deleted (`701a526`, `02e12a0`).
+- [x] `cargo update` (53 crates; cleared the yanked `serde` 1.0.229 that
+      failed `cargo deny`); `rust-toolchain.toml` pinned to 1.100.1, the
+      current stable; MSRV stays 1.98 (N-2). `cargo +1.98`, `+1.99` and
+      `+1.100.1 check --workspace --all-targets` all pass.
+- [x] TLS provider `ring` → `aws-lc-rs`, which prefers the hybrid
+      post-quantum `X25519MLKEM768` (rustls 0.23.48 deprecated its `ring`
+      provider). `lookup-service` RS256 and CSRF entropy moved too.
+      [`spec/17`](spec/17-testing-and-quality.md) §8.2a.
+- [x] Majors: roxmltree 0.21, askama 0.16, uppsala 0.12, xsd-schema 0.4,
+      criterion 0.8, sha2 0.11, base64 0.23, er7 0.5, hl7-2-soap 0.3,
+      OpenTelemetry 0.33 / tracing-opentelemetry 0.34. `chrono` left the
+      lock with xsd-schema 0.4, so there is nothing left to move to `jiff`.
+- [x] uppsala 0.12 fixed kushaldas/uppsala#39, so the `spec/06` §9.4.1
+      cross-check was promoted rather than the test weakened.
+- [x] Integration tests folded into one `tests/main.rs` per crate (34 test
+      binaries → 9). [`spec/17`](spec/17-testing-and-quality.md) §4.3a.
+- [x] Fixed a load-only flake in `ultra7`
+      `trimmed_hosts_and_urls_match_endpoint_validation` (HTTP stub replied
+      before reading the body; the close reset the connection).
+- [x] Docs: crate counts and map, test layout, `llms.txt`/`llms.json`, and
+      two agent skills under `skills/`.
+
+### Open from this run
+
+- [ ] **U1 · The `hl7-2` family majors change transform output.** `hl7-2`
+      0.6, `hl7-2-mllp` 0.5, `hl7-2-from-er7-into-xml` 0.10 and
+      `hl7-2-from-xml-into-er7` 0.9 must move together (they share
+      `hl7_2::Message` and `Dictionary`, now behind an `Arc`). Taken
+      together they compile but fail 30+ tests, including the Python
+      goldens for chemo, PHW and PIMS and the `hl7-server` stored-XML golden.
+      A workspace run with `from-xml-into-er7` 0.9 alone did not finish in
+      10 minutes. Upgrade deliberately, one golden at a time, and record any
+      output change as a deviation (`plan.md` §9); these are clinical
+      transforms.
+- [ ] **U2 · `time-tz` 4** was published on 2026-12-09 and is held back by
+      the resolver's two-day minimum publish age, not by the MSRV (the
+      `7d875b4` commit message says MSRV, which is wrong). Retry after
+      2026-12-11.
+- [ ] **U3 · `fe2o3-amqp-types` stays on 0.14** to match `azservicebus`
+      0.25; it also keeps `ring` in the lock. Moves only with `azservicebus`.
+- [ ] **U4 · Private vulnerability reporting is off** on the GitHub
+      repository. Turning it on was refused to this session's agent; the
+      owner can run
+      `gh api -X PUT repos/Work-In-Progress-For-Health/integration-hub-beta-riir/private-vulnerability-reporting`.
+- [x] **Not applicable here:** `cron`/`croner`, `tarpaulin` (coverage is
+      already `cargo llvm-cov`), `mimalloc`, PostgreSQL (the store is Azure
+      SQL / SQL Server), and `spec/post-quantum-cryptography/index.md` (no
+      such file; post-quantum TLS is §8.2a above). The licence is MIT, not
+      CC-BY-NC-SA.
 
 ## Checked arithmetic (`rust-checked-arithmetic`)
 

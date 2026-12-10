@@ -1,6 +1,6 @@
 # The workspace
 
-26 crates plus `xtask`. Shared libraries first, then runtimes, then the
+39 crates plus `xtask`. Shared libraries first, then runtimes, then the
 binaries that assemble them.
 
 ---
@@ -17,7 +17,8 @@ binaries that assemble them.
 | `ihb-runtime` | Signals, graceful shutdown, backoff |
 | `ihb-bus` | Azure Service Bus: sessions, peek-lock, renewal |
 | `ihb-sql` | Azure SQL over TDS — see `spec/12` §5.8 |
-| `ihb-tls` | Client trust roots, and the CA-bundle startup check |
+| `ihb-tls` | Client trust roots, the CA-bundle startup check, and the one named TLS provider (`aws-lc-rs`, post-quantum key exchange preferred; `spec/17` §8.2a) |
+| `ihb-identity` | A managed-identity token for Azure SQL, cached until shortly before it expires |
 
 ## Runtimes
 
@@ -40,8 +41,15 @@ like it belongs in all three, it belongs in the runtime.
 | `rest-server` | One image, `PIPELINE=generic` (SOAP or plain XML) or `hl7` |
 | `hl7-phw-transformer`, `hl7-chemo-transformer`, `hl7-pims-transformer` | PHW, ChemoCare, PIMS → MPI |
 | `xml-fhir-proms-transformer` | WPAS XML → FHIR R4B PROMs bundles |
+| `hl7-core-reference-transformer` | RISP → MPI: translates six coded `PID` fields through WRDS |
+| `hl7-wds-transformer` | WDS → WIS: passes `A28`/`A31`, refuses the rest |
+| `hl7-lims-wrrs-transformer` | LIMS → WRRS classifier: publishes each `A31`/`A40` once per matching mapping type |
+| `lims-trrr-mapper` | LIMS → TRRR: maps `A31`/`A40` to stored-procedure parameters as JSON |
+| `wrds-service` | Client for WRDS `GetResultSet` (Welsh Reference Data Service) code translation |
 | `hl7-sender` | MLLP egress; also builds `hl7-subscription-sender` |
-| `soap-sender` | SOAP egress; also builds `soap-subscription-sender` |
+| `soap-sender` | SOAP egress (http, or https with mTLS); also builds `soap-subscription-sender` |
+| `db-sender` | One topic subscription in, one SQL Server stored procedure out (WRRS, WCRS, TRRR) |
+| `fhir-sender` | FHIR egress to Promptly: `$process-message`, completed only on a non-error `OperationOutcome` |
 | `message-store-service` | Drains the store queue into SQL |
 | `message-replay-job` | Replays stored messages onto the bus |
 | `hl7-mock-receiver`, `http-mock-receiver` | Test doubles |
@@ -66,6 +74,11 @@ Four places, and the gate catches three of them:
    fails.
 4. `pipeline-ado/<name>rust-build.yml` if it ships as a container, or
    `cargo xtask verify-pipelines` fails (`spec/18-deployment.md` §6.6).
+
+A second integration-test file means one test binary: `autotests = false`,
+`[[test]] name = "main"`, and `tests/main.rs` declaring each file as a
+module (`spec/17` §4.3a). Nothing catches a file left undeclared, because
+with `autotests = false` it is simply not compiled.
 
 ## Dependencies
 
