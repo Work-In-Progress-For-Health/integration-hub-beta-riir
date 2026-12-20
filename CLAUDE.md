@@ -14,6 +14,9 @@ here interactively.
 ## Build and test
 
 ```sh
+cargo xtask gate                        # tier 1 gate (or: make gate)
+cargo xtask gate --tier smoke           # static checks, clippy, --lib tests (make smoke)
+cargo xtask gate --tier smoke --changed # changed-crate smoke (make test-changed)
 cargo build --workspace
 cargo nextest run --workspace           # unit and integration, in parallel
 cargo test  --workspace --doc            # nextest does not run doc tests

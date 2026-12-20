@@ -171,3 +171,15 @@ touched crates were. `spUpdateIdentifier`'s parameter widths are unknown, so
 non-1433 port when port 1433 is occupied); anything against real Azure Service
 Bus or Log Analytics (no credentials); the dashboard's new KQL.
 
+## Upstream commits observed after `#488` (2026-12-20, not yet ported)
+
+| Upstream | Summary | Status |
+| --- | --- | --- |
+| `#489` (`855f548`) | `ultra7`: multi-format message validation and Validation Inspector | Not yet ported |
+| `#490` (`989ed05`) | `dashboard`: align `SeverityLevel`, harden KQL/traces/APIs/emails, polish UI thresholds & i18n | Not yet ported |
+| `#491` (`cd3a905`) | `dashboard`: vendor Rubik brand font, add TRRR flow metadata, sync Babel catalogs | Not yet ported |
+| `#492` (`7b7fe31`) | `dashboard`: redesign Overview page with exception-first triage | Not yet ported |
+| `#493` (`770659c`) | `dashboard`: contextual online help drawer and `/help` runbook page | Not yet ported |
+| `#494` (`087358c`) | `agents`: explicit-only `adr` skill for DHCW Architecture Design Overviews | Not yet ported |
+| `3d2aaeb` | Local upstream commit: add validation | Not yet ported |
+

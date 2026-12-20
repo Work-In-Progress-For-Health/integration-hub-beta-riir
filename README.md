@@ -56,8 +56,8 @@ The local container runtime is **Podman**
 podman compose -f local/docker-compose.yml up -d
 ```
 
-The workspace depends on eight first-party crates — `hl7-2`, `er7` and
-their companions — **from crates.io, by exact version**. Nothing needs to be
+The workspace depends on the `hl7-2` family and nine crates extracted
+from this workspace — **from crates.io, by version**. Nothing needs to be
 checked out beside this repository.
 
 They are what makes this tractable: MLLP framing, SOAP envelopes, the HL7 v2
@@ -71,18 +71,33 @@ without a publish, or a `[patch.crates-io]` entry that is not committed.
 
 ## The gate
 
-Every change passes all of this before it is acceptable
-([`spec/17-testing-and-quality.md`](spec/17-testing-and-quality.md) §1):
+Every change passes `cargo xtask gate`
+([`spec/21-local-ci.md`](spec/21-local-ci.md) §1, the one definition of the
+gate; `.github/workflows/gate.yml` calls the same task):
 
 ```sh
-cargo xtask fmt-check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-cargo xtask verify-dictionaries
-cargo xtask verify-pipelines
-cargo deny check
-cargo +$(cargo xtask msrv) check --workspace --all-targets
+cargo xtask gate                        # tier 1: fmt-check, clippy,
+                                        # checked-arithmetic, test-pauses,
+                                        # test (nextest), doctest, doc,
+                                        # verify-dictionaries, verify-pipelines,
+                                        # deny, and MSRV when toolchain files changed
+cargo xtask gate --keep-going           # report every failing step
+cargo xtask gate --tier fast            # tier 0: fmt-check only
+cargo xtask gate --tier smoke           # tier 0.5: static checks, clippy, --lib tests
+cargo xtask gate --tier smoke --changed # changed-crate smoke (0 Cargo on docs-only)
+cargo xtask gate --tier stack           # tier 2: emulator and SQL Edge suites
+cargo xtask gate --tier flows           # tier 3: Compose profiles, one at a time
+```
+
+`Makefile` shortcuts:
+
+```sh
+make smoke                              # cargo xtask gate --tier smoke
+make test-changed                       # cargo xtask gate --tier smoke --changed
+make gate                               # cargo xtask gate
+make ci-minimum-supported-rust-version  # MSRV (N-2) and N-1 checks
+make test-coverage                      # cargo llvm-cov nextest --workspace
+make test-benchmarks                    # cargo bench --workspace
 ```
 
 Beyond the gate:
@@ -104,10 +119,16 @@ noticed instead of sitting silently unformatted.
 ```sh
 cargo xtask fmt                   # format this workspace only
 cargo xtask fmt-check             # check formatting, changing nothing
+cargo xtask check-arithmetic      # checked-arithmetic check (spec/17 §2.4a)
+cargo xtask check-pauses          # test-pause check (spec/17 §5.3.1)
 cargo xtask build-dictionaries    # regenerate the HL7 schema dictionaries
 cargo xtask verify-dictionaries   # fail if the committed ones drifted
 cargo xtask verify-pipelines      # ADO build definitions vs the workspace
 cargo xtask msrv                  # print the declared MSRV
+cargo xtask gate                  # run the gate (see tiers above)
+cargo xtask install-hooks         # configure .githooks/ as core.hooksPath
+cargo xtask stack                 # up|down|status for local emulator + SQL Edge
+cargo xtask schedule              # nightly tier 2 + 3 launchd helper
 ```
 
 ---
@@ -128,32 +149,45 @@ docker/             one parameterised Dockerfile for every service
 pipeline-ado/       Azure DevOps build definitions
 fuzz/               fuzz targets (own workspace; needs nightly)
 crates/
-  ihb-config             environment configuration
-  ihb-health             the TCP health check, and health-probe
-  ihb-telemetry          events, redaction, metrics, tracing
-  ihb-fields             HL7 field navigation, copying, timestamps
-  ihb-validation         HL7 validation, ER7 <-> v2.xml
-  ihb-runtime            signals, shutdown, backoff
-  ihb-bus                Azure Service Bus clients
-  ihb-sql                Azure SQL access — see spec/12 §5.8
-  ihb-tls                trust roots, and the CA-bundle startup check
-  ihb-transformer        the transformer runtime and its trait
-  ihb-sender             the sender runtime, throttle and pipeline
-  hl7-server             MLLP ingress, one deployment per flow      [bin]
-  hl7-soap-server        SOAP/HTTP ingress for the LIMS flow        [bin]
-  hl7-phw-transformer    PHW → MPI                                  [bin]
-  hl7-chemo-transformer  ChemoCare → MPI                            [bin]
-  hl7-pims-transformer   PIMS → MPI                                 [bin]
-  xml-fhir-proms-transformer  WPAS XML → FHIR PROMs bundles         [bin]
-  hl7-sender             MLLP egress, queue and subscription        [bin]
-  soap-sender            SOAP egress, queue and subscription        [bin]
-  message-store-service  drains the store queue into SQL            [bin]
-  message-replay-job     replays stored messages onto the bus       [bin]
-  hl7-mock-receiver      a downstream MLLP system, for tests        [bin]
-  http-mock-receiver     a downstream SOAP system, for tests        [bin]
-  buswatch               browse queues and messages                 [bin]
-  dashboard              flow health, alarms, e-mail                [bin]
-  ihb-e2e                the whole chain, in process and in Compose
+  ihb-config                      environment configuration
+  ihb-tls                         trust roots, CA-bundle check, aws-lc-rs TLS provider
+  ihb-health                      the TCP health check, and health-probe
+  ihb-telemetry                   events, redaction, metrics, tracing
+  ihb-runtime                     signals, shutdown, backoff, checked float helpers
+  ihb-fields                      HL7 field navigation, copying, timestamps
+  ihb-validation                  HL7 validation, ER7 <-> v2.xml
+  ihb-bus                         Azure Service Bus clients
+  ihb-identity                    managed-identity token cache for Azure SQL
+  ihb-sql                         Azure SQL access — see spec/12 §5.8
+  ihb-transformer                 the transformer runtime and its trait
+  ihb-sender                      the sender runtime, throttle and pipeline
+  wrds-service                    WRDS GetResultSet SOAP client
+  hl7-server                      MLLP ingress, one deployment per flow      [bin]
+  hl7-soap-server                 SOAP/HTTP ingress for the LIMS flow        [bin]
+  hl7-rest-server                 REST ingress (RISP REST to HL7)            [bin]
+  rest-server                     REST ingress (generic SOAP/XML or hl7)     [bin]
+  hl7-phw-transformer             PHW → MPI                                  [bin]
+  hl7-chemo-transformer           ChemoCare → MPI                            [bin]
+  hl7-pims-transformer            PIMS → MPI                                 [bin]
+  hl7-wds-transformer             WDS → WIS (passes A28/A31)                 [bin]
+  hl7-core-reference-transformer  RISP → MPI (WRDS PID translation)          [bin]
+  hl7-lims-wrrs-transformer       LIMS → WRRS classifier                     [bin]
+  lims-trrr-mapper                LIMS → TRRR stored-procedure JSON mapper   [bin]
+  xml-fhir-proms-transformer      WPAS XML → FHIR PROMs bundles              [bin]
+  hl7-sender                      MLLP egress, queue and subscription        [bin]
+  soap-sender                     SOAP egress, queue and subscription        [bin]
+  db-sender                       topic subscription → SQL stored procedure  [bin]
+  fhir-sender                     FHIR egress to Promptly ($process-message) [bin]
+  message-store-service           drains the store queue into SQL            [bin]
+  message-replay-job              replays stored messages onto the bus       [bin]
+  hl7-mock-receiver               a downstream MLLP system, for tests        [bin]
+  http-mock-receiver              a downstream SOAP/FHIR system, for tests   [bin]
+  buswatch                        browse queues and messages                 [bin]
+  dashboard                       flow health, alarms, e-mail                [bin]
+  lookup-service                  reference-data lookup service (Phase 1)    [bin]
+  ultra7                          synthetic HL7/XML/JSON test sender CLI     [bin]
+  integration-hub-tester          one-component preview CLI                  [bin]
+  ihb-e2e                         the whole chain, in process and in Compose
 ```
 
 39 crates plus `xtask`. [`agents/workspace.md`](agents/workspace.md)

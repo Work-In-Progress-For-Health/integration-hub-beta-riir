@@ -14,7 +14,10 @@ the gate, and `gate.yml` only calls it). It runs, cheapest first:
 ```sh
 cargo xtask fmt-check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test  --workspace
+cargo xtask check-arithmetic                # §2.4a
+cargo xtask check-pauses                    # §5.3.1
+cargo nextest run --workspace               # 21-local-ci.md §2.4
+cargo test  --workspace --doc
 cargo doc   --workspace --no-deps           # RUSTDOCFLAGS="-D warnings"
 cargo xtask verify-dictionaries
 cargo xtask verify-pipelines
@@ -437,9 +440,11 @@ workspace.
 §8.3 `cargo deny` gates licences and advisories. A new dependency with an
 unreviewed licence fails the build.
 
-§8.4 The HL7 crates (`er7`, `er7-redact`, `hl7-2` and its siblings) are path
+§8.4 ~~The HL7 crates (`er7`, `er7-redact`, `hl7-2` and its siblings) are path
 dependencies with a version alongside, so publishing later is a one-line
-change per crate.
+change per crate.~~ *Superseded*: the `hl7-2` family and the nine crates
+extracted from this workspace come from `crates.io` by version; see
+[`18-deployment.md`](18-deployment.md) §2.4 and `§1.0` above.
 
 §8.5 Advisories are checked on a schedule as well as on a change. A
 RustSec advisory is published against a dependency this workspace has not

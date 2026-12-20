@@ -34,6 +34,8 @@ so the rules below are not style.
 cargo xtask gate                 # fmt-check, clippy, checked-arithmetic,
                                  # test-pauses, nextest, doctest, doc,
                                  # verify-dictionaries, verify-pipelines, deny
+cargo xtask gate --tier smoke    # static checks, clippy, --lib tests
+cargo xtask gate --tier smoke --changed  # changed-crate smoke
 cargo xtask gate --tier stack    # emulator + SQL Edge suites
 cargo xtask gate --tier flows    # Compose profiles, one at a time
 cargo xtask fmt                  # never `cargo fmt --all`

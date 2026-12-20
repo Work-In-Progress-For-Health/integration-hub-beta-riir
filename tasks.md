@@ -1158,13 +1158,14 @@ the fix unblocks.
       an empty payload, and `buswatch` (`src/live.rs` `text_of`) should render
       a structural `[body unreadable: …]`. Test: zero stored rows for the
       message, and a deferred settlement.
-- [~] **A4 · CI is red on GitHub before it starts** (testing audit). The
+- [x] **A4 · CI is red on GitHub before it starts** (testing audit). The
       hosted tier-1 gate failed after 62 s because `cargo-nextest` was not
       installed. **Done 2026-12-10:** `.github/workflows/gate.yml` installs
-      prebuilt `cargo-nextest` beside `cargo-deny` (not yet run on a hosted
-      runner). **Open:** add `check-arithmetic` and `check-pauses` to
-      `pipeline-ado/templates/code-quality-template.yml`, which has drifted
-      from `cargo xtask gate`; record the first complete hosted run.
+      prebuilt `cargo-nextest` beside `cargo-deny`. **Done 2026-12-20:**
+      hosted GitHub Actions run `50591402891` (`feb5d32`) passed all 3 jobs
+      (`gate` in 2m24s, `MSRV` in 59s, `emulator-backed` in 14m19s);
+      `pipeline-ado/templates/code-quality-template.yml` now also runs
+      `cargo xtask check-arithmetic` and `cargo xtask check-pauses`.
 - [ ] **A5 · Idle session renewal needs a live test** (Codex 12-07 #5). The
       fix is in (`SESSION_RECEIVE_WAIT` 15 s, so renewal at 20 s can take the
       receiver mutex). Add the emulator test the audit asked for: an idle
@@ -1256,31 +1257,91 @@ the fix unblocks.
 
 ### Open from this run
 
-- [ ] **U1 · The `hl7-2` family majors change transform output.** `hl7-2`
-      0.6, `hl7-2-mllp` 0.5, `hl7-2-from-er7-into-xml` 0.10 and
-      `hl7-2-from-xml-into-er7` 0.9 must move together (they share
-      `hl7_2::Message` and `Dictionary`, now behind an `Arc`). Taken
-      together they compile but fail 30+ tests, including the Python
-      goldens for chemo, PHW and PIMS and the `hl7-server` stored-XML golden.
-      A workspace run with `from-xml-into-er7` 0.9 alone did not finish in
-      10 minutes. Upgrade deliberately, one golden at a time, and record any
-      output change as a deviation (`plan.md` §9); these are clinical
-      transforms.
-- [ ] **U2 · `time-tz` 4** was published on 2026-12-09 and is held back by
-      the resolver's two-day minimum publish age, not by the MSRV (the
-      `7d875b4` commit message says MSRV, which is wrong). Retry after
-      2026-12-11.
+- [ ] **U1 · The `hl7-2` family majors change transform output.** Currently
+      available: `hl7-2` `0.7.1`/`0.7.2`, `hl7-2-mllp` `0.6.1`,
+      `hl7-2-from-er7-into-xml` `0.11.1` and `hl7-2-from-xml-into-er7`
+      `0.10.1` (`0.7.2`, `hl7-2-soap` `0.3.2` and `hl7-2-from-xsd-into-json-dictionary`
+      `0.2.5` were inside Cargo's 2-day min publish age on 2026-12-20). They
+      share the `Arc<Dictionary>` / schema-rendering redesign and must move
+      together. Taken together they compile but fail 30+ tests, including the
+      Python goldens for chemo, PHW and PIMS and the `hl7-server` stored-XML
+      golden. A workspace run with `from-xml-into-er7` 0.9 alone did not finish
+      in 10 minutes. Held per `SKILL.md`: upgrade deliberately, one golden at a
+      time, and record any output change as a deviation (`plan.md` §9); these
+      are clinical transforms.
+- [x] **U2 · `time-tz` 4** upgraded `2.0.0 -> 4.1.1` on 2026-12-20
+      (`features = ["db", "db_impl"]` in `Cargo.toml`; `dashboard` adapted to
+      `ToTimezone` and `Result<_, OffsetError<_>>` in `period.rs` and
+      `alarm/pause.rs`). Verified on MSRV `1.98` and all 393 `dashboard` tests.
 - [ ] **U3 · `fe2o3-amqp-types` stays on 0.14** to match `azservicebus`
       0.25; it also keeps `ring` in the lock. Moves only with `azservicebus`.
-- [ ] **U4 · Private vulnerability reporting is off** on the GitHub
-      repository. Turning it on was refused to this session's agent; the
-      owner can run
-      `gh api -X PUT repos/Work-In-Progress-For-Health/integration-hub-beta-riir/private-vulnerability-reporting`.
+- [x] **U4 · Private vulnerability reporting** enabled on 2026-12-20
+      (`"enabled": true`). Dependabot vulnerability alerts were also enabled;
+      Alert #1 (`GHSA-w9wp-h8wv-79jx`, `opentelemetry_sdk = 0.27.1`) targets
+      unmerged default branch `main` (`585783c`) and is already fixed on
+      `upstream-sync-2026-10` (`opentelemetry_sdk 0.33.1` >= `0.32.1`), so it
+      was left open to auto-close when `upstream-sync-2026-10` merges into
+      `main`.
 - [x] **Not applicable here:** `cron`/`croner`, `tarpaulin` (coverage is
       already `cargo llvm-cov`), `mimalloc`, PostgreSQL (the store is Azure
       SQL / SQL Server), and `spec/post-quantum-cryptography/index.md` (no
       such file; post-quantum TLS is §8.2a above). The licence is MIT, not
       CC-BY-NC-SA.
+
+## Update run, 2026-12-20
+
+### Done
+
+- [x] **GitHub security**: enabled private vulnerability reporting and
+      Dependabot vulnerability alerts (`U4`). Confirmed hosted run `50591402891`
+      (`feb5d32`) passed all 3 jobs (`gate`, `MSRV`, `emulator-backed`).
+      Repository notifications were empty (`[]`).
+- [x] **Manifest & CI harmonization (`2d52ab1`)**: centralized 7 internal
+      workspace crates in `[workspace.dependencies]` (`spec/17` §8.1), added
+      `publish = false` to the 5 facade crates (`ihb-config`, `ihb-tls`,
+      `ihb-health`, `ihb-runtime`, `ihb-identity`) so all 40 members match,
+      removed unused `base64` from `crates/dashboard/Cargo.toml`, fixed the
+      truncated `rustls-pki-types` comment in root `Cargo.toml`, removed
+      resolved `RUSTSEC-2026-0543` (`chrono`) from `deny.toml`, moved
+      `fuzz/Cargo.toml` off the local path dependency to `hl7-2 = "0.3.1"`
+      (verified `cargo +nightly check --manifest-path fuzz/Cargo.toml --bins`),
+      upgraded `actions/checkout` `v4 -> v7` in `.github/workflows/{gate,advisories}.yml`,
+      and added `cargo xtask check-arithmetic` and `cargo xtask check-pauses`
+      to `pipeline-ado/templates/code-quality-template.yml` (`A4`).
+- [x] **Dependencies & toolchains (`2d52ab1`)**: `cargo update` (39 compatible
+      packages including `aws-lc-rs 1.20.0`, `rustls 0.23.49`, `tokio 1.54.2`,
+      `serde 1.0.230`, `tracing 0.1.45`, `tracing-subscriber 0.3.24`,
+      `tonic 0.14.11`, `roxmltree 0.21.3`, `uppsala 0.12.4`, `hl7-2-soap 0.3.1`,
+      `hl7-2-from-xsd-into-json-dictionary 0.2.4`; `verify-dictionaries` ok for
+      all 6 groups) and `time-tz 2.0.0 -> 4.1.1` (`U2`). `rust-toolchain.toml`
+      stays pinned to current stable `1.100.1`; MSRV stays `1.98` (N-2).
+      `cargo +1.98`, `+1.99`, and `+1.100.1 check --workspace --all-targets`,
+      `make ci-minimum-supported-rust-version`, and `cargo deny check` all pass.
+- [x] **Sweep**: `cargo sweep --recursive --installed` (0 B) and
+      `cargo sweep --recursive --time 14` (241.65 MiB cleaned). No stale
+      `*ihb*` files in `/tmp` or unused git worktrees.
+- [x] **Coverage (`make test-coverage`, no services)**: **84.58 % of lines**
+      (41,769 of 49,384; covered lines rose from 41,377 on 2026-12-10, with the
+      total line count up from 48,632 after adding `xtask/src/gate/impact.rs`).
+- [x] **Benchmarks (`make test-benchmarks`, load avg 21.24 on 16 CPUs)**:
+      redaction typical **602 ns**, unrecognisable **39.5 ns**, 200 extra
+      segments **31.3 µs**; validation dictionary **69.6 µs**, `xsd-schema`
+      **74.0 µs**, `uppsala` **25.8 µs**, both compared **100.9 µs**;
+      conversion ER7→XML (schema) **53.3 µs**, (no schema) **14.1 µs**,
+      XML→ER7 **29.7 µs**; empty-doc fixed overhead **5.22 µs**.
+- [x] **Docs, specs, skills, and upstream tracking**: aligned
+      `spec/17-testing-and-quality.md` (`§1`, superseded `§8.4`), `README.md`
+      (gate command/tiers, `Makefile` targets, full 39-crate layout),
+      `index.md`, `CLAUDE.md`, `agents/workspace.md`,
+      `skills/integration-hub-beta-riir-maintainer-skill/SKILL.md`, `llms.txt`,
+      and `llms.json` (valid JSON; all agent markdown files `< 40,000` bytes).
+      Recorded upstream Python commits `#489`–`#494` and `3d2aaeb` as not yet
+      ported in `docs/upstream-sync-2026-10.md`.
+- [x] **Version bump**: workspace version `0.2.0 -> 0.2.1`. Nothing is
+      published to `crates.io`: all 40 crates declare `publish = false`, and
+      release artifacts ship only via hosted `pipeline-ado/` (`spec/21` §4.1).
+- [ ] **Not run locally**: Podman Tier 2 (`stack`: emulator + SQL Edge) and
+      Tier 3 (`flows`: Compose profiles) container suites.
 
 ## Checked arithmetic (`rust-checked-arithmetic`)
 

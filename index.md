@@ -54,6 +54,7 @@ specification is right and the code is a defect.
 | [`19-rest-servers.md`](spec/19-rest-servers.md) | REST ingress (JSON, ER7, v2.xml, SOAP) |
 | [`20-lookup-service.md`](spec/20-lookup-service.md) | Reference-data lookup service |
 | [`21-local-ci.md`](spec/21-local-ci.md) | Local CI: one gate command, tiers, hooks, evidence |
+| [`tests/optimizations/index.md`](spec/tests/optimizations/index.md) | Local testing and CI optimizations (`--tier smoke`, `--changed`, clean-room, pre-push stamp) |
 | [`rust-msrv-n-minus-2.md`](spec/rust-msrv-n-minus-2.md) | The minimum supported Rust version |
 | [`ultra7-test-message-sender.md`](spec/ultra7-test-message-sender.md) | The `ultra7` test-message sender |
 | [`integration-hub-tester-component-preview.md`](spec/integration-hub-tester-component-preview.md) | The one-component previewer |
@@ -72,6 +73,7 @@ Written to be followed with a console open, not read.
 | [`docs/upstream/uppsala-id-type-resolution.md`](docs/upstream/uppsala-id-type-resolution.md) | An upstream bug report, filed as kushaldas/uppsala#39 and fixed in 0.12 |
 | [`docs/upstream/pims-lookup-auth-mismatch.md`](docs/upstream/pims-lookup-auth-mismatch.md) | PIMS sends `X-API-Key`; the lookup service accepts only bearer tokens. Decision for the Hub team |
 | [`docs/local-ci-assessment.md`](docs/local-ci-assessment.md) | Local CI/CD: the evidence, the options weighed, the recommendation |
+| [`docs/checked-arithmetic-audit.md`](docs/checked-arithmetic-audit.md) | Checked-arithmetic audit, exceptions, and resolution record (`spec/17` §2.4a) |
 | [`docs/upstream-sync-2026-10.md`](docs/upstream-sync-2026-10.md) | What was ported from the Python after upstream #413, and what was not |
 
 ---

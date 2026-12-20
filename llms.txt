@@ -43,4 +43,5 @@ is never acknowledged unless it was delivered; the gate is `cargo xtask gate`
 ## Optional
 
 - [docs/local-ci-assessment.md](docs/local-ci-assessment.md): the evidence behind local CI
+- [docs/checked-arithmetic-audit.md](docs/checked-arithmetic-audit.md): checked-arithmetic audit and exceptions (`spec/17` §2.4a)
 - [docs/deviation-sign-off.md](docs/deviation-sign-off.md): deviations awaiting sign-off

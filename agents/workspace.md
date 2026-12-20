@@ -67,9 +67,11 @@ like it belongs in all three, it belongs in the runtime.
 Four places, and the gate catches three of them:
 
 1. `crates/<name>/Cargo.toml` — inherit `version`, `edition`,
-   `rust-version`, `license`, `repository` and `[lints] workspace = true`.
+   `rust-version`, `license`, `repository` and `[lints] workspace = true`,
+   and set `publish = false`.
 2. Root `Cargo.toml` — add to `[workspace] members`, and add a
-   `[workspace.dependencies]` entry if anything depends on it.
+   `[workspace.dependencies]` entry for any internal crate depended on by
+   another workspace member (`spec/17` §8.1).
 3. `xtask/src/main.rs` — add to `MEMBERS`, or `cargo xtask fmt-check`
    fails.
 4. `pipeline-ado/<name>rust-build.yml` if it ships as a container, or
@@ -86,11 +88,10 @@ Declared once in `[workspace.dependencies]`; members write
 `foo.workspace = true`. Adding one is a decision — this workspace is
 deliberately thin, and `cargo deny` enforces licence and advisory policy.
 
-The eight first-party HL7 and ER7 crates (`hl7-2`, `er7`, and their
-companions) come from crates.io by exact version. They were path
-dependencies until the container builds needed a build context that could
-reach them; local edits now need a publish, or a `[patch.crates-io]` entry
-that is not committed.
+The `hl7-2` family and nine crates extracted from this workspace come from
+crates.io by version. They were path dependencies until the container builds
+needed a build context that could reach them; local edits now need a publish,
+or a `[patch.crates-io]` entry that is not committed.
 
 ## MSRV
 

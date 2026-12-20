@@ -131,6 +131,11 @@
           "note": "the evidence behind local CI"
         },
         {
+          "title": "docs/checked-arithmetic-audit.md",
+          "url": "docs/checked-arithmetic-audit.md",
+          "note": "checked-arithmetic audit and exceptions (spec/17 §2.4a)"
+        },
+        {
           "title": "docs/deviation-sign-off.md",
           "url": "docs/deviation-sign-off.md",
           "note": "deviations awaiting sign-off"
