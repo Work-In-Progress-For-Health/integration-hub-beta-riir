@@ -1333,3 +1333,18 @@ the fix unblocks.
 - [ ] Re-run the measurement with the stack up, then look at the remaining
       uncovered lines in `dashboard` (999) and `lookup-service` (396), the two
       largest crates that need no services.
+- [x] Local CI and test optimizations (`spec/tests/optimizations/index.md`):
+      added `cargo xtask gate --tier smoke` (fmt-check, checked-arithmetic,
+      check-pauses, clippy, `--lib` tests via `nextest --profile smoke` with
+      `IHB_NEXTEST=0` fallback), `--changed [BASE]` 40-crate offline
+      reverse-dependency graph classifier (`docs-only` skips Cargo; crate edits
+      scope `-p`), clean-room wrapper sanitization (`IHB_KEEP_CACHE=1` opts
+      out), `.config/nextest.toml` profiles (`default`, `ci`, `smoke`),
+      `cargo xtask gate --pre-push` `git hash-object` stamp deduplication in
+      `target/gate/pre-push.stamp` (`IHB_PRE_PUSH_MODE`,
+      `IHB_PRE_PUSH_NO_CACHE=1`, `IHB_PRE_PUSH_STAMP`), and `Makefile` shortcuts
+      (`smoke`, `test-changed`, `gate`, `install-hooks`). Measured: `--tier
+      smoke` `7.60s` real vs `82.50s` baseline Tier 1 gate; `pre-push` stamp
+      hit `0.13s` real.
+      Not verified locally: Podman Tier 2 (`stack` emulator/SQL Server suites)
+      and Tier 3 (`flows` compose profiles) were not run during this pass.

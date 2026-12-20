@@ -31,6 +31,7 @@ is never acknowledged unless it was delivered; the gate is `cargo xtask gate`
 - [spec/10-senders.md](spec/10-senders.md): the HL7, SOAP, database and FHIR senders
 - [spec/17-testing-and-quality.md](spec/17-testing-and-quality.md): the gate and lints
 - [spec/21-local-ci.md](spec/21-local-ci.md): tiers, the evidence record, hooks
+- [spec/tests/optimizations/index.md](spec/tests/optimizations/index.md): `--tier smoke`, `--changed`, clean-room wrapper sanitization, pre-push stamp deduplication
 - [spec/rust-msrv-n-minus-2.md](spec/rust-msrv-n-minus-2.md): the minimum supported Rust version
 
 ## Operations

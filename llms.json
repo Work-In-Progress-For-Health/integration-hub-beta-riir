@@ -91,6 +91,11 @@
           "note": "tiers, the evidence record, hooks"
         },
         {
+          "title": "spec/tests/optimizations/index.md",
+          "url": "spec/tests/optimizations/index.md",
+          "note": "local testing and CI optimizations (--tier smoke, --changed, clean-room, pre-push stamp)"
+        },
+        {
           "title": "spec/rust-msrv-n-minus-2.md",
           "url": "spec/rust-msrv-n-minus-2.md",
           "note": "the minimum supported Rust version"

@@ -1,13 +1,16 @@
 //! `cargo xtask gate`: the one definition of the gate.
 //!
-//! Implements `spec/21-local-ci.md` §1 and §2. Git hooks, a developer at a
-//! terminal and the hosted workflow all call this; none of them lists the
-//! steps (§1.1). The step list is data ([`steps`]) so a test can hold the
-//! workflow to it (§9.1).
+//! Implements `spec/21-local-ci.md` §1 and §2 and `spec/tests/optimizations/index.md`.
+//! Git hooks, a developer at a terminal and the hosted workflow all call this;
+//! none of them lists the steps (§1.1). The step list is data ([`steps`]) so
+//! a test can hold the workflow to it (§9.1).
 //!
 //! ```text
 //! cargo xtask gate                       # tier 1, stop at the first failure
 //! cargo xtask gate --tier fast           # tier 0: formatting only
+//! cargo xtask gate --tier smoke          # tier 0.5: fmt, arithmetic, pauses, clippy, --lib tests
+//! cargo xtask gate --tier smoke --changed [BASE]  # scoped to changed crates (0 Cargo for docs)
+//! cargo xtask gate --pre-push            # deduplicated pre-push check (IHB_PRE_PUSH_MODE)
 //! cargo xtask gate --keep-going          # report every failing step
 //! cargo xtask gate --tier stack          # tier 2: needs the bus stack running
 //! cargo xtask gate --tier flows          # tier 3: Compose profiles, one at a time
@@ -18,9 +21,13 @@
 //! rebuilds the whole workspace, which a developer would pay on every run.
 //! The hosted workflow sets it in its environment (`spec/17` §1).
 
+mod impact;
 mod record;
 
-use std::process::Command;
+use std::ffi::OsStr;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -33,6 +40,8 @@ const TOOLCHAIN_INPUTS: &[&str] = &["Cargo.toml", "Cargo.lock", "rust-toolchain.
 enum Tier {
     /// Tier 0: `fmt-check`.
     Fast,
+    /// Tier 0.5: cheap-first workspace or changed-crate smoke gate (`--lib` tests).
+    Smoke,
     /// Tier 1: the gate proper. Needs only a toolchain.
     Gate,
     /// Tier 2: the `emulator` and `sqlserver` feature tests.
@@ -49,11 +58,12 @@ impl Tier {
     fn parse(name: &str) -> Result<Self> {
         Ok(match name {
             "fast" => Self::Fast,
+            "smoke" => Self::Smoke,
             "gate" => Self::Gate,
             "stack" => Self::Stack,
             "flows" => Self::Flows,
             "msrv" => Self::Msrv,
-            other => bail!("unknown tier {other:?}; one of fast, gate, stack, flows, msrv"),
+            other => bail!("unknown tier {other:?}; one of fast, smoke, gate, stack, flows, msrv"),
         })
     }
 }
@@ -80,6 +90,111 @@ fn cargo(name: &'static str, args: &[&str]) -> Step {
     }
 }
 
+/// Whether `cargo-nextest` should be used for `--tier smoke` (`IHB_NEXTEST=0` opts out).
+fn use_nextest() -> bool {
+    if std::env::var_os("IHB_NEXTEST").as_deref() == Some(OsStr::new("0")) {
+        return false;
+    }
+    let mut cmd = Command::new("cargo");
+    cmd.args(["nextest", "--version"]);
+    apply_clean_room(&mut cmd);
+    cmd.output().is_ok_and(|out| out.status.success())
+}
+
+/// Build the step list for Tier 0.5 (`smoke`), optionally narrowed by [`impact::Scope`].
+fn smoke_steps(
+    scope: &impact::Scope,
+    verify_dictionaries: bool,
+    verify_pipelines: bool,
+    nextest: bool,
+) -> Vec<Step> {
+    let mut plan = Vec::new();
+    match scope {
+        impact::Scope::None => {}
+        impact::Scope::Workspace => {
+            plan.push(cargo("fmt-check", &["xtask", "fmt-check"]));
+            plan.push(cargo("checked-arithmetic", &["xtask", "check-arithmetic"]));
+            plan.push(cargo("test-pauses", &["xtask", "check-pauses"]));
+            plan.push(cargo(
+                "clippy",
+                &[
+                    "clippy",
+                    "--workspace",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings",
+                ],
+            ));
+            let test_args: Vec<&str> = if nextest {
+                vec![
+                    "nextest",
+                    "run",
+                    "--profile",
+                    "smoke",
+                    "--workspace",
+                    "--lib",
+                ]
+            } else {
+                vec!["test", "--workspace", "--lib"]
+            };
+            plan.push(cargo("test-smoke", &test_args));
+        }
+        impact::Scope::Packages(packages) => {
+            plan.push(cargo("fmt-check", &["xtask", "fmt-check"]));
+            plan.push(cargo("checked-arithmetic", &["xtask", "check-arithmetic"]));
+            plan.push(cargo("test-pauses", &["xtask", "check-pauses"]));
+
+            let mut clippy_cmd = vec!["cargo".to_string(), "clippy".to_string()];
+            for pkg in packages {
+                clippy_cmd.push("-p".to_string());
+                clippy_cmd.push(pkg.clone());
+            }
+            clippy_cmd.extend(
+                ["--all-targets", "--", "-D", "warnings"]
+                    .iter()
+                    .map(ToString::to_string),
+            );
+            plan.push(Step {
+                name: "clippy",
+                command: clippy_cmd,
+                env: vec![],
+            });
+
+            let mut test_cmd = vec!["cargo".to_string()];
+            if nextest {
+                test_cmd.extend(
+                    ["nextest", "run", "--profile", "smoke"]
+                        .iter()
+                        .map(ToString::to_string),
+                );
+            } else {
+                test_cmd.push("test".to_string());
+            }
+            for pkg in packages {
+                test_cmd.push("-p".to_string());
+                test_cmd.push(pkg.clone());
+            }
+            test_cmd.push("--lib".to_string());
+            plan.push(Step {
+                name: "test-smoke",
+                command: test_cmd,
+                env: vec![],
+            });
+        }
+    }
+    if verify_dictionaries {
+        plan.push(cargo(
+            "verify-dictionaries",
+            &["xtask", "verify-dictionaries"],
+        ));
+    }
+    if verify_pipelines {
+        plan.push(cargo("verify-pipelines", &["xtask", "verify-pipelines"]));
+    }
+    plan
+}
+
 /// The steps of a tier, in order (`spec/21` §1.3: cheapest first).
 ///
 /// The MSRV build is **not** here for [`Tier::Gate`]: whether it runs
@@ -88,6 +203,7 @@ fn cargo(name: &'static str, args: &[&str]) -> Step {
 fn steps(tier: Tier, msrv_version: &str) -> Vec<Step> {
     match tier {
         Tier::Fast => vec![cargo("fmt-check", &["xtask", "fmt-check"])],
+        Tier::Smoke => smoke_steps(&impact::Scope::Workspace, false, false, true),
         Tier::Gate => {
             let mut doc = cargo("doc", &["doc", "--workspace", "--no-deps"]);
             doc.env.push(("RUSTDOCFLAGS", "-D warnings".to_string()));
@@ -179,6 +295,30 @@ fn msrv_needed(changed: &[String]) -> bool {
         .any(|file| TOOLCHAIN_INPUTS.contains(&file.as_str()))
 }
 
+/// Scope filter requested via `--changed [BASE]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ChangedFilter {
+    /// Run the tier's full workspace step list.
+    None,
+    /// Infer changed files from working tree / merge-base.
+    Auto,
+    /// Diff explicitly against the named git revision.
+    Base(String),
+}
+
+/// Top-level action for `cargo xtask gate`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    /// Execute the selected tier.
+    Run,
+    /// Execute the selected tier and post its status (`--post`).
+    RunAndPost,
+    /// Post from an existing record without running anything (`--post-only`).
+    PostOnly,
+    /// Run the deduplicated pre-push hook workflow (`--pre-push`).
+    PrePush,
+}
+
 /// Parsed command line.
 #[derive(Debug, PartialEq, Eq)]
 struct Options {
@@ -186,21 +326,38 @@ struct Options {
     tier: Tier,
     /// Report every failing step rather than stopping at the first.
     keep_going: bool,
-    /// After the run, post `local/<tier>` (`spec/21` §3.3).
-    post: bool,
-    /// Post from the existing record without running anything.
-    post_only: bool,
+    /// Narrow `smoke` checks to changed files (`--changed [BASE]`).
+    changed: ChangedFilter,
+    /// Which action to perform.
+    action: Action,
 }
 
 /// Parse `gate`'s arguments.
 fn parse(args: &[String]) -> Result<Options> {
     let mut tier = Tier::Gate;
     let mut keep_going = false;
-    let (mut post, mut post_only) = (false, false);
-    let mut iter = args.iter();
+    let mut changed = ChangedFilter::None;
+    let (mut pre_push, mut post, mut post_only) = (false, false, false);
+    let mut iter = args.iter().peekable();
     while let Some(arg) = iter.next() {
+        if let Some(base) = arg.strip_prefix("--changed=") {
+            changed = ChangedFilter::Base(base.to_string());
+            continue;
+        }
         match arg.as_str() {
             "--keep-going" => keep_going = true,
+            "--changed" => {
+                let next_base = iter
+                    .peek()
+                    .and_then(|next| (!next.starts_with('-')).then(|| (*next).clone()));
+                if let Some(base) = next_base {
+                    iter.next();
+                    changed = ChangedFilter::Base(base);
+                } else {
+                    changed = ChangedFilter::Auto;
+                }
+            }
+            "--pre-push" => pre_push = true,
             "--post" => post = true,
             "--post-only" => post_only = true,
             "--tier" => {
@@ -208,15 +365,24 @@ fn parse(args: &[String]) -> Result<Options> {
                 tier = Tier::parse(value)?;
             }
             other => bail!(
-                "unknown argument {other:?}; usage: gate [--tier T] [--keep-going] [--post | --post-only]"
+                "unknown argument {other:?}; usage: gate [--tier T] [--changed [BASE]] [--pre-push] [--keep-going] [--post | --post-only]"
             ),
         }
     }
+    let action = if pre_push {
+        Action::PrePush
+    } else if post_only {
+        Action::PostOnly
+    } else if post {
+        Action::RunAndPost
+    } else {
+        Action::Run
+    };
     Ok(Options {
         tier,
         keep_going,
-        post,
-        post_only,
+        changed,
+        action,
     })
 }
 
@@ -258,6 +424,48 @@ struct Outcome {
     took: Duration,
 }
 
+/// Return `true` when `value` names a compiler-cache wrapper (`kache` or `sccache`).
+fn is_wrapper_value(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.contains("kache") || lower.contains("sccache")
+}
+
+/// Remove compiler-cache wrapper entries from a `PATH`-formatted string.
+fn clean_path_value(raw_path: &OsStr) -> Result<std::ffi::OsString> {
+    let kept: Vec<PathBuf> = std::env::split_paths(raw_path)
+        .filter(|dir| !is_wrapper_value(&dir.to_string_lossy()))
+        .collect();
+    std::env::join_paths(kept).context("joining cleaned PATH")
+}
+
+/// Apply clean-room wrapper sanitization (`spec/21` §2.5) unless `IHB_KEEP_CACHE=1`.
+// Called by sibling submodule `gate::impact` while `gate` remains private to `main`.
+#[allow(clippy::redundant_pub_crate)]
+pub(super) fn apply_clean_room(command: &mut Command) {
+    if std::env::var_os("IHB_KEEP_CACHE").as_deref() == Some(OsStr::new("1")) {
+        return;
+    }
+    if let Some(raw_path) = std::env::var_os("PATH")
+        && let Ok(cleaned) = clean_path_value(&raw_path)
+    {
+        command.env("PATH", cleaned);
+    }
+    command
+        .env("RUSTC_WRAPPER", "")
+        .env("RUSTC_WORKSPACE_WRAPPER", "")
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
+        .env("RUSTDOC", "rustdoc")
+        .env("HOST_CC", "cc")
+        .env("HOST_CXX", "c++");
+    for (key, value) in std::env::vars() {
+        let is_runner = key == "CC_KNOWN_WRAPPER_CUSTOM"
+            || (key.starts_with("CARGO_TARGET_") && key.ends_with("_RUNNER"));
+        if is_runner && is_wrapper_value(&value) {
+            command.env_remove(&key);
+        }
+    }
+}
+
 /// Run one step, inheriting stdio so the output is the tool's own.
 fn execute(step: &Step) -> Outcome {
     println!("\n==> {}: {}", step.name, step.command.join(" "));
@@ -265,6 +473,7 @@ fn execute(step: &Step) -> Outcome {
     let mut words = step.command.iter();
     let mut command = Command::new(words.next().map_or("true", String::as_str));
     command.args(words);
+    apply_clean_room(&mut command);
     for (key, value) in &step.env {
         command.env(key, value);
     }
@@ -274,6 +483,162 @@ fn execute(step: &Step) -> Outcome {
         passed: Some(passed),
         took: started.elapsed(),
     }
+}
+
+/// Selected mode for `cargo xtask gate --pre-push`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrePushMode {
+    /// Skip all checks (`IHB_PRE_PUSH_MODE=off`).
+    Off,
+    /// Run change-scoped smoke checks (`IHB_PRE_PUSH_MODE=smoke`, default).
+    Smoke,
+    /// Run full Tier 1 gate (`IHB_PRE_PUSH_MODE=gate`).
+    Gate,
+}
+
+impl PrePushMode {
+    /// Parse `IHB_PRE_PUSH_MODE`.
+    fn parse(raw: Option<&str>) -> Result<Self> {
+        match raw.unwrap_or("smoke") {
+            "off" => Ok(Self::Off),
+            "smoke" => Ok(Self::Smoke),
+            "gate" => Ok(Self::Gate),
+            other => bail!("unknown IHB_PRE_PUSH_MODE {other:?}; use smoke, gate, or off"),
+        }
+    }
+
+    /// Canonical string included in the pre-push stamp fingerprint.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Smoke => "smoke",
+            Self::Gate => "gate",
+        }
+    }
+}
+
+/// Default location of the pre-push deduplication stamp file.
+fn pre_push_stamp_path(root: &Path) -> PathBuf {
+    std::env::var_os("IHB_PRE_PUSH_STAMP").map_or_else(
+        || root.join("target").join("gate").join("pre-push.stamp"),
+        PathBuf::from,
+    )
+}
+
+/// Compute a deterministic SHA via `git hash-object --stdin` for the pre-push fingerprint.
+fn pre_push_fingerprint(root: &Path, mode: PrePushMode) -> Result<String> {
+    let git_out = |args: &[&str]| -> Result<String> {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .with_context(|| format!("running git {}", args.join(" ")))?;
+        if !out.status.success() {
+            bail!(
+                "git {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+
+    let head = git_out(&["rev-parse", "HEAD"])?;
+    let status = git_out(&["status", "--porcelain"])?;
+    let diff = git_out(&["diff", "HEAD"])?;
+    let keep_cache =
+        usize::from(std::env::var_os("IHB_KEEP_CACHE").as_deref() == Some(OsStr::new("1")));
+    let nextest_off =
+        usize::from(std::env::var_os("IHB_NEXTEST").as_deref() == Some(OsStr::new("0")));
+
+    let payload = format!(
+        "mode={}\nhead={}\nkeep_cache={}\nnextest_off={}\n--status--\n{}--diff--\n{}",
+        mode.as_str(),
+        head.trim(),
+        keep_cache,
+        nextest_off,
+        status,
+        diff
+    );
+
+    let mut child = Command::new("git")
+        .args(["hash-object", "--stdin"])
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("spawning git hash-object --stdin")?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(payload.as_bytes())?;
+    }
+    let hashed = child
+        .wait_with_output()
+        .context("reading git hash-object")?;
+    if !hashed.status.success() {
+        bail!("git hash-object --stdin failed");
+    }
+    Ok(format!(
+        "{}|{}|{}",
+        head.trim(),
+        mode.as_str(),
+        String::from_utf8_lossy(&hashed.stdout).trim()
+    ))
+}
+
+/// Check if an existing stamp matches `fingerprint`.
+fn stamp_matches(stamp_path: &Path, fingerprint: &str) -> bool {
+    std::fs::read_to_string(stamp_path).is_ok_and(|stored| stored.trim() == fingerprint)
+}
+
+/// Persist `fingerprint` cleanly (creating parent directories if needed).
+fn write_stamp(stamp_path: &Path, fingerprint: &str) -> Result<()> {
+    if let Some(parent) = stamp_path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+    std::fs::write(stamp_path, format!("{fingerprint}\n"))
+        .with_context(|| format!("writing {}", stamp_path.display()))
+}
+
+/// Run the deduplicated pre-push gate (`spec/21` §7.2).
+fn run_pre_push(keep_going: bool, msrv_version: &str) -> Result<()> {
+    let raw_mode = std::env::var("IHB_PRE_PUSH_MODE").ok();
+    let mode = PrePushMode::parse(raw_mode.as_deref())?;
+    if mode == PrePushMode::Off {
+        println!("pre-push: skipped (IHB_PRE_PUSH_MODE=off)");
+        return Ok(());
+    }
+    let root = crate::workspace_root()?;
+    let stamp_path = pre_push_stamp_path(&root);
+    let no_cache = std::env::var_os("IHB_PRE_PUSH_NO_CACHE").as_deref() == Some(OsStr::new("1"));
+    let fingerprint = pre_push_fingerprint(&root, mode)?;
+    if !no_cache && stamp_matches(&stamp_path, &fingerprint) {
+        println!(
+            "pre-push: cached ({}) for {}; skipping duplicate run.",
+            mode.as_str(),
+            fingerprint.split('|').next().unwrap_or("HEAD")
+        );
+        return Ok(());
+    }
+
+    let options = match mode {
+        PrePushMode::Off => return Ok(()),
+        PrePushMode::Smoke => Options {
+            tier: Tier::Smoke,
+            keep_going,
+            changed: ChangedFilter::Auto,
+            action: Action::Run,
+        },
+        PrePushMode::Gate => Options {
+            tier: Tier::Gate,
+            keep_going,
+            changed: ChangedFilter::None,
+            action: Action::Run,
+        },
+    };
+    run_with_options(&options, msrv_version)?;
+    write_stamp(&stamp_path, &fingerprint)?;
+    Ok(())
 }
 
 /// `cargo xtask gate`.
@@ -288,11 +653,50 @@ fn execute(step: &Step) -> Outcome {
 pub(crate) fn run(args: &[String]) -> Result<()> {
     let options = parse(args)?;
     let msrv_version = crate::declared_msrv()?;
-    if options.post_only {
-        return post_existing(options.tier);
+    match options.action {
+        Action::PostOnly => post_existing(options.tier),
+        Action::PrePush => run_pre_push(options.keep_going, &msrv_version),
+        Action::Run | Action::RunAndPost => run_with_options(&options, &msrv_version),
     }
+}
+
+/// Execute `options` after parsing and pre-push resolution.
+fn run_with_options(options: &Options, msrv_version: &str) -> Result<()> {
     let started = Instant::now();
-    let mut plan = steps(options.tier, &msrv_version);
+    let mut plan = if options.tier == Tier::Smoke && options.changed != ChangedFilter::None {
+        let base_ref = match &options.changed {
+            ChangedFilter::Base(base) => Some(base.as_str()),
+            ChangedFilter::Auto | ChangedFilter::None => None,
+        };
+        let root = crate::workspace_root()?;
+        let changed = impact::collect_changed_paths(&root, base_ref)?;
+        let graph = impact::WorkspaceGraph::from_workspace(&root)?;
+        let impact = impact::classify_paths(&changed, &graph);
+        let scope_label = match &impact.rust_scope {
+            impact::Scope::None => "none (docs/non-Cargo only)".to_string(),
+            impact::Scope::Workspace => "workspace (all workspace members)".to_string(),
+            impact::Scope::Packages(pkgs) => pkgs.join(", "),
+        };
+        println!(
+            "smoke (--changed): {} file(s); rust scope: {scope_label}",
+            impact.changed_files.len()
+        );
+        let steps_list = smoke_steps(
+            &impact.rust_scope,
+            impact.verify_dictionaries,
+            impact.verify_pipelines,
+            use_nextest(),
+        );
+        if steps_list.is_empty() {
+            println!("smoke (--changed): no Cargo or verifier steps needed; exiting cleanly.");
+            return Ok(());
+        }
+        steps_list
+    } else if options.tier == Tier::Smoke {
+        smoke_steps(&impact::Scope::Workspace, false, false, use_nextest())
+    } else {
+        steps(options.tier, msrv_version)
+    };
     let mut outcomes: Vec<Outcome> = Vec::new();
 
     // Tier 1 adds the MSRV build only when something that can move it
@@ -305,8 +709,8 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
                 outcomes.push(skipped("msrv"));
             }
             changed => {
-                if toolchain_installed(&msrv_version) {
-                    plan.push(msrv_step(&msrv_version));
+                if toolchain_installed(msrv_version) {
+                    plan.push(msrv_step(msrv_version));
                 } else {
                     let why = if changed.is_some() {
                         "changed"
@@ -345,14 +749,14 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
         .collect();
 
     // `spec/21` §3.1 — tier 1 and above leave a record, failures included.
-    if options.tier != Tier::Fast {
-        write_record(options.tier, &outcomes, started.elapsed(), &msrv_version)?;
+    if !matches!(options.tier, Tier::Fast | Tier::Smoke) {
+        write_record(options.tier, &outcomes, started.elapsed(), msrv_version)?;
     }
 
     if !failed.is_empty() {
         return Err(anyhow!("the gate failed at: {}", failed.join(", ")));
     }
-    if options.post {
+    if options.action == Action::RunAndPost {
         post_existing(options.tier)?;
     }
     Ok(())
@@ -591,8 +995,26 @@ mod tests {
             Options {
                 tier: Tier::Gate,
                 keep_going: false,
-                post: false,
-                post_only: false
+                changed: ChangedFilter::None,
+                action: Action::Run,
+            }
+        );
+        assert_eq!(
+            parse(&args(&["--tier", "smoke", "--changed"])).unwrap(),
+            Options {
+                tier: Tier::Smoke,
+                keep_going: false,
+                changed: ChangedFilter::Auto,
+                action: Action::Run,
+            }
+        );
+        assert_eq!(
+            parse(&args(&["--tier", "smoke", "--changed", "origin/main"])).unwrap(),
+            Options {
+                tier: Tier::Smoke,
+                keep_going: false,
+                changed: ChangedFilter::Base("origin/main".to_string()),
+                action: Action::Run,
             }
         );
         assert_eq!(
@@ -600,13 +1022,83 @@ mod tests {
             Options {
                 tier: Tier::Stack,
                 keep_going: true,
-                post: false,
-                post_only: false
+                changed: ChangedFilter::None,
+                action: Action::Run,
+            }
+        );
+        assert_eq!(
+            parse(&args(&["--pre-push"])).unwrap(),
+            Options {
+                tier: Tier::Gate,
+                keep_going: false,
+                changed: ChangedFilter::None,
+                action: Action::PrePush,
             }
         );
         assert!(parse(&args(&["--tier", "nope"])).is_err());
         assert!(parse(&args(&["--tier"])).is_err());
         assert!(parse(&args(&["--wat"])).is_err());
+    }
+
+    #[test]
+    fn smoke_tier_runs_cheap_checks_then_lib_tests() {
+        let plan = smoke_steps(&impact::Scope::Workspace, false, false, true);
+        let names_list: Vec<&str> = plan.iter().map(|s| s.name).collect();
+        assert_eq!(
+            names_list,
+            [
+                "fmt-check",
+                "checked-arithmetic",
+                "test-pauses",
+                "clippy",
+                "test-smoke"
+            ]
+        );
+        let test_step = plan.last().unwrap();
+        assert_eq!(
+            test_step.command,
+            [
+                "cargo",
+                "nextest",
+                "run",
+                "--profile",
+                "smoke",
+                "--workspace",
+                "--lib"
+            ]
+        );
+        let fallback = smoke_steps(
+            &impact::Scope::Packages(vec!["buswatch".into()]),
+            false,
+            false,
+            false,
+        );
+        assert_eq!(
+            fallback.last().unwrap().command,
+            ["cargo", "test", "-p", "buswatch", "--lib"]
+        );
+    }
+
+    #[test]
+    fn clean_room_path_strips_wrapper_directories() {
+        let raw = OsStr::new(
+            "/usr/bin:/Users/test/.local/lib/kache/shims:/Users/test/.cache/sccache/bin:/bin",
+        );
+        let cleaned = clean_path_value(raw).unwrap();
+        assert_eq!(cleaned, OsStr::new("/usr/bin:/bin"));
+    }
+
+    #[test]
+    fn pre_push_stamp_matches_and_invalidates_cleanly() {
+        let dir = std::env::temp_dir().join(format!("ihb-stamp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let stamp = dir.join("pre-push.stamp");
+        assert!(!stamp_matches(&stamp, "abc|smoke|deadbeef"));
+        write_stamp(&stamp, "abc|smoke|deadbeef").unwrap();
+        assert!(stamp_matches(&stamp, "abc|smoke|deadbeef"));
+        assert!(!stamp_matches(&stamp, "abc|gate|deadbeef"));
+        assert!(!stamp_matches(&stamp, "def|smoke|deadbeef"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `spec/21` §9.1 — the workflow does not carry its own list.

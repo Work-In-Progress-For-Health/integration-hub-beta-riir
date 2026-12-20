@@ -60,7 +60,9 @@ cargo xtask gate                  # tier 1: fmt-check, clippy,
                                   # the MSRV build too when Cargo.toml,
                                   # Cargo.lock or rust-toolchain.toml changed
 cargo xtask gate --keep-going     # report every failing step, not the first
-cargo xtask gate --tier fast      # formatting only, seconds
+cargo xtask gate --tier fast      # tier 0: formatting only, seconds
+cargo xtask gate --tier smoke     # tier 0.5: static checks, clippy, --lib tests
+cargo xtask gate --tier smoke --changed # changed-crate smoke (0 Cargo on docs-only)
 cargo xtask gate --tier stack     # needs the bus stack running
 cargo xtask gate --tier flows     # Compose profiles, one at a time
 ```
@@ -97,4 +99,5 @@ worse than a failing one — see
 | Tests, fixtures, the emulator | [`agents/testing.md`](agents/testing.md) |
 | Containers, Compose, pipelines | [`agents/deployment.md`](agents/deployment.md) |
 | What is done and what is next | [`tasks.md`](tasks.md) |
+| Local testing optimization spec | [`spec/tests/optimizations/index.md`](spec/tests/optimizations/index.md) |
 | Why the Rust differs from the Python | [`plan.md` §9](plan.md#9-deliberate-deviations-from-the-python) |

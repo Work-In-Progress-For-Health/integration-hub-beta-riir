@@ -39,9 +39,17 @@ expensive ones when it matters:
 | Tier | Name | Runs | Needs | Typical time |
 | --- | --- | --- | --- | --- |
 | 0 | `fast` | `fmt-check` | nothing | seconds |
+| 0.5 | `smoke` | `fmt-check`, `check-arithmetic`, `check-pauses`, `clippy --all-targets -- -D warnings`, and `--lib` unit tests (`cargo nextest --profile smoke`, or `cargo test --lib` when `IHB_NEXTEST=0`) | a toolchain | seconds |
 | 1 | `gate` | §1's steps (the tests under `cargo nextest`, §2.4), `cargo xtask check-arithmetic` (`spec/17` §2.4a), `cargo xtask check-pauses` (`spec/17` §5.3.1), `cargo doc`, `verify-dictionaries`, `verify-pipelines`, `cargo deny`; MSRV `check` when `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml` changed since the merge base | a toolchain | minutes |
 | 2 | `stack` | the `emulator` and `sqlserver` feature tests (`17-testing-and-quality.md` §9.2) | Podman; the `bus` Compose profile | ~9 min |
 | 3 | `flows` | each `ihb-e2e` flow, **one Compose profile at a time** | Podman | ~4 min per flow, cold |
+
+`--changed [BASE]` narrows tier `smoke` (`cargo xtask gate --tier smoke --changed [BASE]`)
+to crates affected by changes relative to `BASE` (or the working tree plus
+merge-base/`HEAD~1` when `BASE` is omitted), skipping Cargo work for docs-only
+edits and escalating to the full workspace on `xtask` or shared manifest,
+toolchain, or config edits; see
+[`spec/tests/optimizations/index.md`](tests/optimizations/index.md).
 
 Times are measurements from 2026-11-04 on an M4 Max under load, not
 requirements.
@@ -63,6 +71,12 @@ nextest took about 47 s for the same 2,044 tests. The tests are unchanged and
 none is skipped. `cargo-nextest` is a prerequisite of the gate
 (`cargo install cargo-nextest --locked`); without it the `test` step fails
 with cargo's own "no such command" message.
+
+§2.5 By default, `cargo xtask gate` runs cargo in a clean-room environment:
+`RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` and
+compiler-cache wrapper shim directories (such as `kache` and `sccache`) on
+`PATH` are stripped so ambient wrappers do not interfere with timings or
+locking. Set `IHB_KEEP_CACHE=1` to keep an ambient wrapper active.
 
 ## §3 The evidence of a run
 
@@ -149,7 +163,12 @@ and its choice are unit-tested; the machine of §6.2 is not this one).
 directory (`.githooks/`) whose scripts only call `cargo xtask`, and MUST
 print what it changed. It MUST NOT modify global git configuration.
 
-§7.2 The pre-commit hook runs tier 0. The pre-push hook runs tier 1.
+§7.2 The pre-commit hook runs tier 0 (`--tier fast`). The pre-push hook
+invokes `cargo xtask gate --pre-push`, which defaults to `--tier smoke --changed`
+(`IHB_PRE_PUSH_MODE=smoke|gate|off`) and deduplicates unchanged tree pushes
+via a `git hash-object --stdin` fingerprint stored in
+`target/gate/pre-push.stamp` (overridable via `IHB_PRE_PUSH_STAMP`;
+`IHB_PRE_PUSH_NO_CACHE=1` disables the stamp cache).
 
 §7.3 `git push --no-verify` remains available. The consequence is that no
 `local/gate` status exists for that commit (§3), which is visible, rather than

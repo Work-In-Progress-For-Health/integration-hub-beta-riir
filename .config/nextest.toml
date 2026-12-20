@@ -2,9 +2,30 @@
 # `OnceCell` in `crates/ihb-sql/tests/against_sql_server.rs`) cannot stop two
 # tests creating the same schema at once on a fresh database
 # (`spec/17-testing-and-quality.md` §9.2). One at a time restores that.
+[profile.default]
+retries = 0
+fail-fast = false
+slow-timeout = { period = "60s" }
+
+[profile.ci]
+retries = 0
+fail-fast = false
+slow-timeout = { period = "60s" }
+
+[profile.smoke]
+retries = 0
+fail-fast = true
+status-level = "fail"
+final-status-level = "slow"
+slow-timeout = { period = "60s" }
+
 [test-groups.shared-sql-server]
 max-threads = 1
 
 [[profile.default.overrides]]
+filter = "binary(against_sql_server)"
+test-group = "shared-sql-server"
+
+[[profile.smoke.overrides]]
 filter = "binary(against_sql_server)"
 test-group = "shared-sql-server"

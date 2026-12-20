@@ -26,6 +26,7 @@ impl Tier {
     pub(super) const fn name(self) -> &'static str {
         match self {
             Self::Fast => "fast",
+            Self::Smoke => "smoke",
             Self::Gate => "gate",
             Self::Stack => "stack",
             Self::Flows => "flows",

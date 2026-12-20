@@ -72,7 +72,9 @@ pub(crate) fn run() -> Result<()> {
     }
     println!("{}", describe(previous.as_deref()));
     println!("pre-commit runs tier 0 (cargo xtask gate --tier fast)");
-    println!("pre-push runs tier 1 (cargo xtask gate)");
+    println!(
+        "pre-push runs deduplicated smoke/changed or tier 1 (cargo xtask gate --pre-push; IHB_PRE_PUSH_MODE=smoke|gate|off)"
+    );
     println!("bypass with --no-verify; that leaves no local/gate status (spec/21 §7.3)");
     Ok(())
 }
@@ -101,7 +103,7 @@ mod tests {
             commands("pre-commit"),
             ["exec cargo xtask gate --tier fast"]
         );
-        assert_eq!(commands("pre-push"), ["exec cargo xtask gate"]);
+        assert_eq!(commands("pre-push"), ["exec cargo xtask gate --pre-push"]);
     }
 
     #[cfg(unix)]
