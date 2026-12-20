@@ -89,6 +89,16 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
         displayName: 'Clippy (spec/17 §2)'
 
+      - script: |
+          set -euo pipefail
+          cargo xtask check-arithmetic
+        displayName: 'Checked Arithmetic (spec/17 §2.4a)'
+
+      - script: |
+          set -euo pipefail
+          cargo xtask check-pauses
+        displayName: 'Test Pauses (spec/17 §5.3.1)'
+
       # Without `--all-features`: the emulator and sqlserver features need
       # services this job does not have. See `runEmulatorTests` below.
       # spec/21 §2.4 — Tier 1 runs under nextest (about three times faster

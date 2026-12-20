@@ -14,7 +14,7 @@
 //! `time-tz` carries an IANA snapshot, so BST and GMT come from the zone.
 
 use time::{OffsetDateTime, Weekday};
-use time_tz::{OffsetDateTimeExt, Tz};
+use time_tz::{ToTimezone, Tz};
 
 /// The zone every period boundary is stated in (§5.1.1).
 ///

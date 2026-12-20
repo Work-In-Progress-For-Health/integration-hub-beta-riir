@@ -23,7 +23,7 @@ use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
 use time::{Duration, OffsetDateTime, PrimitiveDateTime};
-use time_tz::{OffsetResult, PrimitiveDateTimeExt, TimeZone};
+use time_tz::{OffsetError, PrimitiveDateTimeExt, TimeZone};
 
 use crate::alarm::documents::ALARM_PAUSE;
 use crate::alarm::store::{AlarmStore, StoreError};
@@ -414,7 +414,7 @@ pub fn summarise(pauses: &[Pause], now: OffsetDateTime) -> PauseSummary {
 /// `None` when it cannot be written (RCA-IN-6).
 #[must_use]
 pub fn format_london(at: OffsetDateTime) -> Option<String> {
-    use time_tz::OffsetDateTimeExt;
+    use time_tz::ToTimezone;
 
     let local = at.to_timezone(london());
     let zone = london().get_offset_utc(&at);
@@ -727,9 +727,9 @@ pub fn parse_london(raw: &str, label: &str) -> Result<OffsetDateTime, PauseError
     .map_err(|_| PauseError::invalid(format!("{label} is not a valid date and time.")))?;
 
     match naive.assume_timezone(london()) {
-        OffsetResult::Some(at) => Ok(at.to_offset(time::UtcOffset::UTC)),
-        OffsetResult::Ambiguous(a, b) => Ok(a.min(b).to_offset(time::UtcOffset::UTC)),
-        OffsetResult::None => Err(PauseError::invalid(format!(
+        Ok(at) => Ok(at.to_offset(time::UtcOffset::UTC)),
+        Err(OffsetError::Ambiguous(a, b)) => Ok(a.min(b).to_offset(time::UtcOffset::UTC)),
+        Err(OffsetError::Undefined) => Err(PauseError::invalid(format!(
             "{label} does not exist in UK time (clocks go forward)."
         ))),
     }

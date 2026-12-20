@@ -118,6 +118,13 @@ hl7-sender = { version = "0.2", path = "crates/hl7-sender" }
 hl7-phw-transformer = { version = "0.2", path = "crates/hl7-phw-transformer" }
 hl7-server = { version = "0.2", path = "crates/hl7-server" }
 hl7-rest-server = { version = "0.2", path = "crates/hl7-rest-server" }
+fhir-sender = { version = "0.2", path = "crates/fhir-sender" }
+hl7-chemo-transformer = { version = "0.2", path = "crates/hl7-chemo-transformer" }
+hl7-core-reference-transformer = { version = "0.2", path = "crates/hl7-core-reference-transformer" }
+hl7-pims-transformer = { version = "0.2", path = "crates/hl7-pims-transformer" }
+hl7-soap-server = { version = "0.2", path = "crates/hl7-soap-server" }
+soap-sender = { version = "0.2", path = "crates/soap-sender" }
+xml-fhir-proms-transformer = { version = "0.2", path = "crates/xml-fhir-proms-transformer" }
 
 # --- runtime ---------------------------------------------------------------
 tokio = { version = "1", default-features = false }
@@ -157,7 +164,7 @@ http-body-util = "0.1"
 # TLS termination for `spec/08-hl7-soap-server.md` §7. `rustls` because
 # spec/17 §8.2 forbids openssl.
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
-# PEM parsing comes from  rather than :
+# PEM parsing comes from rustls-pki-types rather than rustls-pemfile:
 # the latter is archived and unmaintained (RUSTSEC-2025-0134), and its own
 # advisory says it is now a thin wrapper around this code.
 rustls-pki-types = { version = "1", features = ["std"] }
@@ -272,7 +279,7 @@ serde_json = { version = "1", features = ["float_roundtrip", "arbitrary_precisio
 # come from the zone rather than from a fixed offset, which would be an hour
 # wrong for half the year. `time-tz` carries an IANA snapshot and keeps
 # `time` as the one date library in this workspace.
-time-tz = { version = "2", features = ["db"] }
+time-tz = { version = "4", features = ["db", "db_impl"] }
 time = { version = "0.3", default-features = false, features = ["std", "formatting", "parsing", "macros", "local-offset"] }
 uuid = { version = "1", default-features = false, features = ["v4", "std"] }
 
