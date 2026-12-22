@@ -4,6 +4,11 @@
 # The MSRV is read from the manifest, never written here.
 set -eu
 cd "$(dirname "$0")/.."
+# rustup's cargo first: another one on PATH (Homebrew's) ignores
+# `rust-toolchain.toml`, rejects `+1.98` and has no `llvm-tools`
+# (`spec/21-local-ci.md` §2.5.1).
+rustup_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+[ -x "$rustup_bin/rustup" ] && PATH="$rustup_bin:$PATH" && export PATH
 
 msrv="$(cargo xtask msrv)"
 minor="${msrv#*.}"

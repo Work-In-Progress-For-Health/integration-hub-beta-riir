@@ -265,6 +265,48 @@ pub(super) fn collect_changed_paths(root: &Path, base: Option<&str>) -> Result<V
     Ok(set.into_iter().collect())
 }
 
+/// The files a push has to answer for (`spec/21` §7.2.1): every commit the
+/// remote does not have yet, **and** whatever is uncommitted.
+///
+/// Not [`collect_changed_paths`], which prefers the uncommitted files alone.
+/// That is right for a developer iterating and wrong for a push: one untracked
+/// note hid a commit that did not compile, and the run was stamped as passed
+/// (audit 2026-12-22, F10).
+///
+/// `None` when no base can be found (no upstream, no `origin/main`), so the
+/// caller checks the whole workspace rather than guessing.
+pub(super) fn collect_push_paths(root: &Path) -> Result<Option<Vec<String>>> {
+    let Some(base) = push_base(root) else {
+        return Ok(None);
+    };
+    // `git diff <base>` compares the base with the working tree, so it covers
+    // the commits and the uncommitted edits. A file committed and then deleted
+    // again without a commit is in neither side, hence the second diff.
+    let mut set = BTreeSet::new();
+    add_git_lines(root, &["diff", "--name-only", &base], &mut set)?;
+    add_git_lines(root, &["diff", "--name-only", &base, "HEAD"], &mut set)?;
+    add_git_lines(
+        root,
+        &["ls-files", "--others", "--exclude-standard"],
+        &mut set,
+    )?;
+    Ok(Some(set.into_iter().collect()))
+}
+
+/// The newest commit the remote already has: the merge base with the branch's
+/// upstream, or with `origin/main` for a branch that has never been pushed.
+fn push_base(root: &Path) -> Option<String> {
+    ["@{upstream}", "origin/main"].iter().find_map(|remote| {
+        let output = Command::new("git")
+            .args(["merge-base", "HEAD", remote])
+            .current_dir(root)
+            .output()
+            .ok()?;
+        let base = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (output.status.success() && !base.is_empty()).then_some(base)
+    })
+}
+
 /// Append trimmed non-empty lines from a `git` command into `set`.
 fn add_git_lines(root: &Path, args: &[&str], set: &mut BTreeSet<String>) -> Result<()> {
     let output = Command::new("git")
@@ -337,7 +379,12 @@ pub(super) fn classify_paths(changed: &[String], graph: &WorkspaceGraph) -> Impa
             continue;
         }
 
-        if path == ".github/workflows/gate.yml" || path.starts_with(".githooks/") {
+        // `docker/`: a test in `xtask` holds the build image to the pinned
+        // toolchain (`spec/18` §2.5.1).
+        if path == ".github/workflows/gate.yml"
+            || path.starts_with(".githooks/")
+            || path.starts_with("docker/")
+        {
             direct_pkgs.insert("xtask".to_string());
             continue;
         }
@@ -347,22 +394,12 @@ pub(super) fn classify_paths(changed: &[String], graph: &WorkspaceGraph) -> Impa
             continue;
         }
 
-        if path == "local/ServiceBusEmulatorConfig.json" {
-            direct_pkgs.insert("buswatch".to_string());
-            continue;
-        }
-        if path.starts_with("local/sql/") {
-            for p in ["db-sender", "message-replay-job", "ihb-sql"] {
-                direct_pkgs.insert(p.to_string());
-            }
-            continue;
-        }
-        if path.starts_with("local/sample_messages/") {
-            direct_pkgs.insert("rest-server".to_string());
+        if is_doc_or_non_cargo_path(&path) {
             continue;
         }
 
-        if is_doc_or_non_cargo_path(&path) {
+        if path.starts_with("local/") {
+            direct_pkgs.extend(local_readers(&path).iter().map(ToString::to_string));
             continue;
         }
 
@@ -386,6 +423,53 @@ pub(super) fn classify_paths(changed: &[String], graph: &WorkspaceGraph) -> Impa
         verify_pipelines,
         changed_files: normalized_paths,
     }
+}
+
+/// The crates that read each part of `local/`, by path prefix.
+///
+/// A test scans the sources for these prefixes, so a crate that starts reading
+/// one cannot be left out: `sample_messages/` once selected `rest-server`
+/// alone while eight other crates read it (audit 2026-12-22, F10).
+const LOCAL_READERS: &[(&str, &[&str])] = &[
+    (
+        "local/ServiceBusEmulatorConfig.json",
+        &["buswatch", "hl7-server", "ihb-bus", "ihb-e2e"],
+    ),
+    (
+        "local/sql/",
+        &[
+            "db-sender",
+            "ihb-e2e",
+            "ihb-sql",
+            "message-replay-job",
+            "message-store-service",
+        ],
+    ),
+    (
+        "local/sample_messages/",
+        &[
+            "hl7-chemo-transformer",
+            "hl7-phw-transformer",
+            "hl7-pims-transformer",
+            "hl7-server",
+            "hl7-soap-server",
+            "ihb-e2e",
+            "ihb-telemetry",
+            "ihb-validation",
+            "rest-server",
+        ],
+    ),
+    ("local/lookup-seed/", &["lookup-service"]),
+];
+
+/// The crates a `local/` path selects. Anything not in [`LOCAL_READERS`] is
+/// Compose configuration (an `.env` file, the stack itself), which only the
+/// end-to-end crate exercises.
+fn local_readers(path: &str) -> &'static [&'static str] {
+    LOCAL_READERS
+        .iter()
+        .find(|(prefix, _)| path.starts_with(prefix))
+        .map_or(&["ihb-e2e"], |(_, crates)| crates)
 }
 
 /// Normalize leading `./` and backslashes on a repository-relative path.
@@ -431,9 +515,7 @@ fn is_doc_or_non_cargo_path(path: &str) -> bool {
         || path.starts_with("agents/")
         || path.starts_with("skills/")
         || path.starts_with("bin/")
-        || path.starts_with("docker/")
         || path.starts_with("fuzz/")
-        || path.starts_with("local/")
         || path.starts_with(".claude/")
         || path.starts_with(".github/")
 }
@@ -541,6 +623,106 @@ mod tests {
             assert_eq!(impact.rust_scope, Scope::Workspace, "{trigger}");
             assert!(impact.verify_dictionaries, "{trigger}");
             assert!(impact.verify_pipelines, "{trigger}");
+        }
+    }
+
+    /// Run `git` in `dir`, isolated from the developer's own configuration
+    /// (a signing key would prompt for a passphrase).
+    fn git(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        assert!(
+            status.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+    }
+
+    #[test]
+    fn an_uncommitted_note_does_not_hide_the_commits_being_pushed() {
+        // `spec/21` §7.2.1.
+        let dir = std::env::temp_dir().join(format!("ihb-push-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "work"]);
+        std::fs::write(dir.join("a.rs"), "one").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "one"]);
+
+        // No remote: say so, rather than answer with a guess.
+        assert_eq!(collect_push_paths(&dir).unwrap(), None);
+
+        git(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        std::fs::write(dir.join("a.rs"), "two").unwrap();
+        std::fs::write(dir.join("b.rs"), "new").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "two"]);
+        std::fs::write(dir.join("note.md"), "untracked").unwrap();
+
+        let paths = collect_push_paths(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            paths,
+            Some(vec!["a.rs".into(), "b.rs".into(), "note.md".into()])
+        );
+    }
+
+    #[test]
+    fn every_crate_that_reads_a_local_fixture_is_selected_by_it() {
+        fn sources(dir: &Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    out.push(std::fs::read_to_string(&path).unwrap());
+                }
+            }
+        }
+        let crates = crate::workspace_root().unwrap().join("crates");
+        for entry in std::fs::read_dir(crates).unwrap() {
+            let dir = entry.unwrap().path();
+            if !dir.join("Cargo.toml").is_file() {
+                continue;
+            }
+            let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+            let mut texts = Vec::new();
+            sources(&dir, &mut texts);
+            for (prefix, readers) in LOCAL_READERS {
+                let needle = prefix.trim_end_matches('/');
+                if texts.iter().any(|text| text.contains(needle)) {
+                    assert!(
+                        readers.contains(&name.as_str()),
+                        "{name} mentions {prefix} but LOCAL_READERS does not list it"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compose_configuration_is_not_documentation() {
+        let graph = sample_graph();
+        for path in ["local/pims-hl7-server.env", "local/docker-compose.yml"] {
+            let impact = classify_paths(&[path.to_string()], &graph);
+            assert_eq!(
+                impact.rust_scope,
+                Scope::Packages(vec!["ihb-e2e".into()]),
+                "{path}"
+            );
         }
     }
 

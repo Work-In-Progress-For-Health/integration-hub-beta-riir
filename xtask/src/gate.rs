@@ -304,6 +304,8 @@ enum ChangedFilter {
     Auto,
     /// Diff explicitly against the named git revision.
     Base(String),
+    /// Everything a push would publish, plus uncommitted files (`spec/21` §7.2.1).
+    Push,
 }
 
 /// Top-level action for `cargo xtask gate`.
@@ -438,6 +440,23 @@ fn clean_path_value(raw_path: &OsStr) -> Result<std::ffi::OsString> {
     std::env::join_paths(kept).context("joining cleaned PATH")
 }
 
+/// The directory rustup installs its `cargo` proxy into, if it is there.
+fn rustup_bin() -> Option<PathBuf> {
+    let home = std::env::var_os("CARGO_HOME").map_or_else(
+        || std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")),
+        |home| Some(PathBuf::from(home)),
+    )?;
+    let bin = home.join("bin");
+    (bin.join("rustup").is_file() && bin.join("cargo").is_file()).then_some(bin)
+}
+
+/// Put `first` at the front of a `PATH`-formatted string.
+fn prefer_dir(raw_path: &OsStr, first: &Path) -> Result<std::ffi::OsString> {
+    let rest = std::env::split_paths(raw_path).filter(|dir| dir != first);
+    std::env::join_paths(std::iter::once(first.to_path_buf()).chain(rest))
+        .context("putting rustup first on PATH")
+}
+
 /// Apply clean-room wrapper sanitization (`spec/21` §2.5) unless `IHB_KEEP_CACHE=1`.
 // Called by sibling submodule `gate::impact` while `gate` remains private to `main`.
 #[allow(clippy::redundant_pub_crate)]
@@ -448,7 +467,13 @@ pub(super) fn apply_clean_room(command: &mut Command) {
     if let Some(raw_path) = std::env::var_os("PATH")
         && let Ok(cleaned) = clean_path_value(&raw_path)
     {
-        command.env("PATH", cleaned);
+        // Removing a shim can uncover a `cargo` that is not rustup's, such as
+        // Homebrew's. That one ignores `rust-toolchain.toml` and rejects
+        // `+1.98` (`spec/21` §2.5.1), so rustup's goes first.
+        let path = rustup_bin()
+            .and_then(|bin| prefer_dir(&cleaned, &bin).ok())
+            .unwrap_or(cleaned);
+        command.env("PATH", path);
     }
     command
         .env("RUSTC_WRAPPER", "")
@@ -626,7 +651,7 @@ fn run_pre_push(keep_going: bool, msrv_version: &str) -> Result<()> {
         PrePushMode::Smoke => Options {
             tier: Tier::Smoke,
             keep_going,
-            changed: ChangedFilter::Auto,
+            changed: ChangedFilter::Push,
             action: Action::Run,
         },
         PrePushMode::Gate => Options {
@@ -636,6 +661,14 @@ fn run_pre_push(keep_going: bool, msrv_version: &str) -> Result<()> {
             action: Action::Run,
         },
     };
+    if !head_and_clean()?.1 {
+        // The checks build the working tree. Say so: a commit that relies on
+        // an uncommitted edit passes here and fails for everyone else.
+        println!(
+            "pre-push: the working tree has uncommitted changes; they are checked together \
+             with the commits, so this does not prove the commits pass alone"
+        );
+    }
     run_with_options(&options, msrv_version)?;
     write_stamp(&stamp_path, &fingerprint)?;
     Ok(())
@@ -664,12 +697,17 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
 fn run_with_options(options: &Options, msrv_version: &str) -> Result<()> {
     let started = Instant::now();
     let mut plan = if options.tier == Tier::Smoke && options.changed != ChangedFilter::None {
-        let base_ref = match &options.changed {
-            ChangedFilter::Base(base) => Some(base.as_str()),
-            ChangedFilter::Auto | ChangedFilter::None => None,
-        };
         let root = crate::workspace_root()?;
-        let changed = impact::collect_changed_paths(&root, base_ref)?;
+        let changed = match &options.changed {
+            ChangedFilter::Base(base) => impact::collect_changed_paths(&root, Some(base))?,
+            ChangedFilter::Auto | ChangedFilter::None => {
+                impact::collect_changed_paths(&root, None)?
+            }
+            // No base to compare with: `Cargo.toml` selects everything.
+            ChangedFilter::Push => {
+                impact::collect_push_paths(&root)?.unwrap_or_else(|| vec!["Cargo.toml".to_string()])
+            }
+        };
         let graph = impact::WorkspaceGraph::from_workspace(&root)?;
         let impact = impact::classify_paths(&changed, &graph);
         let scope_label = match &impact.rust_scope {
@@ -793,7 +831,11 @@ fn write_record(
     if !clean {
         println!("working tree is dirty: the record says so and no status can be posted from it");
     }
-    let toolchain = Command::new("rustc").arg("--version").output().map_or_else(
+    // The compiler the steps used, not whichever is first on this PATH.
+    let mut rustc = Command::new("rustc");
+    rustc.arg("--version").current_dir(&root);
+    apply_clean_room(&mut rustc);
+    let toolchain = rustc.output().map_or_else(
         |_| "unknown".to_string(),
         |output| String::from_utf8_lossy(&output.stdout).trim().to_string(),
     );
@@ -1086,6 +1128,36 @@ mod tests {
         );
         let cleaned = clean_path_value(raw).unwrap();
         assert_eq!(cleaned, OsStr::new("/usr/bin:/bin"));
+    }
+
+    #[test]
+    fn rustup_comes_before_any_other_cargo() {
+        // `spec/21` §2.5.1.
+        let raw = OsStr::new("/opt/homebrew/bin:/Users/test/.cargo/bin:/bin");
+        assert_eq!(
+            prefer_dir(raw, Path::new("/Users/test/.cargo/bin")).unwrap(),
+            OsStr::new("/Users/test/.cargo/bin:/opt/homebrew/bin:/bin")
+        );
+    }
+
+    #[test]
+    fn the_build_image_uses_the_pinned_toolchain() {
+        // `spec/18` §2.5.1: the images are compiled by the compiler the gate ran.
+        let root = crate::workspace_root().unwrap();
+        let pinned = std::fs::read_to_string(root.join("rust-toolchain.toml")).unwrap();
+        let channel = pinned
+            .lines()
+            .find_map(|line| line.strip_prefix("channel = "))
+            .unwrap()
+            .trim_matches('"')
+            .to_string();
+        let dockerfile = std::fs::read_to_string(root.join("docker/Dockerfile")).unwrap();
+        assert!(
+            dockerfile.contains(&format!(
+                "FROM docker.io/library/rust:{channel}-bookworm AS build"
+            )),
+            "docker/Dockerfile does not build with {channel}"
+        );
     }
 
     #[test]

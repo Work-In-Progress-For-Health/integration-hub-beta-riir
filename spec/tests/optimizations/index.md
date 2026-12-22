@@ -62,7 +62,7 @@ Unlike full `gate` (Tier 1), `smoke` skips integration/binary tests, doctests, `
 
 - **Docs/non-build paths (`docs-only` scope, `Scope::None`):** Pure edits to `spec/`, `docs/`, `agents/`, `skills/`, `llms.txt`, `llms.json`, `tasks.md`, `plan.md`, `README.md`, `Makefile`, etc. run `0` Cargo compile/test steps because no Cargo build or test reads them.
 - **Crate edits (`crates` scope, `Scope::Packages`):** Edits inside `crates/<name>/...` select `<name>` plus all transitive reverse-dependent workspace crates via `-p <crate>...` on `clippy` and `test-smoke`, plus `verify-dictionaries` when `ihb-validation` changes and `verify-pipelines` when a crate's `Cargo.toml` / `src/main.rs` or `pipeline-ado/` changes.
-- **Targeted fixture and hook edits:** `.github/workflows/gate.yml` or `.githooks/*` select `xtask`; `local/ServiceBusEmulatorConfig.json` selects `buswatch`; `local/sql/*` selects `db-sender`, `message-replay-job`, and `ihb-sql`; `local/sample_messages/*` selects `rest-server` (each plus transitive reverse dependents).
+- **Targeted fixture and hook edits:** `.github/workflows/gate.yml` or `.githooks/*` select `xtask`; `docker/*` selects `xtask`; each part of `local/` selects the crates that read it (`LOCAL_READERS` in `xtask/src/gate/impact.rs`, which a test holds to the sources), and any other `local/` file, such as an `.env`, selects `ihb-e2e` (each plus transitive reverse dependents).
 - **Workspace/root triggers (`workspace` scope, `Scope::Workspace`):** Edits to `xtask/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`, `deny.toml`, `.config/nextest.toml`, or `.cargo/` escalate to full workspace checks plus `verify-dictionaries` and `verify-pipelines`.
 
 ### 3.3 Clean-Room Compiler-Cache Wrapper Sanitization
@@ -80,7 +80,7 @@ In `xtask/src/gate.rs`, spawned `cargo` commands clear ambient `RUSTC_WRAPPER`, 
 
 `.githooks/pre-push` calls `exec cargo xtask gate --pre-push`, controlled by environment variables:
 
-- `IHB_PRE_PUSH_MODE=smoke|gate|off` (default `smoke`): selects `--tier smoke --changed` (fast local push check), full Tier 1 `gate`, or skip (`off`).
+- `IHB_PRE_PUSH_MODE=smoke|gate|off` (default `smoke`): selects `--tier smoke` scoped to what the push publishes plus uncommitted files ([spec/21](../../21-local-ci.md) §7.2.1), full Tier 1 `gate`, or skip (`off`).
 - `IHB_PRE_PUSH_NO_CACHE=1`: bypasses stamp deduplication and forces re-execution.
 
 A fingerprint computed via `git hash-object --stdin` over `mode`, `HEAD`, `IHB_KEEP_CACHE`, `IHB_NEXTEST`, `git status --porcelain`, and `git diff HEAD` is stored in `target/gate/pre-push.stamp` (overridable via `IHB_PRE_PUSH_STAMP`). Repeated pushes on identical tree state print a cache hit and exit `0` immediately.

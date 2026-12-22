@@ -4,4 +4,9 @@
 # the toolchain's `llvm-tools` component supports.
 set -eu
 cd "$(dirname "$0")/.."
+# rustup's cargo first: another one on PATH (Homebrew's) ignores
+# `rust-toolchain.toml`, rejects `+1.98` and has no `llvm-tools`
+# (`spec/21-local-ci.md` §2.5.1).
+rustup_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+[ -x "$rustup_bin/rustup" ] && PATH="$rustup_bin:$PATH" && export PATH
 cargo llvm-cov nextest --workspace --summary-only "$@"

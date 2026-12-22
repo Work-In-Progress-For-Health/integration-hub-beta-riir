@@ -78,6 +78,14 @@ compiler-cache wrapper shim directories (such as `kache` and `sccache`) on
 `PATH` are stripped so ambient wrappers do not interfere with timings or
 locking. Set `IHB_KEEP_CACHE=1` to keep an ambient wrapper active.
 
+§2.5.1 **rustup's `cargo` MUST come first on that `PATH`**, when it is
+installed. Removing a shim can uncover another `cargo`: Homebrew's ignores
+`rust-toolchain.toml`, so the gate silently used a compiler nobody pinned, and
+it rejects `+1.98`, so the MSRV step failed with `no such command`. It also has
+no `llvm-tools`, which broke `make test-coverage`; the scripts in `bin/` follow
+the same rule. Found on 2026-12-22. The record (§3.1) names the compiler found
+on this `PATH`, not on the caller's.
+
 ## §3 The evidence of a run
 
 §3.1 Every run of tier 1 or above MUST write
@@ -114,6 +122,11 @@ verify-pipelines`.
 §4.3 Hosted workflows SHOULD run on pull requests and pushes to the default
 branch, not on every push to every branch, once the local record exists: the
 local gate has already run on the commit the developer is pushing.
+
+§4.4 A third-party action MUST be pinned to a commit, with its version in a
+comment. A tag can be moved to different code by whoever controls it. Workflows
+MUST ask for `contents: read` only, and MUST NOT leave the checkout credential
+behind. `.github/dependabot.yml` proposes the updates.
 
 ## §5 Self-hosted runners
 
@@ -170,6 +183,15 @@ via a `git hash-object --stdin` fingerprint stored in
 `target/gate/pre-push.stamp` (overridable via `IHB_PRE_PUSH_STAMP`;
 `IHB_PRE_PUSH_NO_CACHE=1` disables the stamp cache).
 
+§7.2.1 **The pre-push scope is what the push publishes**: every file changed since
+the merge base with the branch's upstream (or `origin/main` for a new branch),
+together with any uncommitted file. With no base to compare with, it is the
+whole workspace. It MUST NOT be the uncommitted files alone, which is what
+`--changed` means to a developer iterating: on 2026-12-22 a commit that did not
+parse passed the hook, and was stamped as passed, because an untracked `.md` file
+was present. The checks build the working tree, so with uncommitted changes the
+hook says that it does not prove the commits pass alone.
+
 §7.3 `git push --no-verify` remains available. The consequence is that no
 `local/gate` status exists for that commit (§3), which is visible, rather than
 the hook pretending to be a barrier it is not.
@@ -214,6 +236,13 @@ runner, not the gate, and §6's helpers are not yet written (P10.x).
 §8.3 One hosted `gate` run (24 August 2026) ran for 21,616 seconds before it
 was cancelled. A hosted job SHOULD have a `timeout-minutes` well under the
 default, so a hang costs minutes rather than six hours.
+
+§8.4 **The Azure DevOps gate could not start.** Its Rust install step appended
+to `$GITHUB_PATH` under `set -u`. Azure DevOps does not set that variable, and an
+unset one ends the shell whatever `|| true` says. Found on 2026-12-22 by running
+the lines in Bash, and removed: the `##vso[task.prependpath]` line beside it is the
+Azure one. **Not verified** in a hosted Azure DevOps run. Its optional emulator
+step now calls `cargo xtask stack up` and tier 2 (§6), like the hosted workflow.
 
 ## §9 Tests
 
