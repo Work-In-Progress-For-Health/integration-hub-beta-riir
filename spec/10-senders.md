@@ -750,8 +750,8 @@ GET   {Content-Location}           until 200 + OperationOutcome
 | body is not a `Bundle` of `type=message`, or not UTF-8 | | dead-letter without a request, reason `InvalidFhirBundle` |
 
 A dead-letter description is at most 1000 characters; a detail taken from
-an `OperationOutcome` is at most 500 (`severity/code: details.text`, else
-`diagnostics`, joined by `; `).
+an `OperationOutcome` is at most 500 (`severity/code` for each issue, joined
+by `; `, allow-listed per §8.6).
 
 §8.3 **Authentication**, one mechanism per environment (`FHIR_AUTH_MODE`,
 default `api_key`):
@@ -775,7 +775,9 @@ with `FHIR_ALLOW_INSECURE_HTTP=true` (exactly that word), for local mocks.
 path-absolute or relative) MUST have the endpoint's scheme and host and
 port, because the credentials are sent to it; otherwise `Permanent`
 (`Status URL origin differs from the configured endpoint`) **before** any
-request is made to it. (d) A response is read to at most 1 MiB. (e) Every
+request is made to it. A scheme's default port is the same origin whether
+written or not (`https://h` and `https://h:443`); refusing that spelling
+dead-lettered a Bundle that Promptly had accepted. (d) A response is read to at most 1 MiB. (e) Every
 request is bounded by `FHIR_TIMEOUT_SECONDS`, shortened to what remains of
 the polling deadline.
 
@@ -800,6 +802,8 @@ deliberate deviation (`AGENTS.md`: patient data never reaches a log). The
 letter is restricted strictly to allow-listed FHIR `issue.severity` and
 `issue.code` tokens (`unknown` for unrecognised tokens), and NEVER includes
 `details.text`, `diagnostics`, non-`OperationOutcome` JSON, or raw response text.
+The `X-Progress` header of a `202` is free text too and is never recorded
+(deviation: upstream puts it in the polling timeout's message).
 
 §8.7 **Configuration.**
 

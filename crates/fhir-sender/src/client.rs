@@ -225,10 +225,11 @@ impl<T: Transport, C: Clock> FhirClient<T, C> {
                 .min(self.settings.max_retry_after_seconds);
             // A moment that cannot be computed is past the deadline (RCA-FLT-2).
             if float::add(self.clock.now(), delay).is_none_or(|at| at > deadline) {
+                // §8.6 — not the `X-Progress` header: it is free text from
+                // the receiver, and this reaches a log and an event.
                 return Err(DeliveryError::Transient(format!(
-                    "Processing not complete after {:.0}s (X-Progress: {})",
-                    self.settings.poll_timeout_seconds,
-                    response.header("x-progress").unwrap_or("n/a")
+                    "Processing not complete after {:.0}s",
+                    self.settings.poll_timeout_seconds
                 )));
             }
             tracing::debug!(
@@ -545,16 +546,26 @@ fn summarise_outcome(response: &Response) -> String {
     summary.chars().take(MAX_DETAIL_LENGTH).collect()
 }
 
-/// `scheme://authority`, lower-cased. Empty when the URL has neither.
+/// `scheme://authority`, lower-cased and without the scheme's default port,
+/// so two spellings of one origin compare equal (`spec/10-senders.md`
+/// §8.4(c)). Empty when the URL has neither.
 fn origin(url: &str) -> String {
     url.split_once("://")
         .map_or_else(String::new, |(scheme, rest)| {
-            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-            format!(
-                "{}://{}",
-                scheme.to_ascii_lowercase(),
-                authority.to_ascii_lowercase()
-            )
+            let scheme = scheme.to_ascii_lowercase();
+            let authority = rest
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            // A suffix match is safe for IPv6: a literal ends in `]`.
+            let default_port = match scheme.as_str() {
+                "https" => ":443",
+                "http" => ":80",
+                _ => "",
+            };
+            let host = authority.strip_suffix(default_port).unwrap_or(&authority);
+            format!("{scheme}://{host}")
         })
 }
 
@@ -923,12 +934,16 @@ mod tests {
     #[tokio::test]
     async fn polling_past_the_timeout_is_transient() {
         // Retry-After 50 against a 120 s timeout: waits at 0 and 50, and at
-        // 100 the next wait would pass the deadline.
+        // 100 the next wait would pass the deadline. The error is compared
+        // whole, so the header's text is shown not to be in it (§8.6).
         let mut script = vec![reply(202, &[("Content-Location", "/s")], "")];
         for _ in 0..4 {
             script.push(reply(
                 202,
-                &[("X-Progress", "queued"), ("Retry-After", "50")],
+                &[
+                    ("X-Progress", "bundle for NEEDLE9999"),
+                    ("Retry-After", "50"),
+                ],
                 "",
             ));
         }
@@ -936,9 +951,7 @@ mod tests {
         let error = c.send_bundle("{}").await.unwrap_err();
         assert_eq!(
             error,
-            DeliveryError::Transient(
-                "Processing not complete after 120s (X-Progress: queued)".into()
-            )
+            DeliveryError::Transient("Processing not complete after 120s".into())
         );
     }
 
@@ -1022,6 +1035,25 @@ mod tests {
         assert_eq!(join_url(base, "https://o/s"), "https://o/s");
         assert_eq!(join_url(base, "//o/s"), "https://o/s");
         assert_eq!(origin("HTTPS://Host.Example/a"), "https://host.example");
+
+        // §8.4(c) — the default port is the same origin, spelled out.
+        for (one, other) in [
+            ("https://h.example/a", "https://h.example:443/b"),
+            ("http://h.example/a", "http://h.example:80/b"),
+            ("https://[::1]/a", "https://[::1]:443/b"),
+        ] {
+            assert_eq!(origin(one), origin(other), "{one}");
+        }
+        // The other scheme's default is not a default.
+        for (one, other) in [
+            ("https://h.example/a", "https://h.example:80/b"),
+            ("https://h.example/a", "https://h.example:8443/b"),
+            ("https://h.example/a", "http://h.example/b"),
+            ("https://h.example/a", "http://h.example:443/b"),
+            ("https://[::1]/a", "https://[::1:443]/b"),
+        ] {
+            assert_ne!(origin(one), origin(other), "{one}");
+        }
     }
 
     #[test]
