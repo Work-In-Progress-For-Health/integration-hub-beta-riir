@@ -415,20 +415,14 @@ impl Observatory for LiveObservatory {
 
         let rows = self.rows_or_none("alarm 3", &query).await?;
 
-        // A workflow absent from the result had **no failures**, which is
-        // zero and healthy. The absence is the answer, so this map is
-        // returned as-is and the caller defaults a missing key to 0.
-        Some(
-            rows.iter()
-                .filter_map(|row| {
-                    let workflow_id = logs::text(row, "workflow_id")?;
-                    // A missing or malformed `Total` is unknown, so the row is
-                    // left out, not counted as zero (RCA-P-3).
-                    let total = logs::count(row, "Total")?;
-                    Some((workflow_id, total))
-                })
-                .collect(),
-        )
+        let counts = failure_totals(&rows);
+        if counts.is_none() {
+            tracing::warn!(
+                query = "alarm 3",
+                "the answer holds a row with no usable count, so it is unknown"
+            );
+        }
+        counts
     }
 
     fn is_configured(&self) -> bool {
@@ -472,6 +466,18 @@ fn event_from(row: &logs::Row) -> MessageEvent {
             .and_then(serde_json::Value::as_str)
             .map(ToString::to_string),
     }
+}
+
+/// Read the failures per workflow out of query rows.
+///
+/// A workflow absent from the result had **no failures**, which is zero and
+/// healthy: the absence is the answer. So a row that cannot be read makes the
+/// whole answer unknown (`None`) and is not left out, which would report its
+/// flow healthy (§4.5.1).
+fn failure_totals(rows: &[logs::Row]) -> Option<BTreeMap<String, u64>> {
+    rows.iter()
+        .map(|row| Some((logs::text(row, "workflow_id")?, logs::count(row, "Total")?)))
+        .collect()
 }
 
 /// Read a `workflow_id` → timestamp map out of query rows.
@@ -702,6 +708,31 @@ mod tests {
 
         assert!(event.timestamp.is_empty());
         assert!(event.payload.is_none());
+    }
+
+    #[test]
+    fn a_failure_count_that_cannot_be_read_is_unknown_and_not_zero() {
+        // §4.5.1 — an absent workflow is a healthy one, so a bad row must
+        // not become an absence.
+        let row = |total: serde_json::Value| {
+            logs::Row::from([
+                ("workflow_id".to_string(), serde_json::json!("phw-to-mpi")),
+                ("Total".to_string(), total),
+            ])
+        };
+
+        assert_eq!(failure_totals(&[]), Some(BTreeMap::new()));
+        assert_eq!(
+            failure_totals(&[row(serde_json::json!(4))]),
+            Some(BTreeMap::from([("phw-to-mpi".to_string(), 4)]))
+        );
+        for bad in [
+            serde_json::json!(null),
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+        ] {
+            assert_eq!(failure_totals(&[row(bad.clone())]), None, "{bad}");
+        }
     }
 
     #[test]

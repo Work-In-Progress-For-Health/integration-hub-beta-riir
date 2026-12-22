@@ -42,8 +42,9 @@ pub fn query_url(workspace_id: &str) -> String {
 ///
 /// # Errors
 ///
-/// [`HttpError`]. §4.5 makes a failure **no data** rather than an error for
-/// the caller, so alarm rules report `unknown` rather than `healthy`.
+/// [`HttpError`], a partial answer included (§4.5.1). §4.5 makes a failure
+/// **no data** rather than an error for the caller, so alarm rules report
+/// `unknown` rather than `healthy`.
 pub async fn query(
     client: &HttpsClient,
     token: &str,
@@ -55,26 +56,60 @@ pub async fn query(
         .post_json(&query_url(workspace_id), Some(token), body)
         .await?;
 
-    Ok(parse(&document))
+    parse(&document)
 }
 
 /// Turn a Log Analytics response into rows keyed by column name.
 ///
 /// Split out so every shape below can be tested against a captured
 /// response rather than a live workspace.
-#[must_use]
-pub fn parse(document: &serde_json::Value) -> Vec<Row> {
-    let Some(tables) = document.get("tables").and_then(serde_json::Value::as_array) else {
-        return Vec::new();
+///
+/// # Errors
+///
+/// [`HttpError::Body`] when the answer is partial or is not a whole table
+/// (`spec/15-dashboard.md` §4.5.1). Not an empty list: Alarm 3 reads "no row
+/// for this workflow" as "no failures", so a query that timed out would
+/// report every flow healthy.
+///
+/// # Examples
+///
+/// ```
+/// use dashboard::azure::logs::parse;
+///
+/// let complete = serde_json::json!({"tables": [{"columns": [{"name": "n"}], "rows": []}]});
+/// assert!(parse(&complete).unwrap().is_empty(), "it ran, and found nothing");
+///
+/// let partial = serde_json::json!({
+///     "error": {"code": "PartialError"},
+///     "tables": [{"columns": [{"name": "n"}], "rows": []}]
+/// });
+/// assert!(parse(&partial).is_err(), "it did not finish");
+/// ```
+pub fn parse(document: &serde_json::Value) -> Result<Vec<Row>, HttpError> {
+    let malformed = |what: &str| HttpError::Body(format!("the query answer {what}"));
+
+    if let Some(error) = document.get("error").filter(|error| !error.is_null()) {
+        // The code only: the message can quote the query (§4.5.1). Sanitised
+        // because it goes into a log line.
+        let code = error
+            .get("code")
+            .and_then(serde_json::Value::as_str)
+            .map_or_else(String::new, crate::kql::identifier);
+        return Err(malformed(&format!("is partial: {code}")));
+    }
+
+    let array = |value: &serde_json::Value, name: &str| {
+        value
+            .get(name)
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .ok_or_else(|| malformed(&format!("has no {name}")))
     };
 
     let mut out = Vec::new();
 
-    for table in tables {
-        let Some(columns) = table.get("columns").and_then(serde_json::Value::as_array) else {
-            continue;
-        };
-        let names: Vec<String> = columns
+    for table in array(document, "tables")? {
+        let names: Vec<String> = array(&table, "columns")?
             .iter()
             .map(|column| {
                 column
@@ -85,22 +120,15 @@ pub fn parse(document: &serde_json::Value) -> Vec<Row> {
             })
             .collect();
 
-        let Some(rows) = table.get("rows").and_then(serde_json::Value::as_array) else {
-            continue;
-        };
-
-        for row in rows {
-            let Some(values) = row.as_array() else {
-                continue;
-            };
-
-            // `zip` stops at the shorter of the two. A row with more values
-            // than the table has columns is a response we do not understand,
-            // and taking the first N by position would silently mislabel
-            // every one of them.
-            if values.len() != names.len() {
-                continue;
-            }
+        for row in array(&table, "rows")? {
+            // `zip` stops at the shorter of the two. A row that does not
+            // match the columns is a response we do not understand: taking
+            // the first N by position would mislabel every one of them, and
+            // leaving the row out would read as "nothing happened".
+            let values = row
+                .as_array()
+                .filter(|values| values.len() == names.len())
+                .ok_or_else(|| malformed("has a row that does not match its columns"))?;
 
             out.push(
                 names
@@ -112,7 +140,7 @@ pub fn parse(document: &serde_json::Value) -> Vec<Row> {
         }
     }
 
-    out
+    Ok(out)
 }
 
 /// A row's value as text.
@@ -207,7 +235,7 @@ mod tests {
         // THE thing this module is for. A row is a positional array, so
         // pairing it wrongly puts a timestamp in a workflow id with no
         // error anywhere.
-        let rows = parse(&response());
+        let rows = parse(&response()).unwrap();
 
         assert_eq!(rows.len(), 2);
         assert_eq!(text(&rows[0], "workflow_id").as_deref(), Some("phw-to-mpi"));
@@ -222,24 +250,24 @@ mod tests {
     }
 
     #[test]
-    fn a_row_whose_width_does_not_match_is_dropped() {
-        // Taking the first N values by position would mislabel every one
-        // of them, and nothing downstream could tell.
-        let document = serde_json::json!({
-            "tables": [{
-                "columns": [{"name": "a"}, {"name": "b"}],
-                "rows": [
-                    ["1", "2"],
-                    ["1"],
-                    ["1", "2", "3"]
-                ]
-            }]
-        });
+    fn a_row_whose_width_does_not_match_fails_the_answer() {
+        // §4.5.1. Taking the first N values by position would mislabel
+        // every one of them, and dropping the row would read as "no
+        // failures" to Alarm 3.
+        for row in [
+            serde_json::json!(["1"]),
+            serde_json::json!(["1", "2", "3"]),
+            serde_json::json!("not a row"),
+        ] {
+            let document = serde_json::json!({
+                "tables": [{
+                    "columns": [{"name": "a"}, {"name": "b"}],
+                    "rows": [["1", "2"], row]
+                }]
+            });
 
-        let rows = parse(&document);
-
-        assert_eq!(rows.len(), 1, "only the row that matches the columns");
-        assert_eq!(text(&rows[0], "a").as_deref(), Some("1"));
+            assert!(parse(&document).is_err(), "{document}");
+        }
     }
 
     #[test]
@@ -253,24 +281,49 @@ mod tests {
             ]
         });
 
-        assert_eq!(parse(&document).len(), 2);
+        assert_eq!(parse(&document).unwrap().len(), 2);
     }
 
     #[test]
-    fn an_unexpected_response_is_no_rows_rather_than_a_panic() {
-        // §4.5 — a partial or failed query is **no data**. Every one of
-        // these is a real thing Log Analytics or a proxy can return.
+    fn an_incomplete_answer_is_an_error_and_not_an_empty_result() {
+        // §4.5 and §4.5.1 — a partial or failed query is **no data**, which
+        // is not the same as no rows. Every one of these is a real thing
+        // Log Analytics or a proxy can return with a `200`.
         for document in [
             serde_json::json!({}),
             serde_json::json!({"error": {"code": "BadArgumentError"}}),
+            serde_json::json!({
+                "error": {"code": "PartialError", "message": "timed out"},
+                "tables": [{"columns": [{"name": "workflow_id"}], "rows": []}]
+            }),
             serde_json::json!({"tables": "not an array"}),
             serde_json::json!({"tables": [{"rows": [["x"]]}]}),
             serde_json::json!({"tables": [{"columns": [{"name": "a"}]}]}),
             serde_json::json!({"tables": [{"columns": [{"name": "a"}], "rows": "no"}]}),
             serde_json::Value::Null,
         ] {
-            assert!(parse(&document).is_empty(), "{document}");
+            assert!(parse(&document).is_err(), "{document}");
         }
+
+        // The other side: a query that ran and found nothing.
+        let empty = serde_json::json!({
+            "error": null,
+            "tables": [{"columns": [{"name": "a"}], "rows": []}]
+        });
+        assert_eq!(parse(&empty).unwrap(), Vec::<Row>::new());
+    }
+
+    #[test]
+    fn a_partial_answer_names_its_code_and_not_its_message() {
+        // §4.5.1 — the message can quote the query.
+        let error = parse(&serde_json::json!({
+            "error": {"code": "PartialError", "message": "near 'phw-to-mpi'"}
+        }))
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("PartialError"), "{error}");
+        assert!(!error.contains("phw-to-mpi"), "{error}");
     }
 
     #[test]
@@ -284,7 +337,7 @@ mod tests {
             }]
         });
 
-        let rows = parse(&document);
+        let rows = parse(&document).unwrap();
 
         assert_eq!(rows.len(), 1);
         assert_eq!(text(&rows[0], "a").as_deref(), Some("1"));
@@ -301,7 +354,7 @@ mod tests {
                 "rows": [[42, "42", null]]
             }]
         });
-        let rows = parse(&document);
+        let rows = parse(&document).unwrap();
         let row = &rows[0];
 
         assert_eq!(number(row, "n"), Some(42.0));
@@ -324,7 +377,7 @@ mod tests {
         let document = serde_json::json!({
             "tables": [{"columns": [{"name": "Total"}], "rows": [[0]]}]
         });
-        let rows = parse(&document);
+        let rows = parse(&document).unwrap();
 
         assert_eq!(number(&rows[0], "Total"), Some(0.0));
     }

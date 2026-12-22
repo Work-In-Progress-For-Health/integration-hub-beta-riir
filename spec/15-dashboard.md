@@ -253,6 +253,21 @@ data**, not as an error: §4.2 and §1.2. Alarm rules then report `unknown`
 rather than `healthy`, so a broken query never reads as "everything is
 fine".
 
+§4.5.1 **"No data" is not "no rows".** Log Analytics answers a query that ran
+out of time or memory with `200`, an `error` object and whatever tables it
+had. An answer counts as **failed**, and is logged, when it carries a non-null
+`error`, has no `tables` array, or holds a table without columns, without
+rows, or with a row whose width is not the column count. Only a complete
+answer may have zero rows. The log carries the error's code and not its
+message, which can quote the query.
+
+This matters most to Alarm 3, where a workflow with no row had no failures
+(§5.5.2) and is `healthy`. Found by audit on 2026-12-22: a `PartialError` with
+an empty table parsed as an empty result, so a query that timed out reported
+every flow healthy. For the same reason a failure count that is missing or
+not a whole number makes the **whole** answer unknown; it used to leave its
+row out, and an absent row is zero.
+
 ### §4.6 Endpoints and API versions
 
 The Python reaches Azure through the Azure SDK, so the URLs and API
@@ -622,7 +637,7 @@ is not expired and a pause is not purged; an ACS back-off that cannot be
 computed **gives up** instead of inventing a ceiling; a token that lives no
 longer than its refresh margin is usable for zero time (§4.6.3), and a
 lifetime `Instant` cannot hold is an invalid response; a KQL `Total` that is
-missing or not a whole number leaves its row out (never `0`). **Rejections that
+missing or not a whole number makes the answer unknown (never `0`: §4.5.1). **Rejections that
 used to be substitutions** are now errors: `page`, `per_page` (§10.3.5) and
 `hours` (§2.3.3) are refused with a `400`; the network test's attempt count is
 `NonZeroUsize`, so `0` cannot be written down and is never read as 1 (§10.4.1).
