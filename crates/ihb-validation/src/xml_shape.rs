@@ -176,7 +176,7 @@ impl Walk {
                 Level::Component => {
                     self.parts(part, &format!("{location}.{number}"), Level::Subcomponent)?;
                 }
-                Level::Subcomponent if !part.children.is_empty() => {
+                Level::Subcomponent if first_part(part).is_none() => {
                     return refuse(format!(
                         "{location}.{number} carries elements below a subcomponent"
                     ));
@@ -195,6 +195,43 @@ impl Walk {
                 Ok(())
             }
             None => refuse("the document asks for more positions than a message may have"),
+        }
+    }
+}
+
+/// The text of an element, or of its first part when that is all it has.
+///
+/// `None` when it has any other part: ER7 has nowhere to put one.
+fn first_part(node: &Element) -> Option<&str> {
+    match node.children.as_slice() {
+        [] => Some(&node.text),
+        [only] if !has_text(node) => {
+            let (_, digits) = only.local_name().rsplit_once('.')?;
+            (position(digits) == Some(1)).then(|| first_part(only))?
+        }
+        _ => None,
+    }
+}
+
+/// Give each subcomponent the text of its first part.
+///
+/// v2.xml nests deeper than ER7 can: a date range inside an address is
+/// `XAD.12`, `DR.1`, `TS.1`. ER7 stops at the subcomponent, which is then the
+/// first part's value, but the converter drops everything below it
+/// (`spec/06-validation.md` §5.10.4). Call after [`check`], which refuses a
+/// subcomponent with any part but the first.
+pub fn fold(node: &mut Element) {
+    for child in &mut node.children {
+        if child.local_name().contains('.') {
+            fold(child);
+            continue;
+        }
+        let components = child.children.iter_mut().flat_map(|f| &mut f.children);
+        for subcomponent in components.flat_map(|c| &mut c.children) {
+            if let Some(text) = first_part(subcomponent).map(ToString::to_string) {
+                subcomponent.text = text;
+                subcomponent.children.clear();
+            }
         }
     }
 }
@@ -358,13 +395,31 @@ mod tests {
             "text<PID><PID.8>M</PID.8></PID>",
             "<ADT_A05.X>text</ADT_A05.X>",
             // Below a subcomponent.
-            "<PID><PID.5><XPN.1><FN.1><X.1>S</X.1></FN.1></XPN.1></PID.5></PID>",
+            "<PID><PID.5><XPN.1><FN.1><X.2>S</X.2></FN.1></XPN.1></PID.5></PID>",
+            "<PID><PID.5><XPN.1><FN.1>S<X.1>T</X.1></FN.1></XPN.1></PID.5></PID>",
             // Not a segment.
             "<Patient><Patient.1>x</Patient.1></Patient>",
             "<pid><pid.8>M</pid.8></pid>",
         ] {
             assert!(convert(body).is_err(), "{body} gave {:?}", convert(body));
         }
+    }
+
+    #[test]
+    fn a_date_inside_a_range_inside_a_name_is_kept() {
+        // `spec/06-validation.md` §5.10.4. The LIMS payload has these
+        // elements in every name and address, empty in the sample; filled in,
+        // the converter dropped the dates.
+        let range = "<PID><PID.5><XPN.1><FN.1>S</FN.1></XPN.1><XPN.10>\
+                     <DR.1><TS.1>20240101</TS.1></DR.1><DR.2><TS.1>20241231</TS.1></DR.2>\
+                     </XPN.10></PID.5></PID>";
+        assert_eq!(
+            convert(range).as_deref(),
+            Ok("PID|||||S^^^^^^^^^20240101&20241231")
+        );
+        // ER7 has nowhere to put the precision.
+        let second = range.replace("</TS.1></DR.1>", "</TS.1><TS.2>D</TS.2></DR.1>");
+        assert!(convert(&second).is_err());
     }
 
     #[test]

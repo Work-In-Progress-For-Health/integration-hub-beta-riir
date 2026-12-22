@@ -152,8 +152,9 @@ pub fn xml_to_er7(xml: &str) -> Result<String, ValidationError> {
     let normalised = drop_empty_elements_repeatedly(xml);
     // `parse_single`, so that anything after the document is refused rather
     // than ignored (`spec/06-validation.md` §5.10.5).
-    let root = parse_single(&normalised).map_err(|error| malformed(&error))?;
+    let mut root = parse_single(&normalised).map_err(|error| malformed(&error))?;
     crate::xml_shape::check(&root)?;
+    crate::xml_shape::fold(&mut root);
     let message = reconstruct(&root).map_err(|error| match error {
         Hl7Error::Xml(error) => malformed(&error),
         other => ValidationError::xml(other),

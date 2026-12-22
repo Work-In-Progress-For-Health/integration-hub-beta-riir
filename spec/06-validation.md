@@ -405,7 +405,10 @@ data-type names among one element's children are the same. `n` is decimal, 1 to
 §5.10.3 A field MAY repeat (§5.3). A component or subcomponent position MUST NOT.
 
 §5.10.4 Text other than white space appears only in an element with no element
-children, and only at or below a field. Nothing is nested below a subcomponent.
+children, and only at or below a field. Below a subcomponent there is at most
+its first part, whose text is then the subcomponent's: v2.xml nests deeper than
+ER7 can (`XAD.12`, `DR.1`, `TS.1`, in every LIMS address), and the converter
+dropped the date there. Any other part there is refused.
 
 §5.10.5 Nothing but comments and processing instructions follows the root.
 
