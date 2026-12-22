@@ -179,7 +179,14 @@ missing message control id renders as empty.
 
 §5.4 A fault string MUST NOT contain a field value; §3.1's schema-validation
 fault carries the reason and path from
-[`06-validation.md`](06-validation.md) §3.3.3 and nothing more.
+[`06-validation.md`](06-validation.md) §3.3.3 and nothing more. The two
+exceptions are §3.1's own: the structure and the authority, which the sender
+chose and operators match on.
+
+§5.5 The conversion of step 10 refuses a payload that does not convert exactly
+([`06-validation.md`](06-validation.md) §5.10): an element whose name gives no
+position, one position twice, text beside elements. The Python moved or dropped
+such a value and answered 200.
 
 ---
 

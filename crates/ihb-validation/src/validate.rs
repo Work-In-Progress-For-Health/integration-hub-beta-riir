@@ -5,6 +5,7 @@
 use hl7_2::validate::Kind;
 use hl7_2::{Message, Options, Severity};
 
+use crate::codes;
 use crate::convert;
 use crate::error::ValidationError;
 use crate::flow::Flow;
@@ -125,7 +126,7 @@ pub fn validate_and_convert_parsed(
     if !flow.has_structure(&resolved.structure_id) {
         return Err(ValidationError::NoSchema {
             flow: flow.as_str().to_string(),
-            structure: resolved.structure_id,
+            structure: codes::structure(&resolved.structure_id).to_string(),
             available: available(flow),
         });
     }
@@ -233,7 +234,7 @@ pub fn validate_standard_parsed(message: &Message, version: &str) -> Result<(), 
 
     if !declared.is_empty() && declared != version {
         return Err(ValidationError::VersionMismatch {
-            actual: declared,
+            actual: codes::version(&declared).to_string(),
             requested: version.to_string(),
         });
     }
@@ -244,7 +245,7 @@ pub fn validate_standard_parsed(message: &Message, version: &str) -> Result<(), 
         .map_or(Ok(()), |first| {
             Err(ValidationError::Standard {
                 version: version.to_string(),
-                reason: first.detail,
+                reason: described(first).1,
             })
         })
 }
@@ -275,10 +276,32 @@ fn check(er7: &str, flow: Flow) -> Option<ValidationError> {
         Err(error) => return Some(error),
     };
 
-    errors_of(&message)
-        .into_iter()
-        .next()
-        .map(|first| ValidationError::schema(first.path, first.detail))
+    errors_of(&message).into_iter().next().map(|first| {
+        let (path, reason) = described(first);
+        ValidationError::schema(path, reason)
+    })
+}
+
+/// A diagnostic's path and detail, with nothing of the message in either.
+///
+/// Of the kinds that count (see [`counts_against_a_flow_schema`]) only
+/// `SegmentUnknown` takes its text from the message: it names the segment. A
+/// line that is not a segment at all, such as the second line of a wrapped
+/// address, has a "name" as well, and it is whatever came before the first
+/// field separator (`spec/06-validation.md` §8.2a).
+fn described(diagnostic: hl7_2::Diagnostic) -> (String, String) {
+    if diagnostic.kind == Kind::SegmentUnknown
+        && !diagnostic
+            .path
+            .rsplit_once('[')
+            .is_some_and(|(name, _)| codes::is_segment(name))
+    {
+        return (
+            codes::UNRECOGNISED.to_string(),
+            "the message carries a segment whose name is not a segment code".to_string(),
+        );
+    }
+    (diagnostic.path, diagnostic.detail)
 }
 
 /// The `Error`-severity diagnostics that count against a message.
@@ -345,7 +368,7 @@ fn check_version_supported(version: &str) -> Result<(), ValidationError> {
         Ok(())
     } else {
         Err(ValidationError::UnsupportedVersion {
-            version: version.to_string(),
+            version: codes::version(version).to_string(),
             supported: SUPPORTED_VERSIONS.join(", "),
         })
     }

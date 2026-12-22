@@ -5,8 +5,9 @@
 //! This module is where `spec/index.md` §0.8 is enforced by the type system
 //! rather than by care. Every variant below carries a **structural
 //! location** — a path, a segment name, a structure id — and a **reason**.
-//! None of them can hold a field value, because none of them has anywhere
-//! to put one.
+//! The segment names, structures and versions are text the sender wrote, so
+//! each goes through [`codes`](crate::codes) first: a name is quoted only when
+//! it has the shape of the code it should be.
 //!
 //! The Python needed a whole function for this
 //! (`validate.py :: _format_schema_validation_error`), because `xmlschema`'s

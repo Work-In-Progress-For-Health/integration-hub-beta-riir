@@ -84,7 +84,10 @@ cannot allocate without limit; one over that bound is the same 400.
 §2.2 `messageContent` is normalised in this order: `\r\n` → `\r`, then `\n` →
 `\r`; then, if the trimmed content starts with `<`, converted from v2.xml to
 ER7. A conversion failure is a **500 with a generic AE NACK**, not a 400:
-the sender cannot tell which, and the Python answers 500.
+the sender cannot tell which, and the Python answers 500. A document holding
+an element that has no exact place in ER7 is such a failure
+(`06-validation.md` §5.10), and the reason in the NACK names codes and
+positions, never text from the message (`06-validation.md` §8.2a).
 
 §2.3 The `201` is returned **only after every send in §3 step 12 completed**
 (`AGENTS.md`: a message is never acknowledged unless it was delivered).
@@ -378,6 +381,11 @@ error `<error><code>{code}</code><message>{message}</message></error>`.
 
 §9.4.2 XML is parsed without DTD or external-entity resolution (OWASP A05;
 `defusedxml` upstream, `roxmltree` here, which does neither).
+
+§9.4.3 Conversion to ER7, wherever this pipeline does it (§9.2 step 6 and the
+`hl7-xsd` and `hl7apy` validators), refuses a payload that does not convert
+exactly (`06-validation.md` §5.10). `{a}` in the `hl7apy` mismatch fault is
+rendered through `06-validation.md` §8.2a.
 
 §9.5 **Validators** (`VALIDATOR_TYPE`):
 

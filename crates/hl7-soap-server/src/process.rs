@@ -244,9 +244,9 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Processor<E, S, M> {
 
         // ---- Step 10: XML to ER7. --------------------------------------
         let er7 = ihb_validation::xml_to_er7(&payload_xml).map_err(|error| {
-            // §5.4 — the error is logged in full, but the fault string that
-            // goes back over the network says only that it failed. A
-            // conversion error can quote message content.
+            // §3.1 fixes the fault string, so where the document was refused is
+            // in the log only. The error names codes and positions, never text
+            // from the message (`spec/06-validation.md` §8.2a).
             tracing::error!(%error, "unable to convert XML payload to ER7");
             Fault::validation("Unable to convert XML payload to ER7 format.")
         })?;

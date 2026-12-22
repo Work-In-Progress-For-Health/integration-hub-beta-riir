@@ -16,6 +16,10 @@
 //! dictionary was built from.
 
 use hl7_2_from_er7_into_xml::Options as XmlOptions;
+use hl7_2_from_xml_into_er7::Hl7Error;
+use hl7_2_from_xml_into_er7::er7::RenderOptions;
+use hl7_2_from_xml_into_er7::reconstruct::reconstruct;
+use hl7_2_from_xml_into_er7::xml::parse_single;
 
 use crate::error::ValidationError;
 use crate::flow::Flow;
@@ -111,7 +115,8 @@ pub fn er7_to_xml(er7: &str) -> Result<String, ValidationError> {
 ///
 /// # Errors
 ///
-/// [`ValidationError::Xml`] when the document cannot be read.
+/// [`ValidationError::Xml`] when the document cannot be read, or holds
+/// something that has no exact place in ER7 (`spec/06-validation.md` §5.10).
 ///
 /// # Examples
 ///
@@ -145,7 +150,31 @@ pub fn er7_to_xml(er7: &str) -> Result<String, ValidationError> {
 ///
 pub fn xml_to_er7(xml: &str) -> Result<String, ValidationError> {
     let normalised = drop_empty_elements_repeatedly(xml);
-    hl7_2_from_xml_into_er7::convert(&normalised).map_err(ValidationError::xml)
+    // `parse_single`, so that anything after the document is refused rather
+    // than ignored (`spec/06-validation.md` §5.10.5).
+    let root = parse_single(&normalised).map_err(|error| malformed(&error))?;
+    crate::xml_shape::check(&root)?;
+    let message = reconstruct(&root).map_err(|error| match error {
+        Hl7Error::Xml(error) => malformed(&error),
+        other => ValidationError::xml(other),
+    })?;
+    crate::xml_shape::check_escapes(&root, &message.separators)?;
+    Ok(message.to_er7_with(RenderOptions::default()))
+}
+
+/// Why a document is not well-formed, without the tag names the reader's own
+/// error quotes: a misplaced `<` makes a "tag" of whatever follows it
+/// (`spec/06-validation.md` §8.2a).
+fn malformed(error: &hl7_2_from_xml_into_er7::xml::Error) -> ValidationError {
+    use hl7_2_from_xml_into_er7::xml::Error;
+    let reason = match error {
+        Error::NoRootElement => "no root element found".to_string(),
+        Error::Unclosed(_) => "an element is never closed".to_string(),
+        Error::Mismatched { .. } => "a closing tag does not match its opening tag".to_string(),
+        // The reader's own fixed wording, and an offset.
+        Error::Malformed(reason, at) => format!("{reason} at byte {at}"),
+    };
+    ValidationError::xml(format!("malformed XML: {reason}"))
 }
 
 /// Remove elements that carry nothing: `<HD.2/>` and `<HD.2></HD.2>`.

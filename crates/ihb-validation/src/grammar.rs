@@ -10,8 +10,9 @@
 //! stack *is* the group stack. The Python's older converter tracked a single
 //! "current group" and so could not nest.
 //!
-//! Only segment **tags** are ever looked at, so no error here can carry a
-//! field value (`spec/06-validation.md` §3.3.3, §10.6.1).
+//! Only segment **tags** are ever looked at, and one is named in an error only
+//! if it is shaped like a segment code, so no error here can carry a field
+//! value (`spec/06-validation.md` §3.3.3, §10.6.1).
 //!
 //! # Examples
 //!
@@ -285,7 +286,8 @@ pub struct MatchError {
     pub structure: String,
     /// Zero-based position at which matching stopped.
     pub position: usize,
-    /// The tag there, or `end of message`.
+    /// The tag there if it is shaped like a segment code, else
+    /// [`UNRECOGNISED`](crate::codes::UNRECOGNISED); or `end of message`.
     pub found: String,
 }
 
@@ -357,7 +359,8 @@ pub fn match_structure(root: &Group, tags: &[&str]) -> Result<Layout, MatchError
         position,
         found: tags
             .get(position)
-            .map_or_else(|| "end of message".to_owned(), |t| (*t).to_owned()),
+            .map_or("end of message", |tag| crate::codes::segment(tag))
+            .to_owned(),
     };
     match match_items(&root.items, tags, 0) {
         (Some(items), end) if end == tags.len() => Ok(Layout {

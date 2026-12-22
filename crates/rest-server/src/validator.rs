@@ -170,7 +170,8 @@ fn validate_hl7_standard(
         let actual = if actual.is_empty() {
             "unknown"
         } else {
-            actual.as_str()
+            // `spec/06-validation.md` §8.2a: `MSH-9` is text the sender wrote.
+            ihb_validation::codes::structure(&actual)
         };
         return Err(Fault::Validation(format!(
             "Declared message structure '{declared}' does not match the structure \

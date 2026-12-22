@@ -81,6 +81,7 @@
     )
 )]
 
+pub mod codes;
 pub mod convert;
 pub mod error;
 pub mod flow;
@@ -90,6 +91,7 @@ pub mod resolver;
 pub mod structure;
 pub mod trigger_map;
 pub mod validate;
+pub mod xml_shape;
 pub mod xsd;
 
 pub use convert::{er7_to_xml, er7_to_xml_for_flow, xml_to_er7};

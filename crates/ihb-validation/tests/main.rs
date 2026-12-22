@@ -8,5 +8,7 @@
 //! declared below.
 
 mod differential;
+mod errors;
 mod soap_payload;
+mod xml_shape;
 mod xsd_cost;

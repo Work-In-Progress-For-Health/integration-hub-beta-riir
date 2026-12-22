@@ -1,0 +1,407 @@
+//! Refusing a v2.xml document the converter would have to guess about.
+//!
+//! Implements `spec/06-validation.md` §5.4 and §5.10.
+//!
+//! `hl7-2-from-xml-into-er7` never fails on an element it cannot place. It
+//! puts one whose name has no position into the *next free* position, keeps
+//! only the first of two components with the same position, and drops text
+//! beside child elements and anything below a subcomponent. Each of those
+//! turns a sender's mistake into a message that says something the sender did
+//! not write, and forwards it. So the document is checked first, and what
+//! cannot be placed exactly is refused.
+//!
+//! No reason here names an element or quotes text: both are the sender's.
+//! The location is built only from a checked segment code and positions
+//! (`spec/06-validation.md` §8.2a).
+
+use std::collections::BTreeSet;
+
+use hl7_2_from_xml_into_er7::er7::Separators;
+use hl7_2_from_xml_into_er7::er7::escape::{Escape, escapes};
+use hl7_2_from_xml_into_er7::xml::Element;
+
+use crate::codes;
+use crate::error::ValidationError;
+
+/// The highest position the converter honours; a higher one it would move.
+const MAX_POSITION: usize = 10_000;
+
+/// How many positions a whole document may ask for.
+///
+/// The converter fills every position below the highest one named, so a
+/// component numbered 10,000 costs 10,000. The largest real message is some
+/// thousands; this is what stops a small document from asking for gigabytes.
+const MAX_SLOTS: usize = 500_000;
+
+/// The segments whose first two fields are the delimiters themselves.
+const HEADERS: [&str; 3] = ["MSH", "FHS", "BHS"];
+
+/// A refusal, with a structural reason.
+fn refuse<T>(reason: impl std::fmt::Display) -> Result<T, ValidationError> {
+    Err(ValidationError::xml(reason))
+}
+
+/// Whether the element carries text that is not layout.
+fn has_text(node: &Element) -> bool {
+    !node.text.trim().is_empty()
+}
+
+/// A position as the encoding rules write it: decimal, no sign, no leading
+/// zero. `str::parse` alone would take `+1` and `01`.
+fn position(digits: &str) -> Option<usize> {
+    if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|n| *n <= MAX_POSITION)
+}
+
+/// Check every element below `root` against the shape v2.xml gives it.
+///
+/// # Errors
+///
+/// [`ValidationError::Xml`] with a structural reason.
+pub fn check(root: &Element) -> Result<(), ValidationError> {
+    let mut walk = Walk {
+        slots: MAX_SLOTS,
+        seen_segment: false,
+    };
+    walk.group(root)
+}
+
+/// The running state of one check.
+struct Walk {
+    /// Positions still available, of [`MAX_SLOTS`].
+    slots: usize,
+    /// Whether a segment has been seen, so a second header can be told apart.
+    seen_segment: bool,
+}
+
+impl Walk {
+    /// The root or a group: segments and further groups, and nothing else.
+    fn group(&mut self, node: &Element) -> Result<(), ValidationError> {
+        if has_text(node) {
+            return refuse("text outside a field");
+        }
+        for child in &node.children {
+            // `spec/06-validation.md` §10.2.2: a group name has a dot, a
+            // segment code never does.
+            if child.local_name().contains('.') {
+                self.group(child)?;
+            } else {
+                self.segment(child)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A segment: fields, each named for the segment and its position.
+    fn segment(&mut self, node: &Element) -> Result<(), ValidationError> {
+        let code = node.local_name();
+        if !codes::is_segment(code) {
+            return refuse("an element where a segment belongs is not named by a segment code");
+        }
+        if has_text(node) {
+            return refuse(format!("{code} carries text outside a field"));
+        }
+        if HEADERS.contains(&code) {
+            if self.seen_segment {
+                return refuse(format!("{code} is a header and is not the first segment"));
+            }
+            check_delimiters(node, code)?;
+        }
+        self.seen_segment = true;
+
+        let mut highest = 0;
+        for field in &node.children {
+            let number = field
+                .local_name()
+                .strip_prefix(code)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .and_then(position);
+            let Some(number) = number else {
+                return refuse(format!(
+                    "an element in {code} is not named for one of its field positions"
+                ));
+            };
+            highest = highest.max(number);
+            self.parts(field, &format!("{code}-{number}"), Level::Component)?;
+        }
+        self.reserve(highest)
+    }
+
+    /// The components of a field, or the subcomponents of a component.
+    fn parts(
+        &mut self,
+        parent: &Element,
+        location: &str,
+        level: Level,
+    ) -> Result<(), ValidationError> {
+        if parent.children.is_empty() {
+            return Ok(());
+        }
+        if has_text(parent) {
+            return refuse(format!("{location} carries text beside its elements"));
+        }
+
+        let mut data_type = None;
+        let mut seen = BTreeSet::new();
+        for part in &parent.children {
+            let named = part
+                .local_name()
+                .rsplit_once('.')
+                .and_then(|(prefix, digits)| Some((prefix, position(digits)?)));
+            let Some((prefix, number)) = named else {
+                return refuse(format!(
+                    "an element in {location} is not named for a position"
+                ));
+            };
+            // Either the bare form, named for its parent (`PID.5.1`), or the
+            // form named for the data type (`XPN.1`), where every sibling is
+            // a part of the same type.
+            if prefix != parent.local_name() {
+                let is_type = prefix.starts_with(|c: char| c.is_ascii_uppercase())
+                    && prefix
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+                if !is_type || *data_type.get_or_insert(prefix) != prefix {
+                    return refuse(format!(
+                        "an element in {location} is not named for a part of its data type"
+                    ));
+                }
+            }
+            if !seen.insert(number) {
+                return refuse(format!("{location} gives position {number} twice"));
+            }
+            match level {
+                Level::Component => {
+                    self.parts(part, &format!("{location}.{number}"), Level::Subcomponent)?;
+                }
+                Level::Subcomponent if !part.children.is_empty() => {
+                    return refuse(format!(
+                        "{location}.{number} carries elements below a subcomponent"
+                    ));
+                }
+                Level::Subcomponent => {}
+            }
+        }
+        self.reserve(seen.last().copied().unwrap_or(0))
+    }
+
+    /// Take `count` positions out of what is left.
+    fn reserve(&mut self, count: usize) -> Result<(), ValidationError> {
+        match self.slots.checked_sub(count) {
+            Some(left) => {
+                self.slots = left;
+                Ok(())
+            }
+            None => refuse("the document asks for more positions than a message may have"),
+        }
+    }
+}
+
+/// What the children of an element are.
+#[derive(Clone, Copy)]
+enum Level {
+    /// Children of a field.
+    Component,
+    /// Children of a component.
+    Subcomponent,
+}
+
+/// `MSH.1` and `MSH.2`, which the converter copies out unescaped.
+///
+/// Anything but the delimiters there would reach the ER7 as structure: more
+/// fields, or more segments, than the document has elements for.
+fn check_delimiters(node: &Element, code: &str) -> Result<(), ValidationError> {
+    let only = |number: usize| {
+        let name = format!("{code}.{number}");
+        let mut found = node.children.iter().filter(|c| c.local_name() == name);
+        match (found.next(), found.next()) {
+            (Some(field), None) if field.children.is_empty() => Some(field.text.as_str()),
+            _ => None,
+        }
+    };
+    let Some(separator) = only(1).and_then(|text| text.parse::<char>().ok()) else {
+        return refuse(format!("{code}-1 is not one field separator"));
+    };
+    // Four encoding characters, and the truncation character of HL7 2.7.
+    let usable = only(2).is_some_and(|text| {
+        text.chars().count() <= 5
+            && !text.contains(|c: char| {
+                c == separator || c.is_alphanumeric() || c.is_whitespace() || c.is_control()
+            })
+    });
+    if usable {
+        Ok(())
+    } else {
+        refuse(format!("{code}-2 is not a set of encoding characters"))
+    }
+}
+
+/// Refuse text whose escape sequence holds a delimiter or a line ending.
+///
+/// The converter writes a sequence it finds in the text out as it stands,
+/// which is right for `\.br\` and wrong for one whose body contains a
+/// separator: that would become structure in the ER7.
+///
+/// # Errors
+///
+/// [`ValidationError::Xml`] with a structural reason.
+pub fn check_escapes(node: &Element, separators: &Separators) -> Result<(), ValidationError> {
+    if node.children.is_empty() {
+        let name = node.local_name();
+        let is_delimiters = HEADERS
+            .iter()
+            .any(|code| matches!(name.strip_prefix(code), Some(".1" | ".2")));
+        let structural = |c: char| {
+            [
+                separators.field,
+                separators.component,
+                separators.repetition,
+                separators.subcomponent,
+                '\r',
+                '\n',
+            ]
+            .contains(&c)
+        };
+        let unsafe_sequence = |token: Escape<'_>| match token {
+            Escape::Hex(body)
+            | Escape::Formatting(body)
+            | Escape::Local(body)
+            | Escape::SingleByteCharacterSet(body)
+            | Escape::MultiByteCharacterSet(body)
+            | Escape::Unknown(body) => body.contains(structural),
+            _ => false,
+        };
+        if !is_delimiters && escapes(&node.text, separators).any(unsafe_sequence) {
+            return refuse("an escape sequence in a field holds a delimiter");
+        }
+    }
+    node.children
+        .iter()
+        .try_for_each(|child| check_escapes(child, separators))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::xml_to_er7;
+
+    /// A document with `body` after a usable header.
+    fn document(body: &str) -> String {
+        format!(
+            "<ADT_A05><MSH><MSH.1>|</MSH.1><MSH.2>^~\\&amp;</MSH.2><MSH.10>M1</MSH.10></MSH>{body}</ADT_A05>"
+        )
+    }
+
+    /// Convert `body` and return everything after the header.
+    fn convert(body: &str) -> Result<String, String> {
+        xml_to_er7(&document(body))
+            .map(|er7| er7.split('\r').skip(1).collect::<Vec<_>>().join("\r"))
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn what_has_an_exact_place_converts() {
+        // `spec/06-validation.md` §5.10.2, §5.10.3: typed and bare names, a
+        // repeating field, a group, elements out of order, a layout space.
+        for (body, expected) in [
+            (
+                "<PID><PID.5><XPN.1><FN.1>S</FN.1></XPN.1><XPN.2>F</XPN.2></PID.5></PID>",
+                "PID|||||S^F",
+            ),
+            (
+                "<PID><PID.5><PID.5.1>S</PID.5.1><PID.5.2>F</PID.5.2></PID.5></PID>",
+                "PID|||||S^F",
+            ),
+            (
+                "<PID><PID.3><CX.4>N</CX.4><CX.1>1</CX.1></PID.3><PID.3><CX.1>2</CX.1></PID.3></PID>",
+                "PID|||1^^^N~2",
+            ),
+            (
+                "<ADT_A05.X>\n <PID>\n <PID.8>M</PID.8>\n </PID>\n</ADT_A05.X>",
+                "PID||||||||M",
+            ),
+            ("<PID><PID.8>M</PID.8><PID.3/></PID>", "PID||||||||M"),
+            (
+                "<PID><PID.99>x</PID.99></PID>",
+                &format!("PID{}x", "|".repeat(99)),
+            ),
+        ] {
+            assert_eq!(convert(body).as_deref(), Ok(expected), "{body}");
+        }
+    }
+
+    #[test]
+    fn what_the_converter_would_guess_about_is_refused() {
+        // `spec/06-validation.md` §5.10.1 to §5.10.4. Before the check each of
+        // these converted, with a value moved or dropped.
+        for body in [
+            // Not a position, or not this parent's.
+            "<PID><PID.3><CX.1>B1</CX.1><CX.4x>328</CX.4x></PID.3></PID>",
+            "<PID><PID.3b>1</PID.3b></PID>",
+            "<PID><NHSNumber>1</NHSNumber></PID>",
+            "<PID><PV1.3>1</PV1.3></PID>",
+            "<PID><PID.03>1</PID.03></PID>",
+            "<PID><PID.+3>1</PID.+3></PID>",
+            "<PID><PID.0>1</PID.0></PID>",
+            "<PID><PID.10001>1</PID.10001></PID>",
+            "<PID><PID.3.1>1</PID.3.1></PID>",
+            "<PID><PID.5><XPN.1>S</XPN.1><CX.2>F</CX.2></PID.5></PID>",
+            "<PID><PID.5><PID.6.1>S</PID.6.1></PID.5></PID>",
+            "<PID><PID.5>S<escape V=\".br\">x</escape></PID.5></PID>",
+            // Twice in one place.
+            "<PID><PID.3><CX.1>1</CX.1><CX.1>2</CX.1></PID.3></PID>",
+            "<PID><PID.5><XPN.1><FN.1>1</FN.1><FN.1>2</FN.1></XPN.1></PID.5></PID>",
+            // Text with nowhere to go.
+            "<PID><PID.5>S<XPN.2>F</XPN.2></PID.5></PID>",
+            "<PID>text<PID.8>M</PID.8></PID>",
+            "text<PID><PID.8>M</PID.8></PID>",
+            "<ADT_A05.X>text</ADT_A05.X>",
+            // Below a subcomponent.
+            "<PID><PID.5><XPN.1><FN.1><X.1>S</X.1></FN.1></XPN.1></PID.5></PID>",
+            // Not a segment.
+            "<Patient><Patient.1>x</Patient.1></Patient>",
+            "<pid><pid.8>M</pid.8></pid>",
+        ] {
+            assert!(convert(body).is_err(), "{body} gave {:?}", convert(body));
+        }
+    }
+
+    #[test]
+    fn nothing_reaches_the_er7_as_structure_that_was_not_an_element() {
+        // `spec/06-validation.md` §5.10.6 and §5.10.7.
+        for body in [
+            "<PID><PID.8>\\Za|b\\</PID.8></PID>",
+            "<PID><PID.8>\\Z&#13;PID|1\\</PID.8></PID>",
+            "<MSH><MSH.1>|</MSH.1><MSH.2>^~\\&amp;</MSH.2></MSH>",
+        ] {
+            assert!(convert(body).is_err(), "{body} gave {:?}", convert(body));
+        }
+        for (separator, encoding) in [
+            ("|x", "^~\\&amp;"),
+            ("|", "^~\\&amp;|252|252"),
+            ("|", "^~\\&amp;&#13;PID"),
+            ("|", ""),
+        ] {
+            let xml = format!(
+                "<ADT_A05><MSH><MSH.1>{separator}</MSH.1><MSH.2>{encoding}</MSH.2>\
+                 <MSH.10>M1</MSH.10></MSH></ADT_A05>"
+            );
+            assert!(xml_to_er7(&xml).is_err(), "{xml}");
+        }
+
+        // A real sequence, a lone escape character and a delimiter as text
+        // are data, and stay so.
+        assert_eq!(
+            convert("<PID><PID.8>a\\.br\\b|c\\d</PID.8></PID>").as_deref(),
+            Ok("PID||||||||a\\.br\\b\\F\\c\\E\\d")
+        );
+    }
+
+    #[test]
+    fn a_small_document_cannot_ask_for_a_large_message() {
+        // `spec/06-validation.md` §5.10.8.
+        let field = "<PID.3><CX.10000>x</CX.10000></PID.3>".repeat(60);
+        assert!(convert(&format!("<PID>{field}</PID>")).is_err());
+    }
+}

@@ -213,8 +213,10 @@ impl<E: MessageSink, S: MessageSink, M: Mint> GenericProcessor<E, S, M> {
             OutputFormat::Raw => extracted.payload_xml.clone(),
             OutputFormat::Er7 => {
                 ihb_validation::xml_to_er7(&extracted.payload_xml).map_err(|error| {
-                    // The error is logged in full, but the response says only
-                    // that it failed: a conversion error can quote content.
+                    // The contract fixes the response text, so where the
+                    // document was refused is in the log only. The error names
+                    // codes and positions, never text from the message
+                    // (`spec/06-validation.md` §8.2a).
                     tracing::error!(%error, "unable to convert the XML payload to ER7");
                     Fault::Request(RequestError::new(
                         "Client.Validation",

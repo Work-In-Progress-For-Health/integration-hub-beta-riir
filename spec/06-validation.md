@@ -159,8 +159,8 @@ currently bounces.
 and the reason, and **MUST NOT carry any field value**. Python has an entire
 function for this (`validate.py :: _format_schema_validation_error`) because
 `xmlschema`'s own error string embeds the whole instance document, PII and
-all. The Rust type system enforces it: `ValidationError` has a `path: String`
-and a `reason: String` and no field that could hold a value.
+all. `ValidationError` has a `path: String` and a `reason: String` and no
+field meant to hold a value, and §8.2a governs the names that go into them.
 
 §3.3.4 Rendered form, matching the Python's shape:
 
@@ -263,8 +263,9 @@ their texts with `^`, recursively.
 
 §5.3 Repeated field elements join with `~`.
 
-§5.4 Field positions come from the number after the element name's last `.`.
-An element whose name has no `.` is skipped.
+§5.4 Positions come from the number after the element name's last `.`. An
+element that names no position is refused (§5.10). The Python skipped it, so
+what it carried was lost and the message was acknowledged.
 
 §5.5 `MSH` is written from field 2 onwards, since `MSH-1` is the separator
 itself; every other segment is written from field 1.
@@ -380,6 +381,54 @@ requirement **does not apply to the XML → ER7 direction**. The Rust is
 deliberately not bug-compatible here: reproducing this would mean knowingly
 sending MPI a misfiled identifier. Recorded as a deviation in
 [`plan.md` §9](../plan.md#9-deliberate-deviations-from-the-python).
+
+### §5.10 A document is converted exactly or refused
+
+The converter never fails on an element it cannot place. Measured on 0.7.2
+before this section existed: `<CX.4x>328</CX.4x>` moved the assigning authority
+to component 2; `<PID.3b>` put a patient identifier in PID-4;
+`<NHSNumber>` was taken as the next field; the second of two `<CX.1>` was
+dropped; text beside child elements was dropped. Each was then validated,
+forwarded and acknowledged. `index.md` requires invalid input to be an error
+and never repaired, so `ihb-validation::xml_shape` checks the document, after
+the empty elements of §5.8.2 are gone, and refuses it as
+`ValidationError::Xml` unless every rule below holds.
+
+§5.10.1 A child of the root or of a group is a group (its name has a `.`) or a
+segment (its name is shaped like a segment code, §8.2a).
+
+§5.10.2 A child of a segment is named `{segment}.{n}`. A child of a field or of
+a component is named `{parent element}.{n}` or `{data type}.{n}`, and all the
+data-type names among one element's children are the same. `n` is decimal, 1 to
+10,000, with no sign and no leading zero.
+
+§5.10.3 A field MAY repeat (§5.3). A component or subcomponent position MUST NOT.
+
+§5.10.4 Text other than white space appears only in an element with no element
+children, and only at or below a field. Nothing is nested below a subcomponent.
+
+§5.10.5 Nothing but comments and processing instructions follows the root.
+
+§5.10.6 The header is the first segment and the only one. Its first field is one
+character and its second at most five, none of them a letter, a digit, white
+space or the field separator. The converter writes both out unescaped, so
+anything else there would become fields or segments nobody checked.
+
+§5.10.7 An escape sequence in a field's text does not hold a delimiter or a line
+ending. The converter writes a sequence out as it stands, so `\Za|b\` would
+have added a field.
+
+§5.10.8 The positions a document asks for, counting every one up to the highest
+named, total at most 500,000. The converter fills the gaps, so a small document
+could otherwise ask for gigabytes.
+
+§5.10.9 What is **not** refused: a field number past the last one the flow
+defines (`PID.99`), which is converted to that position and is a warning in
+§3.3.2 as it is for ER7; and white space around a value, which is kept.
+
+Tests: `crates/ihb-validation/src/xml_shape.rs`; every sample message and every
+conforming corpus case is converted to XML and back in
+`crates/ihb-validation/tests/xml_shape.rs`.
 
 ---
 
@@ -525,6 +574,26 @@ equivalence of §7.3 and the round-trip of §7.4 are P2.12–P2.13.
 §8.2 No variant may hold a message payload or a field value. There MUST be a
 test that pushes a payload containing a known marker through every failure
 path and asserts the marker never appears in the rendered error.
+
+§8.2a **A name from the message is quoted only when it has the shape of the
+code it should be.** A segment tag, a message structure and an HL7 version are
+not patient data, but each is text the sender wrote, and the text is only a
+code when the message is well-formed. A line of a wrapped address has a
+"segment tag" too: until 2026-12 a message whose fifth line was a name and an
+NHS number was refused with that line in the error, which goes into the NACK,
+the HTTP body, the event and the log. So an error names:
+
+| What | Only if shaped like |
+| --- | --- |
+| a segment tag | an upper-case letter, then two upper-case letters or digits |
+| a structure or trigger | `XXX`, or `XXX_YY` or `XXX_YYY`, upper-case letters and digits |
+| a version | one to four groups of one or two digits, joined by dots |
+
+Anything else is rendered as `unrecognised`. An error about XML that is not
+well-formed carries the kind of fault and a byte offset, never a tag name.
+Implemented by `ihb-validation::codes`. Test:
+`an_error_never_quotes_text_that_is_not_a_code`
+(`crates/ihb-validation/tests/errors.rs`).
 
 §8.3 A `ValidationResult` type carries the outcome and the generated XML
 together, so a caller that needs both does not convert twice
@@ -865,8 +934,9 @@ committed dictionary that does not parse is unrecoverable (§2.3 of
 `17-testing-and-quality.md`).
 
 §10.3.5 A failure MUST name the structure and the **segment position and
-tag** at which matching stopped, never a field value (the tag is a
-three-character segment code, not patient data).
+tag** at which matching stopped, never a field value. The tag is a
+three-character segment code, not patient data; one that is not shaped like a
+segment code is rendered as §8.2a says.
 
 ### §10.4 Schema resolver
 
@@ -905,7 +975,7 @@ flow schemas do not, and are the grammar tests' golden inputs.
 ### §10.6 Error text
 
 §10.6.1 Nothing in §10 reads a field value. The grammar and matcher see only
-segment tags, so §3.3.3 holds by construction.
+segment tags, and an error renders those through §8.2a.
 
 ### §10.7 Not ported: hl7apy-native validation (`c17b134`)
 
