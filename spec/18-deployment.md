@@ -40,7 +40,7 @@ is read-only apart from `/tmp`.
 §2.1 Two-stage build, built with `podman build`:
 
 ```dockerfile
-FROM rust:1-bookworm AS build
+FROM rust:1.100.1-bookworm AS build
 WORKDIR /src
 # Dependencies first, so a source change does not rebuild the world.
 COPY Cargo.toml Cargo.lock ./
@@ -68,6 +68,11 @@ all keep their names.
 
 §2.5 Images are reproducible: the same commit produces the same binary. No
 build-time timestamps, no build-time hostnames.
+
+§2.5.1 The build image MUST name the toolchain `rust-toolchain.toml` pins.
+`rust:1-bookworm` moves with every Rust release, so an image could be compiled by a
+compiler the gate never ran. `xtask`'s `the_build_image_uses_the_pinned_toolchain`
+fails when the two differ.
 
 §2.6 **Every dependency resolves from crates.io.** The workspace previously
 reached the `hl7-rust` and `er7-rust` crates through `path`, at

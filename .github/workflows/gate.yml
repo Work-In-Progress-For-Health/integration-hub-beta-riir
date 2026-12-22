@@ -33,6 +33,10 @@ env:
   # A build that warns is a build that fails (§1).
   RUSTFLAGS: -D warnings
 
+# spec/21 §4.4.
+permissions:
+  contents: read
+
 jobs:
   gate:
     name: gate (spec/17 §1)
@@ -41,19 +45,22 @@ jobs:
     # cancelled. This job takes about six minutes.
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
           components: rustfmt, clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       # The gate's `test` step runs nextest; without it the hosted gate
       # failed after 62 s (testing audit, tasks.md A4). Prebuilt binaries,
       # so neither costs a compile.
       - name: Install cargo-deny and cargo-nextest
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-deny,cargo-nextest
 
@@ -70,9 +77,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Stable first, only to run `cargo xtask msrv`.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
 
       # §1.4 — the toolchain is read from the declaration rather than
       # pinned a second time here. A version written in this file would
@@ -83,11 +94,11 @@ jobs:
         run: echo "version=$(cargo xtask msrv)" >> "$GITHUB_OUTPUT"
 
       - name: Install the declared toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ steps.msrv.outputs.version }}
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       # `check`, not `test`: §1.4 is about the floor compiling. Running the
       # suite twice buys nothing and doubles the wall clock.
@@ -99,9 +110,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       # The first run that got past the Podman socket died here, partway
       # through the test build, with "No space left on device" on the

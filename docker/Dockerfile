@@ -10,7 +10,10 @@
 # spec/17-testing-and-quality.md §8.2 forbids openssl — there is no system
 # TLS library to link against.
 
-FROM docker.io/library/rust:1-bookworm AS build
+# The version in `rust-toolchain.toml`, so an image is compiled by the compiler
+# the gate ran (spec/18-deployment.md §2.5.1). A test in `xtask` fails if the
+# two differ.
+FROM docker.io/library/rust:1.100.1-bookworm AS build
 
 ARG BIN
 RUN test -n "$BIN" || (echo "build with --build-arg BIN=<binary>" >&2; exit 1)

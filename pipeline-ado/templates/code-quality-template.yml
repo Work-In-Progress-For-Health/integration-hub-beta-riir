@@ -52,7 +52,6 @@ jobs:
           echo "##[group]Install Rust"
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --profile minimal --component rustfmt,clippy
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH" 2>/dev/null || true
           echo "##vso[task.prependpath]$HOME/.cargo/bin"
           echo "##[endgroup]"
         displayName: 'Install Rust Toolchain'
@@ -144,22 +143,16 @@ jobs:
         - script: |
             set -euo pipefail
             printf 'MSSQL_SA_PASSWORD=%s\n' "${MSSQL_SA_PASSWORD}" > local/.secrets
-            podman compose -f local/docker-compose.yml up -d
-            for _ in $(seq 1 60); do
-              if podman logs ihb-rs-sb-emulator 2>&1 | grep -q 'Successfully Up'; then
-                cargo test --workspace --all-features
-                exit $?
-              fi
-              sleep 5
-            done
-            echo "##[error]the emulator did not start"
-            podman logs ihb-rs-sb-emulator 2>&1 | tail -40
-            exit 1
+            # spec/21 §6: starts only the broker and the database, and waits
+            # until each answers its protocol. A bare `up -d` also starts
+            # `message-store-service`, which takes the events the tests read.
+            cargo xtask stack up
+            cargo xtask gate --tier stack
           displayName: 'Emulator-backed Tests (spec/17 §9.2)'
           env:
             MSSQL_SA_PASSWORD: $(MSSQL_SA_PASSWORD)
 
         - script: |
-            podman compose -f local/docker-compose.yml down --volumes || true
+            cargo xtask stack down
           displayName: 'Stop the Local Stack'
           condition: always()

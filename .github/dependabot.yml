@@ -1,0 +1,9 @@
+# spec/21-local-ci.md §4.4 — actions are pinned to commits, so something has to
+# say when a newer one exists. Cargo dependencies are not listed: they are
+# upgraded deliberately, against the goldens (tasks.md U1).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
