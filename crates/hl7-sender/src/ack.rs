@@ -10,6 +10,12 @@
 //! never accept the message, so retrying only delays the dead letter; it is
 //! dead-lettered at once, where a person looks at it. The message is kept
 //! either way, never dropped on the receiver's say-so.
+//!
+//! # A reply has to be about this message
+//!
+//! §3.8: a code is only worth reading once [`correlate`] has shown that the
+//! reply names the message that was sent. An `AA` for the previous message
+//! says nothing about this one.
 
 use ihb_fields::read;
 use ihb_sender::{NackClass, Verdict};
@@ -26,6 +32,52 @@ pub const ACCEPTED: [&str; 2] = ["AA", "CA"];
 /// The code that is dead-lettered rather than retried (`spec/10-senders.md`
 /// §3.7.1).
 pub const REJECT: &str = "AR";
+
+/// Which message a reply is about (`spec/10-senders.md` §3.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Correlation {
+    /// `MSA-2` is the `MSH-10` that was sent.
+    Ours,
+    /// `MSA-2` is blank, or there is no `MSA` to carry one. [`evaluate`]
+    /// decides what the reply means.
+    Unnamed,
+    /// `MSA-2` names a message other than the one that was sent.
+    Another,
+}
+
+/// Compare the reply's `MSA-2` with the sent message's `MSH-10`.
+///
+/// Surrounding white space is ignored; nothing else is, because two control
+/// ids that differ at all are two messages. A sent message whose `MSH-10`
+/// is blank matches only a blank `MSA-2`: a named reply cannot be shown to
+/// be about it.
+///
+/// # Examples
+///
+/// ```
+/// use hl7_sender::ack::{Correlation, correlate};
+///
+/// let sent = "MSH|^~\\&|252|252|100|100|20250505||ADT^A31|M2|P|2.5";
+/// let ack = |id: &str| format!("MSH|^~\\&|100|100|252|252|20250505||ACK|A1|P|2.5\rMSA|AA|{id}");
+///
+/// assert_eq!(correlate(sent, &ack("M2")), Correlation::Ours);
+/// assert_eq!(correlate(sent, &ack("")), Correlation::Unnamed);
+/// assert_eq!(correlate(sent, &ack("M1")), Correlation::Another);
+/// ```
+#[must_use]
+pub fn correlate(sent: &str, reply: &str) -> Correlation {
+    let answered = ihb_validation::parse(reply).map_or_default(|parsed| read(&parsed, "MSA-2"));
+    let answered = answered.trim();
+    if answered.is_empty() {
+        return Correlation::Unnamed;
+    }
+    let control_id = ihb_validation::parse(sent).map_or_default(|parsed| read(&parsed, "MSH-10"));
+    if answered == control_id.trim() {
+        Correlation::Ours
+    } else {
+        Correlation::Another
+    }
+}
 
 /// Evaluate a reply.
 ///
@@ -224,6 +276,41 @@ mod tests {
 
         let rejected = evaluate(&reply("AE"));
         assert!(rejected.acknowledgement().contains("MSA|AE|MSGID1"));
+    }
+
+    #[test]
+    fn a_reply_is_matched_to_the_message_that_was_sent() {
+        // `spec/10-senders.md` §3.8.
+        let sent = "MSH|^~\\&|252|252|100|100|20250505||ADT^A31|MSGID1|P|2.5\rPID|1";
+        let named =
+            |id: &str| format!("MSH|^~\\&|100|100|252|252|20250505||ACK^A31|A9|P|2.5\rMSA|AA|{id}");
+
+        for (reply, expected) in [
+            (named("MSGID1"), Correlation::Ours),
+            (named(" MSGID1 "), Correlation::Ours),
+            (named(""), Correlation::Unnamed),
+            (named("  "), Correlation::Unnamed),
+            (named("MSGID2"), Correlation::Another),
+            // No prefix match and no case folding: a different id is a
+            // different message.
+            (named("MSGID10"), Correlation::Another),
+            (named("MSGID"), Correlation::Another),
+            (named("msgid1"), Correlation::Another),
+        ] {
+            assert_eq!(correlate(sent, &reply), expected, "{reply}");
+        }
+
+        // No `MSA`, or not HL7: nothing is named, and `evaluate` refuses it.
+        assert_eq!(correlate(sent, sent), Correlation::Unnamed);
+        assert_eq!(correlate(sent, "not hl7"), Correlation::Unnamed);
+
+        // A message sent without an id cannot be shown to be the one named.
+        let unnumbered = "MSH|^~\\&|252|252|100|100|20250505||ADT^A31||P|2.5";
+        assert_eq!(
+            correlate(unnumbered, &named("MSGID1")),
+            Correlation::Another
+        );
+        assert_eq!(correlate(unnumbered, &named("")), Correlation::Unnamed);
     }
 
     #[test]

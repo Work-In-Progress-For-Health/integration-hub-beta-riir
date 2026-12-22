@@ -12,15 +12,20 @@
 //! The cost is that a connection can go stale between messages without
 //! anyone noticing, so §3.2 checks before each send and §3.4 retries once
 //! on a timeout. Both are here.
+//!
+//! The other cost is that a reply can be left over from the message before.
+//! §3.8: one that is already waiting, or that names another message, is
+//! never taken as the answer to this one, and the connection it came on is
+//! dropped.
 
 use std::io;
 use std::time::Duration;
 
-use ihb_sender::{Delivery, DeliveryError, Verdict};
+use ihb_sender::{Delivery, DeliveryError, NackClass, Verdict};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::ack::evaluate;
+use crate::ack::{Correlation, correlate, evaluate};
 
 /// Where to send, and how long to wait.
 #[derive(Debug, Clone)]
@@ -74,13 +79,25 @@ impl MllpClient {
     ///
     /// Returns the reply's payload, MLLP framing already stripped (§3.6).
     async fn exchange(&mut self, message: &str) -> Result<String, Attempt> {
-        // §3.2 — check before sending, and rebuild if the peer has gone.
-        if self.is_stale() {
-            tracing::info!(
-                address = %self.destination.address(),
-                "the connection was closed by the peer; rebuilding"
-            );
-            self.stream = None;
+        // §3.2 and §3.8.1 — check before sending, and rebuild if the peer
+        // has gone or has already said something we did not ask for.
+        match self.probe() {
+            Probe::Usable => {}
+            Probe::Closed => {
+                tracing::info!(
+                    address = %self.destination.address(),
+                    "the connection was closed by the peer; rebuilding"
+                );
+                self.stream = None;
+            }
+            Probe::Unread => {
+                tracing::warn!(
+                    address = %self.destination.address(),
+                    "unread data from the peer is waiting before a send; \
+                     rebuilding so it cannot be read as this message's ACK"
+                );
+                self.stream = None;
+            }
         }
 
         if self.stream.is_none() {
@@ -107,15 +124,16 @@ impl MllpClient {
         read_frame(stream, self.destination.ack_timeout).await
     }
 
-    /// Whether the peer has closed the connection.
+    /// Whether the next send may use the connection.
     ///
-    /// A zero-byte read on a readable socket means the far end is gone.
-    /// Checking without consuming is what `poll_peek` is for: a byte
-    /// already waiting is the start of a reply we have not asked for yet,
-    /// and must not be swallowed.
-    fn is_stale(&self) -> bool {
+    /// A zero-byte read on a readable socket means the far end is gone. A
+    /// byte already waiting belongs to an earlier exchange, since nothing
+    /// has been sent that it could be answering: a second acknowledgement
+    /// (`CA` then `AA`), or a duplicate. It is not drained, because there is
+    /// no way to know how much more of it is still on its way (§3.8.1).
+    fn probe(&self) -> Probe {
         let Some(stream) = self.stream.as_ref() else {
-            return false;
+            return Probe::Usable;
         };
 
         let mut probe = [0_u8; 1];
@@ -127,16 +145,72 @@ impl MllpClient {
             // Readable and empty means the peer closed; an error on the
             // socket is as good as closed. Either way the next send needs a
             // new connection.
-            std::task::Poll::Ready(Ok(0) | Err(_)) => true,
-            // Data waiting, or nothing to say yet: the connection is alive.
-            std::task::Poll::Ready(Ok(_)) | std::task::Poll::Pending => false,
+            std::task::Poll::Ready(Ok(0) | Err(_)) => Probe::Closed,
+            std::task::Poll::Ready(Ok(_)) => Probe::Unread,
+            // Nothing to say yet: open, and in step.
+            std::task::Poll::Pending => Probe::Usable,
         }
+    }
+
+    /// Read what `reply` says about `message` (§3.7, §3.8).
+    ///
+    /// Drops the connection when the reply is not an acknowledgement of
+    /// `message`: the real one may still arrive, and the next message must
+    /// not find it.
+    fn judge(&mut self, message: &str, reply: &str) -> Verdict {
+        let verdict = match correlate(message, reply) {
+            // Before the code is read: an `AR` for another message must not
+            // dead-letter this one, any more than its `AA` may complete it.
+            Correlation::Another => {
+                let reason = "the acknowledgement names a different message".to_string();
+                tracing::error!("{reason}");
+                Verdict::Nack {
+                    class: NackClass::Invalid,
+                    code: None,
+                    reason,
+                    acknowledgement: reply.to_string(),
+                }
+            }
+            Correlation::Ours => evaluate(reply),
+            Correlation::Unnamed => {
+                let verdict = evaluate(reply);
+                if verdict.is_accepted() {
+                    tracing::warn!(
+                        address = %self.destination.address(),
+                        "the acknowledgement carries no MSA-2; accepting it unmatched"
+                    );
+                }
+                verdict
+            }
+        };
+
+        if matches!(
+            verdict,
+            Verdict::Nack {
+                class: NackClass::Invalid,
+                ..
+            }
+        ) {
+            self.disconnect();
+        }
+        verdict
     }
 
     /// Drop the connection, so the next send opens a new one.
     fn disconnect(&mut self) {
         self.stream = None;
     }
+}
+
+/// What [`MllpClient::probe`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    /// Open and silent, or not opened yet.
+    Usable,
+    /// The peer has gone (§3.2).
+    Closed,
+    /// Something is waiting to be read that no send asked for (§3.8.1).
+    Unread,
 }
 
 /// What one attempt produced.
@@ -156,7 +230,7 @@ impl Delivery for MllpClient {
     /// §3.3, §3.4 and §3.5.
     async fn deliver(&mut self, message: &str) -> Result<Verdict, DeliveryError> {
         match self.exchange(message).await {
-            Ok(reply) => return Ok(evaluate(&reply)),
+            Ok(reply) => return Ok(self.judge(message, &reply)),
 
             Err(Attempt::Timeout) => {
                 // §3.4 — close, reopen, and retry **exactly once**. A
@@ -180,7 +254,7 @@ impl Delivery for MllpClient {
         }
 
         match self.exchange(message).await {
-            Ok(reply) => Ok(evaluate(&reply)),
+            Ok(reply) => Ok(self.judge(message, &reply)),
             Err(Attempt::Timeout) => {
                 self.disconnect();
                 // §3.4's exact wording.
@@ -283,6 +357,10 @@ mod tests {
         });
 
         assert!(client.stream.is_none());
-        assert!(!client.is_stale(), "no connection is not a stale one");
+        assert_eq!(
+            client.probe(),
+            Probe::Usable,
+            "no connection is not a stale one"
+        );
     }
 }

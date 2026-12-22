@@ -121,6 +121,9 @@ with a read timeout of `ACK_TIMEOUT_SECONDS`.
 §3.2 Before each send, the connection is checked for closure and rebuilt if
 the peer has gone away. A rebuild is logged at info.
 
+A connection with **unread data waiting** is rebuilt too, and logged at warn
+(§3.8.1).
+
 §3.2.1 The staleness check sees a close only after the runtime's I/O driver
 has registered it (`poll_peek` with a waker that does nothing). A peer that
 closes in the instant before a send is therefore not detected, and that send
@@ -168,10 +171,45 @@ The three NACK metrics carry `ack_code`, `correlation_id`, `message_id` and
 carries identifiers and **never** payload (`index.md` §0.8): a dead-letter
 queue is read by people who are not entitled to the message.
 
+An acknowledgement that names another message is `INVALID` whatever its code
+(§3.8.2).
+
 This supersedes the earlier rule that `AR` and `AE` were both retried until
 `MaxDeliveryCount`. It applies to the two HL7 senders only; the SOAP senders
 are unchanged (§4.4), and keep the single-state `Rejected` verdict and
 the `MESSAGE_PROCESSED` event that goes with it (§2.1).
+
+### §3.8 An acknowledgement must be this message's
+
+Deviation from the Python, which reads the next frame on the connection as the
+answer to the message it has just sent. On a long-lived connection (§3.1) that
+is unsafe: a receiver that sends two frames for one message (`CA` then `AA`
+in enhanced mode, or a duplicate) leaves one behind, the next message takes it
+as its own, and from then on every answer is one message late. Found
+2026-12-22: a receiver that acknowledged message 1 twice and answered `AE` to
+message 2 had message 2 **completed**, which §1.1 forbids.
+
+§3.8.1 **Data waiting before a send is never read as a reply.** Nothing has
+been sent that it could be answering, so the connection is dropped and a new
+one opened. It is not drained: the rest of the frame may still be in flight.
+
+§3.8.2 **A non-blank `MSA-2` that differs from the sent `MSH-10` is not a
+delivery**, whatever `MSA-1` says: outcome `INVALID` (§3.7.1), abandoned and
+redelivered. It is judged before the code, so another message's `AR` cannot
+dead-letter this one. The comparison ignores surrounding white space and
+nothing else. The log line carries neither id. The message may in fact have
+been accepted; redelivering it is the safe direction.
+
+§3.8.3 **A blank `MSA-2` is accepted**, with a warning, and judged by its code
+alone. HL7 requires the field but receivers omit it, and refusing would stop a
+working flow. §3.8.1 is then the only protection.
+
+§3.8.4 After any `INVALID` outcome the connection is dropped, because the real
+acknowledgement may still arrive on it.
+
+*Assumption, unverified against production:* MPI and the other receivers echo
+`MSH-10` in full. One that truncates or rewrites it would have every message
+refused, retried and dead-lettered; check each receiver before cutover.
 
 ---
 

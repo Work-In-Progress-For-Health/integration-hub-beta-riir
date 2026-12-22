@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use hl7_sender::{Destination, MllpClient};
-use ihb_sender::{Delivery, DeliveryError, Verdict};
+use ihb_sender::{Delivery, DeliveryError, NackClass, Verdict};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -316,4 +316,131 @@ async fn a_connection_the_peer_closed_is_rebuilt_rather_than_reused() {
         2,
         "the closed connection was not reused: a second one was opened"
     );
+}
+
+/// One reply frame's text: `code` for the message `control_id`.
+fn ack(code: &str, control_id: &str) -> String {
+    format!(
+        "MSH|^~\\&|100|100|252|252|20250505232332||ACK^A31^ACK|A9|P|2.5\rMSA|{code}|{control_id}"
+    )
+}
+
+/// A listener that answers each *message*, on whatever connection it arrives,
+/// with the next entry of `script`: every frame of it, each in its own write
+/// so a second one lands after the first has been read.
+async fn frames_per_message(script: Vec<Vec<String>>) -> Receiver {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&connections);
+    let messages = Arc::new(AtomicUsize::new(0));
+
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            counter.fetch_add(1, Ordering::SeqCst);
+            let script = script.clone();
+            let messages = Arc::clone(&messages);
+            tokio::spawn(async move {
+                let mut buffer = vec![0_u8; 8192];
+                while let Ok(read) = stream.read(&mut buffer).await
+                    && read > 0
+                {
+                    let index = messages.fetch_add(1, Ordering::SeqCst);
+                    for frame in script.get(index).into_iter().flatten() {
+                        let _ = stream
+                            .write_all(&hl7_2_mllp::encode(frame.as_bytes()))
+                            .await;
+                        let _ = stream.flush().await;
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+            });
+        }
+    });
+
+    Receiver {
+        address,
+        connections,
+        closed: Arc::new(AtomicUsize::new(0)),
+        _task: task,
+    }
+}
+
+#[tokio::test]
+async fn a_second_ack_for_one_message_is_not_credited_to_the_next() {
+    // `spec/10-senders.md` §3.8.1. The receiver acknowledges message 1 twice
+    // and refuses message 2. Reading the leftover `AA` as message 2's answer
+    // completed a message the receiver had refused, and left every later ACK
+    // on the connection one message behind.
+    for blank_msa_2 in [false, true] {
+        // With `MSA-2` blank only the waiting-bytes check can tell.
+        let id = |id: &'static str| if blank_msa_2 { "" } else { id };
+        let receiver = frames_per_message(vec![
+            vec![ack("CA", id("MSGID1")), ack("AA", id("MSGID1"))],
+            vec![ack("AE", id("MSGID2"))],
+        ])
+        .await;
+        let mut client = client(&receiver, Duration::from_secs(5));
+
+        assert!(client.deliver(MESSAGE).await.unwrap().is_accepted());
+        // Long enough for the second frame to be waiting in the socket.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let second = client
+            .deliver(&MESSAGE.replace("MSGID1", "MSGID2"))
+            .await
+            .unwrap();
+
+        assert!(!second.is_accepted(), "{second:?}");
+        assert!(
+            second.acknowledgement().contains("MSA|AE|"),
+            "the answer to message 2 itself: {second:?}"
+        );
+        assert_eq!(receiver.connections.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[tokio::test]
+async fn an_ack_that_names_another_message_neither_completes_nor_dead_letters() {
+    // §3.8.2 — whatever its code: `AR` for another message must not
+    // dead-letter this one either. The connection goes too, so message 3
+    // starts in step.
+    for code in ["AA", "CA", "AE", "AR"] {
+        let receiver = frames_per_message(vec![
+            vec![ack(code, "SOMETHING-ELSE")],
+            vec![ack("AA", "MSGID1")],
+        ])
+        .await;
+        let mut client = client(&receiver, Duration::from_secs(5));
+
+        let verdict = client.deliver(MESSAGE).await.unwrap();
+        let Verdict::Nack {
+            class,
+            code: read,
+            reason,
+            ..
+        } = verdict
+        else {
+            panic!("{code}: expected a retryable refusal, got {verdict:?}");
+        };
+        assert_eq!((class, read), (NackClass::Invalid, None), "{code}");
+        assert!(!reason.contains("SOMETHING-ELSE"), "{reason}");
+
+        assert!(client.deliver(MESSAGE).await.unwrap().is_accepted());
+        assert_eq!(receiver.connections.load(Ordering::SeqCst), 2, "{code}");
+    }
+}
+
+#[tokio::test]
+async fn an_ack_with_a_blank_msa_2_is_still_accepted() {
+    // §3.8.3 — some receivers leave it out, and the connection is known to
+    // be in step, so refusing would stop a flow that works.
+    let receiver = frames_per_message(vec![vec![ack("AA", "")], vec![ack("AA", "")]]).await;
+    let mut client = client(&receiver, Duration::from_secs(5));
+
+    assert!(client.deliver(MESSAGE).await.unwrap().is_accepted());
+    assert!(client.deliver(MESSAGE).await.unwrap().is_accepted());
+    assert_eq!(receiver.connections.load(Ordering::SeqCst), 1);
 }
