@@ -69,6 +69,11 @@ batch     = clamp(allowable, 1, MAX_BATCH_SIZE)
 With no throttle configured the batch is `MAX_BATCH_SIZE`. A reduction MUST
 be logged at warn naming both sizes, the limit and the interval.
 
+§2.3.1 `MAX_BATCH_SIZE` MUST be positive. Zero is a **startup failure** naming
+the variable: a sender that asks for no messages receives none, for ever, with
+its health check green. `fhir-sender` (§8.7) and `message-store-service`
+already refused it.
+
 §2.4 **Throttling.** `message_throttler.py`. Configured by
 `MAX_MESSAGES_PER_MINUTE`; absent means unthrottled. The interval is
 `60 / max_messages_per_minute` seconds.
@@ -528,7 +533,7 @@ name has no separator and is not an `MSH` (no `|` is assumed).
 | `DB_PROCEDURE_TYPE` | `queue_message` | `queue_message`, `queue_id_update` (§7.8), `update_identifier` (§7.9) or `trrr` (§7.10), case-insensitive. **Anything else is a startup failure**; upstream treats it as `queue_message`, so a typo runs the wrong procedure and fails at the first message |
 | `SOURCE_SYSTEM` | `328` | The authority an `A31` is taken to come from when neither the `SourceSystem` property nor `MSH-3.1` says (§7.8) |
 | `DEFAULT_IS_PRIORITY` | `0` | Non-zero sets `@IsPriority` |
-| `MAX_BATCH_SIZE` | `10` | |
+| `MAX_BATCH_SIZE` | `10` | Positive; zero is a startup failure (§2.3.1) |
 | `WORKFLOW_ID`, `MICROSERVICE_ID`, `PEER_SERVICE` | `risp-to-wrrs`, `wrrs_stmsg_dbsender`, `WRRS`; for `trrr`, `lims-to-trrr`, `db_sender_trrr`, `TRRR` | |
 | `HEALTH_BOARD`, `PEER_SERVICE` | `SHARED`, `WRRS` | |
 

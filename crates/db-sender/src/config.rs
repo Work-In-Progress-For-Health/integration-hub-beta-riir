@@ -326,7 +326,10 @@ impl AppConfig {
             default_is_priority: priority != 0,
             // Fails at startup on garbage rather than falling back, as
             // `spec/02-configuration.md` §5.1 does for the transformers.
-            max_batch_size: reader.integer_or("MAX_BATCH_SIZE", 10),
+            // Zero counts as garbage (`spec/10-senders.md` §2.3.1).
+            max_batch_size: reader
+                .optional_positive_integer("MAX_BATCH_SIZE")
+                .unwrap_or(10),
             redaction_enabled: reader.lenient_bool_or("HL7_LOG_REDACTION_ENABLED", true),
         };
 
@@ -383,6 +386,19 @@ mod tests {
         let mut pairs = valid();
         pairs.extend_from_slice(extra);
         AppConfig::from_pairs(pairs)
+    }
+
+    #[test]
+    fn a_batch_size_of_zero_is_refused_at_startup() {
+        // `spec/10-senders.md` §2.3.1.
+        for bad in ["0", "-1", "ten"] {
+            let error = with(&[("MAX_BATCH_SIZE", bad)]).unwrap_err();
+            assert!(error.to_string().contains("MAX_BATCH_SIZE"), "{error}");
+        }
+
+        assert_eq!(with(&[]).unwrap().max_batch_size, 10);
+        assert_eq!(with(&[("MAX_BATCH_SIZE", " ")]).unwrap().max_batch_size, 10);
+        assert_eq!(with(&[("MAX_BATCH_SIZE", "7")]).unwrap().max_batch_size, 7);
     }
 
     #[test]

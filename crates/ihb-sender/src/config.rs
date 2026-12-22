@@ -272,7 +272,11 @@ impl Config {
             message_store_unused_queue: store.unused_queue,
             accept_any_session,
             replay_session_id,
-            max_batch_size: reader.integer_or("MAX_BATCH_SIZE", DEFAULT_MAX_BATCH_SIZE),
+            // `spec/10-senders.md` §2.3.1 — zero would receive nothing, for
+            // ever, while the health check stayed green.
+            max_batch_size: reader
+                .optional_positive_integer("MAX_BATCH_SIZE")
+                .unwrap_or(DEFAULT_MAX_BATCH_SIZE),
             // §2.4.3 — a configured zero is a startup failure, which
             // `optional_positive_integer` is exactly.
             max_messages_per_minute: reader.optional_positive_integer("MAX_MESSAGES_PER_MINUTE"),
@@ -421,6 +425,24 @@ mod tests {
             let error = hl7_with(&extra).unwrap_err().to_string();
             assert!(error.contains(wanted), "{error}");
         }
+    }
+
+    #[test]
+    fn a_batch_size_of_zero_is_refused_at_startup() {
+        // `spec/10-senders.md` §2.3.1.
+        let queue = ("INGRESS_QUEUE_NAME", "q");
+        for bad in ["0", "-1", "ten"] {
+            let error = hl7_with(&[queue, ("MAX_BATCH_SIZE", bad)]).unwrap_err();
+            assert!(error.to_string().contains("MAX_BATCH_SIZE"), "{error}");
+        }
+
+        let size = |extra: &[(&str, &str)]| hl7_with(extra).unwrap().max_batch_size;
+        assert_eq!(size(&[queue]), DEFAULT_MAX_BATCH_SIZE);
+        assert_eq!(
+            size(&[queue, ("MAX_BATCH_SIZE", "")]),
+            DEFAULT_MAX_BATCH_SIZE
+        );
+        assert_eq!(size(&[queue, ("MAX_BATCH_SIZE", "7")]), 7);
     }
 
     #[test]
