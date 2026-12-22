@@ -523,6 +523,8 @@ reaches this transformer.
 | `EVN-2.1` | `EVN-2.1` | timezone-stripped per §5.6, when non-empty |
 | `EVN-6.1` | `EVN-6.1` | timezone-stripped per §5.6, when non-empty |
 
+An explicit null in `EVN-2.1` or `EVN-6.1` is kept (§5.6.2).
+
 ### §5.3 `PID`
 
 Skipped when the source has no `PID`.
@@ -533,7 +535,7 @@ Skipped when the source has no `PID`.
 | `PID-3[2]` | `PID-3[1]` | §5.3.2 |
 | `PID-5.1.1` | `PID-5.1.1` | copy |
 | `PID-5.2` … `PID-5.5` | same | copy, each |
-| `PID-7.1` | `PID-7.1` | timezone-stripped per §5.6, when non-empty |
+| `PID-7.1` | `PID-7.1` | timezone-stripped per §5.6, when non-empty; an explicit null is kept (§5.6.2) |
 | `PID-8` | `PID-8` | copy |
 | `PID-11.1.1` | `PID-11.1` | set — the whole field, because `SAD` does not exist in HL7 2.3.1 |
 | `PID-11.2` … `PID-11.5` | same | copy, each |
@@ -564,6 +566,21 @@ MPI reads `PID-3[1]`, and leaving an empty repetition there would put the
 patient's only identifier somewhere MPI does not look. The `a08` fixture in
 `pims_messages.py` is exactly this case — its first repetition has an empty
 `CX.1` — which is why it is in the corpus.
+
+§5.3.2b **A message with no usable identifier is refused.** When neither
+§5.3.1 nor §5.3.2 maps a repetition, the transform fails with
+
+```
+could not map PID-3: no usable identifier: expected an NI in the first repetition or a PI in the second
+```
+
+This is a **deviation**: the Python forwards the message with `PID-3` empty,
+so MPI is asked to create or update a patient it cannot identify. It happens
+when `PID-3` is absent, when both values are blank or the explicit null, and
+when the repetitions arrive the other way round (`PI` then `NI`), because each
+guard looks at one position. Whether to accept the reversed order is for the
+Hub team: it would change which identifiers MPI receives. The text carries no
+value. Found by audit, 2026-12-22.
 
 §5.3.3 Death date: when `PID-29.1` has **more than 6 characters**, it is
 timezone-stripped per §5.6; otherwise it is set to `""` — HL7's explicit
@@ -599,12 +616,25 @@ Applied only for `A04` and `A08` source triggers.
    Anything else **fails** the transform with
 
    ```
-   Invalid datetime format after timezone removal: '{value}'. Expected format: YYYYMMDD (8 digits) or YYYYMMDDHHMMSS (14 digits)
+   Invalid datetime format after timezone removal in {path}. Expected format: YYYYMMDD (8 digits) or YYYYMMDDHHMMSS (14 digits)
    ```
+
+   `{path}` is the field, for example `PID-7.1`. This is a **deviation**: the
+   Python quotes the value there. §1.6 writes the text to the log and to the
+   `MESSAGE_FAILED` event, [`index.md`](index.md) §0.8 lets no field value
+   reach either, and one of these fields is a date of birth. The opening
+   words, which support teams search for, are the same. Found by audit,
+   2026-12-22.
 
 §5.6.1 Only `+` offsets are handled. A `-` offset is not stripped and will
 fail step 3. This matches the Python and the PIMS feed, which only ever
 sends `+`.
+
+§5.6.2 **An explicit null is copied as a null** in `MSH-7.1`, `EVN-2.1`,
+`EVN-6.1` and `PID-7.1`. It decodes to the empty string (§2.2.2d), so "when
+non-empty" dropped it, and "clear the date of birth you hold" reached MPI as
+"nothing to say". `PID-29.1` has its own rule (§5.3.3). Found by audit,
+2026-12-22.
 
 ### §5.7 `MRG`
 
@@ -619,7 +649,7 @@ Skipped when the source has no `MRG`. Applied **only** when the source
 
 ### §5.8 Non-specific segments
 
-Copied verbatim when present, in this order — note `PV1` is **absent** from
+Every occurrence is copied verbatim when present (§2.2.3), in this order — note `PV1` is **absent** from
 this list, unlike ChemoCare, because §5.5 owns it:
 
 ```

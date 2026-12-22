@@ -50,7 +50,11 @@ use std::sync::Arc;
 
 use hl7_2::Message;
 use ihb_bus::metadata::Properties;
-use ihb_fields::{copy, copy_to, ensure_repetitions, read, set, trim_trailing_separators};
+use ihb_fields::{
+    MULTIPLE_PATIENT_GROUPS, copy, copy_segment, copy_to, ensure_repetitions,
+    has_multiple_patient_groups, is_explicit_null, listed_segments, read, segment_count, set,
+    trim_trailing_separators,
+};
 use ihb_transformer::{TransformError, Transformer};
 
 use crate::datetime::strip_timezone;
@@ -126,8 +130,10 @@ impl Pims {
     ///
     /// # Errors
     ///
-    /// [`TransformError`] when a timestamp cannot be stripped (§5.6) or a
-    /// field cannot be written.
+    /// [`TransformError`] when the message is about more than one patient
+    /// (§2.2.4), when `PID-3` holds no identifier MPI can use (§5.3.2b), when
+    /// a timestamp cannot be stripped (§5.6), or when a field cannot be
+    /// written.
     pub fn map(&self, message: &Message) -> Result<Message, TransformError> {
         self.map_with(message, None)
     }
@@ -168,6 +174,14 @@ impl Pims {
             .map_err(|error| TransformError::Parse(error.to_string()))?;
         let source = &flat;
 
+        // §2.2.4 — an `ADT_A39` may carry several `PATIENT` groups, and the
+        // mappers below address *the* `PID` and *the* `MRG`.
+        if has_multiple_patient_groups(source) {
+            return Err(TransformError::Rejected(
+                MULTIPLE_PATIENT_GROUPS.to_string(),
+            ));
+        }
+
         let trigger = read(source, "MSH-9.2");
         let a04_or_a08 = is_a04_or_a08(&trigger);
 
@@ -196,11 +210,12 @@ impl Pims {
         }
 
         for name in NON_SPECIFIC {
-            if !has(source, name) {
-                continue;
-            }
-            if let Err(error) = copy_segment(source, &mut out, name) {
-                tracing::warn!("Error copying segment {name}: {error}");
+            // §2.2.3 — every occurrence.
+            for occurrence in 1..=segment_count(source, name) {
+                if !copy_segment(source, &mut out, name, occurrence) {
+                    // §4.6.1's wording, which §5.8 shares.
+                    tracing::warn!("Error copying segment {name}: the output has no place for it");
+                }
             }
         }
 
@@ -378,8 +393,7 @@ fn map_msh(source: &Message, target: &mut Message, trigger: &str) -> Result<(), 
     set(target, "MSH-5.1", "200")?;
     set(target, "MSH-6.1", "200")?;
 
-    let stamped = strip_timezone(&read(source, "MSH-7.1"))?;
-    set(target, "MSH-7.1", &stamped)?;
+    copy_stripped(source, target, "MSH-7.1")?;
 
     copy(source, target, "MSH-8")?;
 
@@ -398,18 +412,29 @@ fn map_msh(source: &Message, target: &mut Message, trigger: &str) -> Result<(), 
     Ok(())
 }
 
+/// Copy a timestamp with its timezone stripped (§5.6).
+///
+/// An explicit null is copied as one (§5.6.2): it is not a timestamp that
+/// failed to parse, and it reads as empty, so it used to be dropped and "clear
+/// this" became "nothing to say". An absent value writes nothing.
+fn copy_stripped(source: &Message, target: &mut Message, path: &str) -> Result<(), TransformError> {
+    if is_explicit_null(source, path) {
+        return Ok(target.set_null(path)?);
+    }
+    let value = read(source, path);
+    if !value.is_empty() {
+        set(target, path, &strip_timezone(path, &value)?)?;
+    }
+    Ok(())
+}
+
 /// §5.2 — `EVN`: copies `EVN-1`, and strips the timezone from `EVN-2.1` and
 /// `EVN-6.1` when present (§5.6). A malformed timestamp fails the message
 /// rather than being forwarded unstripped.
 fn map_evn(source: &Message, target: &mut Message) -> Result<(), TransformError> {
     copy(source, target, "EVN-1")?;
-    for path in ["EVN-2.1", "EVN-6.1"] {
-        let value = read(source, path);
-        if !value.is_empty() {
-            set(target, path, &strip_timezone(&value)?)?;
-        }
-    }
-    Ok(())
+    copy_stripped(source, target, "EVN-2.1")?;
+    copy_stripped(source, target, "EVN-6.1")
 }
 
 /// §5.3 — `PID`, including the two guarded identifier repetitions.
@@ -449,15 +474,21 @@ fn map_pid(source: &Message, target: &mut Message) -> Result<(), TransformError>
         set(target, &format!("PID-3[{written}].5"), mapped_type)?;
     }
 
+    // §5.3.2b — MPI files a record by these. One with neither would arrive as
+    // a patient with no identifier, so it stops here, where it can be seen.
+    if written == 0 {
+        return Err(TransformError::field(
+            "PID-3",
+            "no usable identifier: expected an NI in the first repetition or a PI in the second",
+        ));
+    }
+
     copy(source, target, "PID-5.1.1")?;
     for component in 2..=5 {
         copy(source, target, &format!("PID-5.{component}"))?;
     }
 
-    let birth = read(source, "PID-7.1");
-    if !birth.is_empty() {
-        set(target, "PID-7.1", &strip_timezone(&birth)?)?;
-    }
+    copy_stripped(source, target, "PID-7.1")?;
     copy(source, target, "PID-8")?;
 
     // §5.3 — the whole of `PID-11.1` into `PID-11.1.1`, because `SAD` does
@@ -480,7 +511,7 @@ fn map_pid(source: &Message, target: &mut Message) -> Result<(), TransformError>
     // death date it holds.
     let death = read(source, "PID-29.1");
     if death.chars().count() > 6 {
-        set(target, "PID-29.1", &strip_timezone(&death)?)?;
+        set(target, "PID-29.1", &strip_timezone("PID-29.1", &death)?)?;
     } else {
         set(target, "PID-29.1", datetime::EXPLICIT_NULL)?;
     }
@@ -516,24 +547,6 @@ fn has(message: &Message, name: &str) -> bool {
     message.segments().any(|segment| segment.name == name)
 }
 
-/// How many fields the first segment of this name carries; `0` if absent.
-fn field_count(message: &Message, name: &str) -> usize {
-    message
-        .segments()
-        .find(|segment| segment.name == name)
-        .map_or(0, |segment| segment.fields.len())
-}
-
-/// Copy a whole segment, field by field (§5.8).
-///
-/// The count comes from the source, so no trailing empty fields are invented.
-fn copy_segment(source: &Message, target: &mut Message, name: &str) -> Result<(), TransformError> {
-    for index in 1..=field_count(source, name) {
-        copy(source, target, &format!("{name}-{index}"))?;
-    }
-    Ok(())
-}
-
 /// The output's segments as bare ER7, in §5's order: `MSH`, `EVN`, `PID`,
 /// then (for `A04`/`A08`) `PD1` and `PV1`, `MRG` for an exact `A40`, then
 /// [`NON_SPECIFIC`].
@@ -558,11 +571,8 @@ fn skeleton(source: &Message, trigger: &str, a04_or_a08: bool) -> String {
     if trigger == "A40" && has(source, "MRG") {
         names.push("MRG");
     }
-    for name in NON_SPECIFIC {
-        if has(source, name) {
-            names.push(name);
-        }
-    }
+    // §2.2.3 — one place per occurrence.
+    names.extend(listed_segments(source, NON_SPECIFIC));
 
     names
         .into_iter()
@@ -847,7 +857,13 @@ mod tests {
     fn absent_and_null_sources_are_not_looked_up() {
         // §5.10.1: an empty table would fail any lookup that was attempted.
         let none = Stub(vec![]);
-        let bare = a04(&pid(&[(3, "N4000000001^3^^^XX"), (16, "\"\""), (22, "  ")]));
+        // The `PI` is there because a message with no usable identifier is
+        // refused (§5.3.2b) before any lookup.
+        let bare = a04(&pid(&[
+            (3, "N4000000001^3^^^XX~N1000001^^^^PI"),
+            (16, "\"\""),
+            (22, "  "),
+        ]));
 
         let out = Pims.map_enriched(&bare, &none).unwrap();
 
@@ -858,7 +874,9 @@ mod tests {
     #[test]
     fn the_nhs_status_comes_from_the_ni_repetition_wherever_it_is() {
         // §5.10: first repetition whose CX.5 is NI, case-insensitive.
-        let message = a04(&pid(&[(3, "N1^^^^PI~N4000000001^3^^^ni")]));
+        // The leading `NI` has no value, so `PID-3[2]` is what is mapped; the
+        // status is read from the first `NI` that is there at all.
+        let message = a04(&pid(&[(3, "^^^^XX~N1^^^^PI~N4000000001^3^^^ni")]));
         let table = Stub(vec![(Dataset::NhsStatus, "3", "7")]);
 
         let out = Pims.map_enriched(&message, &table).unwrap();
@@ -913,6 +931,75 @@ mod tests {
             .unwrap();
 
         assert_eq!(properties["MessageType"], "A28");
+    }
+
+    #[test]
+    fn a_message_with_no_usable_identifier_is_refused_without_quoting_one() {
+        // §5.3.2b — each of these was forwarded with an empty `PID-3`.
+        for pid_3 in [
+            "",
+            "N1000001^^^^PI~N4000000001^03^^^NI", // the wrong way round
+            "N4000000001^03^^^XX",
+            "\"\"^^^^NI~\"\"^^^^PI",
+        ] {
+            let error = Pims.map(&a04(&format!("PID|||{pid_3}"))).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "could not map PID-3: no usable identifier: expected an NI in the first \
+                 repetition or a PI in the second",
+                "{pid_3}"
+            );
+        }
+    }
+
+    #[test]
+    fn more_than_one_patient_is_refused() {
+        // §2.2.4 — the shape `ADT_A39` allows and the mapping cannot carry.
+        let message = ihb_validation::parse(
+            "MSH|^~\\&|PIMS|X|EMPI|EMPI|20250702085450+0000||ADT^A40^ADT_A39|1|P|2.3.1\r\
+             EVN||20250702085440+0000\r\
+             PID|||1^01^^^NI\rMRG|OLDA\rPID|||2^01^^^NI\rMRG|OLDB",
+        )
+        .unwrap();
+        assert_eq!(
+            Pims.map(&message).unwrap_err(),
+            TransformError::Rejected("Multiple patient groups are not supported".to_string())
+        );
+    }
+
+    #[test]
+    fn every_occurrence_of_a_repeating_segment_is_kept() {
+        // §2.2.3 — only the first of each used to reach MPI.
+        let message = a04("PID|||1^01^^^NI\rOBX|1|ST|A||first\rOBX|2|ST|B||second\r\
+             AL1|1|DA|PEN\rAL1|2|FA|NUT");
+        let out = Pims.map(&message).unwrap().to_er7();
+        assert!(
+            out.ends_with("\rOBX|1|ST|A||first\rOBX|2|ST|B||second\rAL1|1|DA|PEN\rAL1|2|FA|NUT"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn an_explicit_null_timestamp_is_kept_as_a_null() {
+        // §5.6.2 — "clear this" is not "nothing to say".
+        let message = ihb_validation::parse(
+            "MSH|^~\\&|PIMS|X|EMPI|EMPI|20250702085450+0000||ADT^A04^ADT_A01|1|P|2.3.1\r\
+             EVN||\"\"\rPID|||1^01^^^NI||||\"\"",
+        )
+        .unwrap();
+        let out = Pims.map(&message).unwrap();
+        assert!(is_explicit_null(&out, "PID-7.1"), "{}", out.to_er7());
+        assert!(is_explicit_null(&out, "EVN-2.1"), "{}", out.to_er7());
+        assert!(!is_explicit_null(&out, "EVN-6.1"), "absent stays absent");
+    }
+
+    #[test]
+    fn a_bad_timestamp_names_its_field_and_never_its_value() {
+        // §5.6 and spec/index.md §0.8.4 — this text reaches the log and the
+        // event store, and `PID-7` is a date of birth.
+        let error = Pims.map(&a04("PID|||1^01^^^NI||||1975010")).unwrap_err();
+        assert!(error.to_string().contains("PID-7.1"), "{error}");
+        assert!(!format!("{error} {error:?}").contains("1975010"));
     }
 
     #[test]

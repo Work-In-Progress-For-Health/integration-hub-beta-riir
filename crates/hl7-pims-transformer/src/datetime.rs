@@ -8,7 +8,7 @@ use ihb_transformer::TransformError;
 /// (`spec/09-transformers.md` §5.3.3).
 pub const EXPLICIT_NULL: &str = "\"\"";
 
-/// Strip a `+` timezone offset, and check what is left is a date or a
+/// Strip a `+` timezone offset from the value at `path`, and check what is left is a date or a
 /// timestamp.
 ///
 /// 1. Blank or whitespace returns `""`.
@@ -26,12 +26,12 @@ pub const EXPLICIT_NULL: &str = "\"\"";
 /// ```
 /// use hl7_pims_transformer::datetime::strip_timezone;
 ///
-/// assert_eq!(strip_timezone("20250702085450+0000")?, "20250702085450");
-/// assert_eq!(strip_timezone("20250702")?, "20250702");
-/// assert_eq!(strip_timezone("  ")?, "");
+/// assert_eq!(strip_timezone("PID-7.1", "20250702085450+0000")?, "20250702085450");
+/// assert_eq!(strip_timezone("PID-7.1", "20250702")?, "20250702");
+/// assert_eq!(strip_timezone("PID-7.1", "  ")?, "");
 ///
 /// // PIMS sends the date of birth with a bare `+` and a degree indicator.
-/// assert_eq!(strip_timezone("20000101+^D")?, "20000101");
+/// assert_eq!(strip_timezone("PID-7.1", "20000101+^D")?, "20000101");
 /// # Ok::<(), ihb_transformer::TransformError>(())
 /// ```
 ///
@@ -41,9 +41,9 @@ pub const EXPLICIT_NULL: &str = "\"\"";
 /// ```
 /// use hl7_pims_transformer::datetime::strip_timezone;
 ///
-/// assert!(strip_timezone("20250702085450-0500").is_err());
+/// assert!(strip_timezone("PID-7.1", "20250702085450-0500").is_err());
 /// ```
-pub fn strip_timezone(value: &str) -> Result<String, TransformError> {
+pub fn strip_timezone(path: &str, value: &str) -> Result<String, TransformError> {
     // Step 1.
     if value.trim().is_empty() {
         return Ok(String::new());
@@ -60,9 +60,10 @@ pub fn strip_timezone(value: &str) -> Result<String, TransformError> {
     }
 
     // The wording is normative — §5.6, and the PIMS support team matches on
-    // it. Note it quotes the value *after* stripping, not the original.
+    // its opening. It names the field, never the value: the Python quoted it,
+    // and one of these fields is a date of birth (`spec/index.md` §0.8).
     Err(TransformError::Datetime(format!(
-        "Invalid datetime format after timezone removal: '{stripped}'. \
+        "Invalid datetime format after timezone removal in {path}. \
          Expected format: YYYYMMDD (8 digits) or YYYYMMDDHHMMSS (14 digits)"
     )))
 }
@@ -75,7 +76,7 @@ mod tests {
     fn blank_returns_empty_rather_than_failing() {
         // §5.6 step 1. A field PIMS did not send is not an error.
         for value in ["", " ", "\t", "   \r"] {
-            assert_eq!(strip_timezone(value).unwrap(), "");
+            assert_eq!(strip_timezone("PID-7.1", value).unwrap(), "");
         }
     }
 
@@ -83,24 +84,32 @@ mod tests {
     fn an_offset_is_removed_and_both_widths_are_accepted() {
         // §5.6 steps 2 and 3.
         assert_eq!(
-            strip_timezone("20250702085450+0000").unwrap(),
+            strip_timezone("PID-7.1", "20250702085450+0000").unwrap(),
             "20250702085450"
         );
-        assert_eq!(strip_timezone("20250702+0100").unwrap(), "20250702");
-        assert_eq!(strip_timezone("20250702085450").unwrap(), "20250702085450");
-        assert_eq!(strip_timezone("20250702").unwrap(), "20250702");
-        assert_eq!(strip_timezone("  20250702  ").unwrap(), "20250702");
+        assert_eq!(
+            strip_timezone("PID-7.1", "20250702+0100").unwrap(),
+            "20250702"
+        );
+        assert_eq!(
+            strip_timezone("PID-7.1", "20250702085450").unwrap(),
+            "20250702085450"
+        );
+        assert_eq!(strip_timezone("PID-7.1", "20250702").unwrap(), "20250702");
+        assert_eq!(
+            strip_timezone("PID-7.1", "  20250702  ").unwrap(),
+            "20250702"
+        );
     }
 
     #[test]
     fn the_failure_text_is_the_specified_one() {
-        // §5.6 step 3 — normative, and it quotes the value *after*
-        // stripping rather than the original.
-        let error = strip_timezone("2025070").unwrap_err();
+        // §5.6 step 3 — normative, and it names the field, not the value.
+        let error = strip_timezone("PID-7.1", "2025070").unwrap_err();
 
         assert_eq!(
             error.to_string(),
-            "Invalid datetime format after timezone removal: '2025070'. \
+            "Invalid datetime format after timezone removal in PID-7.1. \
              Expected format: YYYYMMDD (8 digits) or YYYYMMDDHHMMSS (14 digits)"
         );
     }
@@ -110,8 +119,8 @@ mod tests {
         // §5.6.1 — deliberately. The PIMS feed only ever sends `+`, and
         // inventing `-` handling would be untested behaviour on a path that
         // touches every message.
-        let error = strip_timezone("20250702085450-0500").unwrap_err();
-        assert!(error.to_string().contains("-0500"), "{error}");
+        let error = strip_timezone("PID-7.1", "20250702085450-0500").unwrap_err();
+        assert!(!error.to_string().contains("0500"), "{error}");
     }
 
     #[test]
@@ -123,7 +132,10 @@ mod tests {
             "abcdefgh",
             "2025070208545O",
         ] {
-            assert!(strip_timezone(value).is_err(), "{value:?} should fail");
+            assert!(
+                strip_timezone("PID-7.1", value).is_err(),
+                "{value:?} should fail"
+            );
         }
     }
 }
