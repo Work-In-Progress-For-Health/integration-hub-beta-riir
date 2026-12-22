@@ -10,7 +10,7 @@
 //! and a wrong one is a `400` that §4.2 turns into a blank panel. They are
 //! pinned as constants with a test, and named in §4.6.
 
-use crate::azure::http::{HttpError, HttpsClient};
+use crate::azure::http::{HttpError, HttpsClient, REQUEST_TIMEOUT};
 use crate::health::{ContainerState, QueueDepths};
 use crate::observe::Container;
 
@@ -22,6 +22,12 @@ pub const CONTAINER_APPS_API_VERSION: &str = "2024-03-01";
 
 /// The ARM host (§4.6).
 pub const ARM_HOST: &str = "https://management.azure.com";
+
+/// How many pages of one list are read (§4.6.5).
+///
+/// ARM serves about a hundred entries a page, so this is thousands of queues.
+/// It is there to end a list that links to itself.
+pub const MAX_PAGES: usize = 50;
 
 /// Where to look.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +103,79 @@ impl Scope {
     }
 }
 
+/// Read a whole ARM list, page by page (§4.6.5).
+///
+/// The pages share one request's deadline: §2.2.2 gives a page of the
+/// dashboard a time to answer in, however long the list is.
+async fn list(
+    client: &HttpsClient,
+    token: &str,
+    url: String,
+) -> Result<serde_json::Value, HttpError> {
+    let pages = collect_pages(url, |url| async move {
+        client.get_json(&url, Some(token)).await
+    });
+
+    tokio::time::timeout(REQUEST_TIMEOUT, pages)
+        .await
+        .unwrap_or(Err(HttpError::Timeout))
+}
+
+/// Follow `nextLink` from `first`, and return the entries of every page as
+/// one `{"value": [...]}`.
+///
+/// Takes the fetch as a parameter so the bounds can be tested without a
+/// subscription. A failure on any page fails the list: the entries read so
+/// far are a partial list, which §2.2.3 does not allow to look like a whole
+/// one.
+async fn collect_pages<F, Fut>(first: String, fetch: F) -> Result<serde_json::Value, HttpError>
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Result<serde_json::Value, HttpError>>,
+{
+    let mut values = Vec::new();
+    let mut next = Some(first);
+
+    for _ in 0..MAX_PAGES {
+        let Some(url) = next.take() else { break };
+        let mut page = fetch(url).await?;
+        next = next_link(&page)?;
+        match page.get_mut("value").map(serde_json::Value::take) {
+            Some(serde_json::Value::Array(entries)) => values.extend(entries),
+            _ => return Err(HttpError::Body("a list page has no value array".into())),
+        }
+    }
+
+    if next.is_some() {
+        return Err(HttpError::Body(format!(
+            "the list is longer than {MAX_PAGES} pages"
+        )));
+    }
+    Ok(serde_json::json!({ "value": values }))
+}
+
+/// The next page of a list, when there is one (§4.6.5).
+///
+/// Refused when it leaves ARM: the request carries a token for the whole
+/// subscription. The prefix ends in a slash, so that neither
+/// `management.azure.com.example` nor `management.azure.com@example` passes.
+fn next_link(page: &serde_json::Value) -> Result<Option<String>, HttpError> {
+    match page.get("nextLink").and_then(serde_json::Value::as_str) {
+        None | Some("") => Ok(None),
+        Some(link)
+            if link
+                .strip_prefix(ARM_HOST)
+                .is_some_and(|rest| rest.starts_with('/')) =>
+        {
+            Ok(Some(link.to_string()))
+        }
+        // The link is not shown: it is not ours, and it may carry a token.
+        Some(_) => Err(HttpError::Url(
+            "a list's next page is not on the management host".into(),
+        )),
+    }
+}
+
 /// Read every queue's depths (§4.3, §3.2).
 ///
 /// # Errors
@@ -109,9 +188,7 @@ pub async fn queue_depths(
     scope: &Scope,
     namespace: &str,
 ) -> Result<std::collections::BTreeMap<String, QueueDepths>, HttpError> {
-    let document = client
-        .get_json(&scope.queues_url(namespace), Some(token))
-        .await?;
+    let document = list(client, token, scope.queues_url(namespace)).await?;
 
     Ok(parse_queues(&document))
 }
@@ -166,19 +243,12 @@ pub async fn topics(
     scope: &Scope,
     namespace: &str,
 ) -> Result<Vec<crate::topics::Topic>, HttpError> {
-    let document = client
-        .get_json(&scope.topics_url(namespace), Some(token))
-        .await?;
+    let document = list(client, token, scope.topics_url(namespace)).await?;
     let mut topics = crate::topics::parse_topics(&document);
 
     for topic in &mut topics {
-        match client
-            .get_json(
-                &scope.subscriptions_url(namespace, &topic.name),
-                Some(token),
-            )
-            .await
-        {
+        let url = scope.subscriptions_url(namespace, &topic.name);
+        match list(client, token, url).await {
             Ok(document) => {
                 topic.subscriptions = crate::topics::parse_subscriptions(&document, &topic.name);
             }
@@ -202,9 +272,7 @@ pub async fn containers(
     token: &str,
     scope: &Scope,
 ) -> Result<Vec<Container>, HttpError> {
-    let document = client
-        .get_json(&scope.container_apps_url(), Some(token))
-        .await?;
+    let document = list(client, token, scope.container_apps_url()).await?;
 
     Ok(parse_containers(&document))
 }
@@ -376,6 +444,69 @@ mod tests {
             assert!(parse_queues(&document).is_empty(), "{document}");
             assert!(parse_containers(&document).is_empty(), "{document}");
         }
+    }
+
+    /// Serve `pages` in order, whatever is asked for, counting.
+    async fn collected(
+        pages: Vec<serde_json::Value>,
+    ) -> (Result<serde_json::Value, HttpError>, usize) {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let result = collect_pages(scope().queues_url("ns"), |_| {
+            let turn = asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let page = pages[turn.min(pages.len() - 1)].clone();
+            async move { Ok(page) }
+        })
+        .await;
+        (result, asked.into_inner())
+    }
+
+    #[tokio::test]
+    async fn a_list_is_read_to_its_last_page() {
+        // `spec/15-dashboard.md` §4.6.5. A queue on the second page read as
+        // absent, and the totals left it out.
+        let (list, asked) = collected(vec![
+            serde_json::json!({
+                "value": [{"name": "a"}],
+                "nextLink": "https://management.azure.com/subscriptions/x?$skiptoken=1"
+            }),
+            serde_json::json!({"value": [{"name": "b"}], "nextLink": null}),
+        ])
+        .await;
+
+        let queues = parse_queues(&list.unwrap());
+        assert_eq!(queues.into_keys().collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(asked, 2);
+    }
+
+    #[tokio::test]
+    async fn a_next_page_on_another_host_is_not_fetched() {
+        // §4.6.5 — the token for the subscription goes with the request.
+        for link in [
+            "https://other.example/subscriptions/x",
+            "https://management.azure.com.other.example/x",
+            "https://management.azure.com@other.example/x",
+            "http://management.azure.com/x",
+        ] {
+            let (list, asked) =
+                collected(vec![serde_json::json!({"value": [], "nextLink": link})]).await;
+            assert!(list.is_err(), "{link}");
+            assert_eq!(asked, 1, "{link}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_list_that_does_not_end_or_is_not_a_list_is_a_failure() {
+        // §4.6.5 — the whole list, not the pages read so far.
+        let endless = serde_json::json!({
+            "value": [{"name": "a"}],
+            "nextLink": "https://management.azure.com/again"
+        });
+        let (list, asked) = collected(vec![endless]).await;
+        assert!(list.is_err());
+        assert_eq!(asked, MAX_PAGES);
+
+        let (list, _) = collected(vec![serde_json::json!({"error": {"code": "X"}})]).await;
+        assert!(list.is_err());
     }
 
     #[test]

@@ -318,6 +318,19 @@ exception for the credential: a dashboard that returned `500` because AAD
 was briefly unavailable would be down at the moment somebody needed to look
 at why something else was down.
 
+§4.6.5 **A list is read to its end.** ARM answers a list in pages and names the
+next in `nextLink`. Every list of §4.6 and §10.5.1 follows it. The first page
+alone is a partial list presented as a whole one: a queue on page two reads as
+absent, and the totals of §2.2.3 leave it out. Bounds:
+
+- a `nextLink` is followed only to `https://management.azure.com/`, because
+  the bearer token goes with it;
+- at most 50 pages, all inside one request's 15 s deadline (§2.2.2);
+- past either bound, or on a page without a `value` array, the **whole** list
+  is a failure (§4.2: logged, and unknown), never the pages read so far.
+
+Found by audit on 2026-12-22, by reading; not seen against a live namespace.
+
 §4.7 **TLS is required and verified.** Every host above is reached over
 HTTPS with the Mozilla root store, and certificate verification is not
 configurable. `COSMOS_DISABLE_SSL_VERIFY` (§5.6.1) is the single exception
