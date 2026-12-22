@@ -444,3 +444,65 @@ async fn an_ack_with_a_blank_msa_2_is_still_accepted() {
     assert!(client.deliver(MESSAGE).await.unwrap().is_accepted());
     assert_eq!(receiver.connections.load(Ordering::SeqCst), 1);
 }
+
+/// How a peer can hold a connection open without ever finishing.
+#[derive(Clone, Copy, Debug)]
+enum Stall {
+    /// One byte of reply at a time, each well inside the timeout.
+    Trickle,
+    /// Accept the connection and never read from it.
+    NeverRead,
+}
+
+#[tokio::test]
+async fn a_peer_that_never_finishes_is_given_up_on_at_the_deadline() {
+    // `spec/10-senders.md` §3.9. The timeout used to restart on every read
+    // and did not cover the write at all, so both peers held the sender
+    // without limit, and with it every message behind this one.
+    for stall in [Stall::Trickle, Stall::NeverRead] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&connections);
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                counter.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    if matches!(stall, Stall::NeverRead) {
+                        tokio::time::sleep(Duration::from_secs(3600)).await;
+                    }
+                    let _ = stream.read(&mut vec![0_u8; 8192]).await;
+                    let _ = stream.write_all(&[0x0B]).await;
+                    while stream.write_all(b"A").await.is_ok() {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                });
+            }
+        });
+        let receiver = Receiver {
+            address,
+            connections,
+            closed: Arc::new(AtomicUsize::new(0)),
+            _task: task,
+        };
+        let mut client = client(&receiver, Duration::from_millis(500));
+
+        // Larger than the socket buffers, so that a peer which never reads
+        // blocks the write itself.
+        let message = format!("{MESSAGE}\rOBX|1|ED|||{}", "A".repeat(20_000_000));
+        let error = tokio::time::timeout(Duration::from_secs(30), client.deliver(&message))
+            .await
+            .unwrap_or_else(|_| panic!("{stall:?}: the sender was held past its deadline"))
+            .unwrap_err();
+
+        assert!(
+            error.to_string().starts_with("No ACK received within"),
+            "{stall:?}: {error}"
+        );
+        assert_eq!(
+            receiver.connections.load(Ordering::SeqCst),
+            2,
+            "{stall:?}: §3.4 — one attempt and exactly one retry"
+        );
+    }
+}

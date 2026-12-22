@@ -34,7 +34,8 @@ pub struct Destination {
     pub host: String,
     /// `RECEIVER_MLLP_PORT`.
     pub port: u16,
-    /// `ACK_TIMEOUT_SECONDS`.
+    /// `ACK_TIMEOUT_SECONDS`: the most one attempt may take, from connecting
+    /// to the last byte of the reply (§3.9).
     pub ack_timeout: Duration,
 }
 
@@ -75,9 +76,23 @@ impl MllpClient {
         &self.destination
     }
 
+    /// One attempt, bounded as a whole by `ACK_TIMEOUT_SECONDS` (§3.9).
+    ///
+    /// One deadline rather than one per read: a peer that sent a byte before
+    /// each timeout, or that never read what it was sent, held the sender
+    /// for as long as it liked, and the session with it. On a timeout the
+    /// connection may be part-way through a frame, so every caller drops it.
+    async fn attempt(&mut self, message: &str) -> Result<String, Attempt> {
+        let limit = self.destination.ack_timeout;
+        tokio::time::timeout(limit, self.exchange(message))
+            .await
+            .unwrap_or(Err(Attempt::Timeout))
+    }
+
     /// Send once over the current connection, opening one if needed.
     ///
     /// Returns the reply's payload, MLLP framing already stripped (§3.6).
+    /// Unbounded in itself; [`Self::attempt`] is what holds it to a deadline.
     async fn exchange(&mut self, message: &str) -> Result<String, Attempt> {
         // §3.2 and §3.8.1 — check before sending, and rebuild if the peer
         // has gone or has already said something we did not ask for.
@@ -121,7 +136,7 @@ impl MllpClient {
             .await
             .map_err(|error| Attempt::Connection(error.to_string()))?;
 
-        read_frame(stream, self.destination.ack_timeout).await
+        read_frame(stream).await
     }
 
     /// Whether the next send may use the connection.
@@ -216,7 +231,7 @@ enum Probe {
 /// What one attempt produced.
 #[derive(Debug)]
 enum Attempt {
-    /// No reply within the timeout. Retryable once (§3.4).
+    /// Not finished within the timeout. Retryable once (§3.4).
     Timeout,
     /// A socket error. Not retried here (§3.5).
     Connection(String),
@@ -229,7 +244,7 @@ impl Delivery for MllpClient {
 
     /// §3.3, §3.4 and §3.5.
     async fn deliver(&mut self, message: &str) -> Result<Verdict, DeliveryError> {
-        match self.exchange(message).await {
+        match self.attempt(message).await {
             Ok(reply) => return Ok(self.judge(message, &reply)),
 
             Err(Attempt::Timeout) => {
@@ -253,7 +268,7 @@ impl Delivery for MllpClient {
             }
         }
 
-        match self.exchange(message).await {
+        match self.attempt(message).await {
             Ok(reply) => Ok(self.judge(message, &reply)),
             Err(Attempt::Timeout) => {
                 self.disconnect();
@@ -273,16 +288,16 @@ impl Delivery for MllpClient {
     }
 }
 
-/// Read one MLLP frame, or time out.
+/// Read one MLLP frame. The caller's deadline bounds it (§3.9).
 ///
 /// §3.6 — the framing is stripped before the reply is evaluated.
-async fn read_frame(stream: &mut TcpStream, timeout: Duration) -> Result<String, Attempt> {
+async fn read_frame(stream: &mut TcpStream) -> Result<String, Attempt> {
     let mut framer = hl7_2_mllp::Framer::new();
     let mut chunk = vec![0_u8; 8192];
 
     loop {
-        let read = match tokio::time::timeout(timeout, stream.read(&mut chunk)).await {
-            Ok(Ok(0)) => {
+        let read = match stream.read(&mut chunk).await {
+            Ok(0) => {
                 // The peer closed mid-reply. Not a timeout: retrying on a
                 // fresh connection is right, but so is saying what
                 // happened.
@@ -290,9 +305,8 @@ async fn read_frame(stream: &mut TcpStream, timeout: Duration) -> Result<String,
                     "the receiver closed the connection before replying".to_string(),
                 ));
             }
-            Ok(Ok(read)) => read,
-            Ok(Err(error)) => return Err(Attempt::Connection(error.to_string())),
-            Err(_) => return Err(Attempt::Timeout),
+            Ok(read) => read,
+            Err(error) => return Err(Attempt::Connection(error.to_string())),
         };
 
         // `read` never exceeds the buffer; one that does is a connection

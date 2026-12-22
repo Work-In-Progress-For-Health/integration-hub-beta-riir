@@ -116,7 +116,7 @@ Both return not handled.
 `hl7_sender/hl7_sender_client.py`.
 
 §3.1 One long-lived TCP connection to `RECEIVER_MLLP_HOST:RECEIVER_MLLP_PORT`,
-with a read timeout of `ACK_TIMEOUT_SECONDS`.
+each attempt bounded by `ACK_TIMEOUT_SECONDS` (§3.9).
 
 §3.2 Before each send, the connection is checked for closure and rebuilt if
 the peer has gone away. A rebuild is logged at info.
@@ -134,7 +134,7 @@ driver turn for this reason.
 
 §3.3 The message is MLLP-framed, written, and a framed reply is read.
 
-§3.4 **Timeout retry.** A read timeout closes the connection, opens a new
+§3.4 **Timeout retry.** An attempt that times out (§3.9) closes the connection, opens a new
 one, and retries the send **exactly once**. A second timeout closes the
 connection and fails with
 `No ACK received within {n} seconds`, classified as a timeout by §2.6.
@@ -210,6 +210,18 @@ acknowledgement may still arrive on it.
 *Assumption, unverified against production:* MPI and the other receivers echo
 `MSH-10` in full. One that truncates or rewrites it would have every message
 refused, retried and dead-lettered; check each receiver before cutover.
+
+### §3.9 One deadline per attempt
+
+`ACK_TIMEOUT_SECONDS` bounds a **whole attempt**: connecting, writing and
+reading the reply to its last byte. Deviation from the Python, whose socket
+timeout applies to each operation. Until 2026-12-22 the timeout here restarted
+on every read and covered neither the connect nor the write: with a timeout of
+500 ms, a peer sending one byte every 50 ms and a peer that never read were
+both still holding the sender after 10 s, and nothing would have ended it. With
+§3.4's retry a message therefore takes at most twice `ACK_TIMEOUT_SECONDS`.
+A large message on a slow link now has to be written, as well as answered,
+inside the timeout.
 
 ---
 
