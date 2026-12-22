@@ -68,6 +68,11 @@ fallback** routed to the original scenario (§10.2).
 §2.3 An `eventCode` outside this set fails the transform, and the message is
 abandoned per [`09-transformers.md`](09-transformers.md) §1.6.
 
+§2.3.1 **The failure text never quotes the payload.** It says whether an event
+code was found, and lists what would have routed (§2.4.3). The Python also
+prints the code and the root tag; both are whatever the sender put there, and
+[`index.md`](index.md) §0.8 lets no field value reach a log. A **deviation**.
+
 §2.4 `CANCELLED` has the same shape as `PREOP` and `PREREAD` the same shape
 as `INPATIENT`; they differ in status and coding, not structure.
 
@@ -135,7 +140,12 @@ root-tag fallback as being "for future attribute-based format", and this
 parser could not read such a format. See §9.7.
 
 §2.5.6 An empty payload, or one that is not well-formed XML, fails the
-transform — the same outcome as §2.3's unknown event code.
+transform — the same outcome as §2.3's unknown event code. For a malformed one
+the text is a fixed description of the fault with its line and column. The XML
+parser's own message is **not** used: it quotes the document
+(`expected 'SMITH' tag, not 'notes'` for a name with an unescaped `<`,
+`unknown entity reference 'Jones'` for one with a bare `&`), and this text goes
+to the log and the event store. Found by audit, 2026-12-22.
 
 §2.5.7 Routing reads `eventCode`, then `event_code`/`EVENT_CODE`, then the
 legacy `MESSAGE_TYPE`/`messageType`/`MSG_TYPE`/`msgType`, upper-cased and
@@ -491,7 +501,9 @@ the Integration Hub has no equivalent.
 
 §7.2 A code the resolver cannot map MUST leave the element **absent** rather
 than emitting a placeholder. A fabricated clinical code is worse than a
-missing one.
+missing one. The omission is logged as a warning that names the field and
+**not** the code: an unmapped `SEX` is a value from a patient's record, and it
+is free text exactly when it is unexpected ([`index.md`](index.md) §0.8).
 
 ### §7.1.2 The wiki lookups — the code echoed back
 

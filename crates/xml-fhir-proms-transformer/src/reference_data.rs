@@ -152,11 +152,9 @@ impl ReferenceDataResolver for StaticResolver {
         if found.is_none() {
             // §7.2 — omitted rather than guessed, and said out loud
             // because a patient's recorded sex silently vanishing is worth
-            // noticing.
-            tracing::warn!(
-                code = key,
-                "an unmapped WPAS SEX value was received; Patient.gender is omitted"
-            );
+            // noticing. Without the code: an unexpected value is free text
+            // from a patient's record (`spec/index.md` §0.8).
+            tracing::warn!("an unmapped WPAS SEX value was received; Patient.gender is omitted");
         }
 
         found
@@ -165,7 +163,6 @@ impl ReferenceDataResolver for StaticResolver {
     fn resolve_language(&self, code: &str, _system_id: &str) -> Option<String> {
         if !code.trim().is_empty() {
             tracing::info!(
-                code = code.trim(),
                 "PREFERRED_LANGUAGE cannot be resolved without the Core Reference \
                  Data service; Patient.communication is omitted (spec/16 §9.9)"
             );

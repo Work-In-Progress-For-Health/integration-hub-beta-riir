@@ -201,16 +201,17 @@ fn find(key: &str) -> Option<&'static MessageType> {
 }
 
 /// Why a payload could not be routed (§2.3).
+///
+/// Whether a code was there, and not what it said: the code and the root tag
+/// are whatever the sender wrote, and this is logged (§2.3.1).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "cannot route the WPAS message: eventCode={event_code:?}, root={root_tag:?}. \
-     Expected one of: {expected}"
+    "cannot route the WPAS message: {}. Expected one of: {expected}",
+    if *has_event_code { "its eventCode is not one of ours" } else { "it has no eventCode" }
 )]
 pub struct RoutingError {
-    /// What the payload said, if anything.
-    pub event_code: Option<String>,
-    /// The root element, tried as a fallback (§2.1.1).
-    pub root_tag: String,
+    /// Whether the payload carried an event code at all (§2.5.7).
+    pub has_event_code: bool,
     /// Every routable code, legacy aliases included, sorted (§2.4.3).
     pub expected: String,
 }
@@ -265,8 +266,7 @@ pub fn resolve(
     expected.sort_unstable();
 
     Err(RoutingError {
-        event_code: event_code.map(ToString::to_string),
-        root_tag: root_tag.to_string(),
+        has_event_code: event_code.is_some_and(|code| !code.trim().is_empty()),
         expected: expected.join(", "),
     })
 }
@@ -418,8 +418,12 @@ mod tests {
         // an operator gets.
         let error = resolve(Some("UNKNOWN_TYPE"), "PromsEventRequest").unwrap_err();
 
+        // §2.3.1 — told apart from having none, and not quoted.
+        assert!(error.has_event_code);
+        assert!(!resolve(None, "WpasMessage").unwrap_err().has_event_code);
         let rendered = error.to_string();
-        assert!(rendered.contains("UNKNOWN_TYPE"), "{rendered}");
+        assert!(!rendered.contains("UNKNOWN_TYPE"), "{rendered}");
+        assert!(rendered.contains("not one of ours"), "{rendered}");
         // §2.4.3 — the sorted key list, bare legacy codes included.
         assert!(
             rendered.ends_with(

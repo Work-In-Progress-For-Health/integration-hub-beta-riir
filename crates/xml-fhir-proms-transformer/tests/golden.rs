@@ -80,9 +80,10 @@ fn the_unroutable_fixture_fails_the_way_the_python_failed() {
 
     let error = run(&fixtures()["UNROUTABLE_MESSAGE"]).unwrap_err();
 
-    // Both name the offending code and what would have worked.
+    // Both fail and say what would have worked. The Python also quotes the
+    // code; this does not, a recorded deviation (§2.3.1).
     assert!(their_error.contains("UNKNOWN_TYPE"), "{their_error}");
-    assert!(error.contains("UNKNOWN_TYPE"), "{error}");
+    assert!(!error.contains("UNKNOWN_TYPE"), "{error}");
     for code in [
         "REFERRAL",
         "SURGERY",

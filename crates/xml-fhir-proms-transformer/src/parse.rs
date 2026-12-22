@@ -19,8 +19,9 @@ use std::collections::BTreeMap;
 
 /// Why a payload could not be read (§2.5.6).
 ///
-/// `Malformed` carries the XML parser's reason, which reports a position and
-/// markup names rather than the document's text content.
+/// `Malformed` carries a fixed description and a position, **not** the XML
+/// parser's message: that quotes the document, and an unescaped `<` or `&` in
+/// a name puts the name in it (`spec/index.md` §0.8).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ParseError {
     /// The payload was empty or whitespace.
@@ -143,7 +144,7 @@ pub fn parse(payload: &str) -> Result<PromsMessage, ParseError> {
     }
 
     let document =
-        roxmltree::Document::parse(payload).map_err(|e| ParseError::Malformed(e.to_string()))?;
+        roxmltree::Document::parse(payload).map_err(|e| ParseError::Malformed(describe(&e)))?;
 
     let root = document.root_element();
     let mut fields: BTreeMap<String, String> = BTreeMap::new();
@@ -193,6 +194,31 @@ pub fn parse(payload: &str) -> Result<PromsMessage, ParseError> {
         fields,
         root_tag: root.tag_name().name().to_string(),
     })
+}
+
+/// What is wrong with the XML, in fixed words, and where (§2.5.6).
+///
+/// Only the faults an operator would act on differently are told apart; the
+/// position finds the rest.
+fn describe(error: &roxmltree::Error) -> String {
+    use roxmltree::Error;
+
+    let what = match error {
+        Error::UnexpectedCloseTag(..) => {
+            "a closing tag does not match its opening tag (an unescaped '<' in text does this)"
+        }
+        Error::UnknownEntityReference(..) | Error::MalformedEntityReference(_) => {
+            "an unknown or malformed entity reference (an unescaped '&' in text does this)"
+        }
+        Error::DuplicatedAttribute(..) => "an element has the same attribute twice",
+        Error::UnknownNamespace(..) => "an undeclared namespace prefix",
+        Error::DtdDetected => "a DTD, which is not accepted",
+        Error::NoRootNode => "no root element",
+        Error::UnclosedRootNode | Error::UnexpectedEndOfStream => "the document ends early",
+        _ => "a syntax error",
+    };
+    let at = error.pos();
+    format!("{what}, at line {} column {}", at.row, at.col)
 }
 
 /// The routing key, upper-cased (§2.5.7).

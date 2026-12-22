@@ -249,7 +249,9 @@ fn the_unroutable_fixture_is_the_only_one_that_fails_to_route() {
 
         if name == "UNROUTABLE_MESSAGE" {
             let error = routed.expect_err("this fixture must not route");
-            assert!(error.to_string().contains("UNKNOWN_TYPE"), "{error}");
+            // §2.3.1 — a code was found, and it is not quoted.
+            assert!(error.has_event_code);
+            assert!(!error.to_string().contains("UNKNOWN_TYPE"), "{error}");
         } else {
             assert!(routed.is_ok(), "{name} did not route: {routed:?}");
         }
