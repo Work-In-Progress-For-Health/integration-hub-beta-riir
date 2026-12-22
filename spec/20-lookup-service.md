@@ -231,6 +231,17 @@ offset). Header cells are trimmed. Blank lines, and lines whose cells are all
 blank, are skipped. A **line number** in any message is the physical line on
 which the record **ends**.
 
+§6.1a **A file that ends inside a quoted field is refused**: `line N: a quoted
+field is never closed`, where N is the line the quote **opened** on, since
+the record has no end. Nothing in the unfinished record is used. This is a
+deviation: the Python `csv` module, not being `strict`, returns whatever the
+field had swallowed. One stray quote therefore turns every following row into
+the value of one cell. Found by audit on 2026-12-22: a file of four rows with
+an unclosed quote on the second parsed as **two** rows and no error, so a
+replace (§6.5) would have deleted the other two from the table while
+reporting success. §6.4 already promises that a file with a problem changes
+nothing.
+
 §6.2 The header is rejected, with a line-1 error, when the file is empty or
 its first line is blank ("file is empty; a header row is required"), when it
 holds an empty column name, or when it holds duplicate names. A record with a

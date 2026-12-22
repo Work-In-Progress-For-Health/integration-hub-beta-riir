@@ -46,10 +46,21 @@ pub fn decode_csv_bytes(data: &[u8]) -> Result<String, LookupError> {
         })
 }
 
+/// What [`parse_records`] made of the text.
+struct Parsed {
+    /// Each record with the physical line it ends on.
+    records: Vec<(usize, Vec<String>)>,
+    /// The line a quote opened on, when the text ended before it closed
+    /// (`spec/20-lookup-service.md` §6.1a). The unfinished record is not in
+    /// `records`.
+    unclosed_quote: Option<usize>,
+}
+
 /// Split text into CSV records the way Python's `csv.reader` does with its
-/// defaults, returning each with the physical line it ends on. A blank line
-/// is a record with no cells.
-fn parse_records(text: &str) -> Vec<(usize, Vec<String>)> {
+/// defaults, except that a quote left open at the end of the text is
+/// reported rather than closed for the author (`§6.1a`). A blank line is a
+/// record with no cells.
+fn parse_records(text: &str) -> Parsed {
     let mut records = Vec::new();
     let mut fields: Vec<String> = Vec::new();
     let mut field = String::new();
@@ -59,6 +70,7 @@ fn parse_records(text: &str) -> Vec<(usize, Vec<String>)> {
     let mut field_started = false;
     let mut touched = false;
     let mut lines = 0_usize;
+    let mut opened_on = 0_usize;
 
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -93,6 +105,7 @@ fn parse_records(text: &str) -> Vec<(usize, Vec<String>)> {
             }
             '"' if !field_started => {
                 in_quotes = true;
+                opened_on = next_line(lines);
                 field_started = true;
                 touched = true;
             }
@@ -115,11 +128,22 @@ fn parse_records(text: &str) -> Vec<(usize, Vec<String>)> {
             }
         }
     }
+    if in_quotes {
+        // The open field may hold every row after the stray quote, so there
+        // is nothing here worth keeping.
+        return Parsed {
+            records,
+            unclosed_quote: Some(opened_on),
+        };
+    }
     if touched {
         fields.push(field);
         records.push((next_line(lines), fields));
     }
-    records
+    Parsed {
+        records,
+        unclosed_quote: None,
+    }
 }
 
 /// The line after `line`, holding at `usize::MAX` (`spec/20-lookup-service.md`
@@ -132,11 +156,15 @@ const fn next_line(line: usize) -> usize {
     }
 }
 
-/// Parse CSV text. Blank lines are skipped; ragged rows and header problems
-/// are errors (§6.1, §6.2).
+/// Parse CSV text. Blank lines are skipped; ragged rows, header problems and
+/// a quote that is never closed are errors (§6.1, §6.1a, §6.2).
 #[must_use]
 pub fn read_csv(text: &str, max_errors: usize) -> (CsvDocument, Vec<RecordError>) {
-    let mut records = parse_records(text).into_iter();
+    let parsed = parse_records(text);
+    let unclosed = parsed
+        .unclosed_quote
+        .map(|line| RecordError::new(line, "a quoted field is never closed"));
+    let mut records = parsed.records.into_iter();
     let header: Vec<String> = records
         .next()
         .map_or_default(|(_, cells)| cells.iter().map(|c| c.trim().to_owned()).collect());
@@ -144,13 +172,16 @@ pub fn read_csv(text: &str, max_errors: usize) -> (CsvDocument, Vec<RecordError>
     if header.iter().all(String::is_empty) {
         return (
             CsvDocument::default(),
-            vec![RecordError::new(
-                HEADER_LINE,
-                "file is empty; a header row is required",
-            )],
+            // An open quote in the header leaves no header record at all, and
+            // "the file is empty" would send its author the wrong way.
+            vec![unclosed.unwrap_or_else(|| {
+                RecordError::new(HEADER_LINE, "file is empty; a header row is required")
+            })],
         );
     }
-    let mut errors = Vec::new();
+    // First, so that the error limit can never push it off the list: it is
+    // the reason later rows are missing.
+    let mut errors = Vec::from_iter(unclosed);
     if header.iter().any(String::is_empty) {
         errors.push(RecordError::new(
             HEADER_LINE,

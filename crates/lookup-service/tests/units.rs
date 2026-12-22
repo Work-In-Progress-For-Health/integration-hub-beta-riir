@@ -607,6 +607,29 @@ mod csv_import {
         assert_eq!(document.records[0].1, ["x \"q\" y", "mid\"dle"]);
     }
 
+    /// `spec/20-lookup-service.md` §6.1a: an unclosed quote swallows every
+    /// row after it, so the file is refused and named by the line it opened on.
+    #[test]
+    fn a_file_that_ends_inside_a_quoted_field_is_refused() {
+        let (document, errors) = read_csv_default("code,label\nA,1\nB,\"2\nC,3\nD,4\n");
+        let messages: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        assert_eq!(messages, ["line 3: a quoted field is never closed"]);
+        assert_eq!(document.records.len(), 1, "nothing of the unfinished row");
+
+        // In the header, where there is no complete record to fall back on.
+        let (_, errors) = read_csv_default("code,\"label\nA,1\n");
+        let messages: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        assert_eq!(messages, ["line 1: a quoted field is never closed"]);
+
+        // A quoted field closed by the very last character is complete.
+        let (document, errors) = read_csv_default("code,label\nA,\"1\"");
+        assert!(errors.is_empty());
+        assert_eq!(
+            document.records,
+            [(2, vec!["A".to_owned(), "1".to_owned()])]
+        );
+    }
+
     #[test]
     fn decode_strips_bom_and_rejects_invalid_utf8() {
         assert_eq!(
