@@ -159,8 +159,11 @@ redelivery rather than dead-lettered for a fault that is not in it.
 §5.5 `SQL_ENCRYPT` and `SQL_TRUST_SERVER_CERTIFICATE` map to the TDS
 encryption mode and certificate-trust setting. `Yes`/`No`, case-insensitive.
 
-§5.6 **Parameter chunking.** TDS allows at most 2100 parameters per
-statement. With 9 parameters per row, a batch is split at **233 rows**
+§5.6 **Parameter chunking.** SQL Server allows at most 2100 parameters per
+request, and a parameterised statement does not get all of them: `tiberius`
+sends it as a call of `sp_executesql`, whose `stmt` and `params` arguments
+count too (`Client::rpc_params`, 0.13). A caller may therefore bind **2098**.
+With 9 parameters per row, a batch is split at **233 rows** (2097 parameters)
 per statement, all statements sharing one transaction. `MAX_BATCH_SIZE` of
 100 never reaches this, but the limit MUST be enforced rather than assumed
 ([`plan.md` §9.6](../plan.md#9-deliberate-deviations-from-the-python)).
@@ -213,6 +216,14 @@ proves verification is real.
 **It has not been proven against Azure SQL**: SQL Edge cannot validate an Entra
 token, so the first real run is the first deployment to Azure. Do that in a
 non-production environment first.
+
+§5.9 **Opening a connection is bounded.** The TCP connection, name resolution
+included, may take 15 seconds (`ihb_sql::connection::CONNECT_TIMEOUT`);
+`tiberius` bounds the handshake after it at 15 seconds and each statement at 30
+(§5.8.5). A timeout is an ordinary connection failure (§5.2). Until 2026-12-22
+the operating system's own limit applied to the first step, which can exceed
+two minutes and so outlast the lock of every message in the batch. `db-sender`
+has its own `DB_CONNECTION_TIMEOUT` ([`10-senders.md`](10-senders.md) §7.6).
 
 ---
 

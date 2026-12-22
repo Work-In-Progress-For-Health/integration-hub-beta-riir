@@ -20,7 +20,7 @@ pub const COLUMNS: &str = "ReceivedAt, StoredAt, CorrelationId, SourceSystem, \
 fn placeholders(row: usize) -> String {
     #[expect(
         clippy::arithmetic_side_effects,
-        reason = "RCA-EXC-2: `row` < ROWS_PER_STATEMENT (233, by `chunks`) and PARAMETERS_PER_ROW is 9, so `base + offset` is at most 2,100, SQL Server's own limit"
+        reason = "RCA-EXC-2: `row` < ROWS_PER_STATEMENT (233, by `chunks`) and PARAMETERS_PER_ROW is 9, so `base + offset` is at most 2,097, inside `MAX_PARAMETERS`"
     )]
     let numbered = |offset: usize| {
         let base = row * ihb_sql::PARAMETERS_PER_ROW;

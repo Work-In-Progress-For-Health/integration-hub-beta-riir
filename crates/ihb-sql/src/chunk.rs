@@ -2,15 +2,25 @@
 //!
 //! Implements `spec/12-message-store.md` §5.6.
 
-/// The most parameters TDS accepts in one statement (`spec/12-message-store.md`
-/// §5.6). Exceeding it is a server-side error, not a client-side one.
-pub const MAX_PARAMETERS: usize = 2100;
+/// The most parameters SQL Server accepts in one request
+/// (`spec/12-message-store.md` §5.6). Exceeding it is a server-side error,
+/// not a client-side one.
+pub const SERVER_PARAMETER_LIMIT: usize = 2100;
+
+/// The parameters `tiberius` adds to every parameterised statement.
+///
+/// `Client::query` is a remote call of `sp_executesql`, whose own `stmt` and
+/// `params` arguments count towards the server's limit.
+pub const DRIVER_PARAMETERS: usize = 2;
+
+/// The most parameters a caller may bind to one statement: 2098.
+pub const MAX_PARAMETERS: usize = SERVER_PARAMETER_LIMIT - DRIVER_PARAMETERS;
 
 /// Parameters per row of `monitoring.Message`
 /// (`spec/12-message-store.md` §2.1).
 pub const PARAMETERS_PER_ROW: usize = 9;
 
-/// Rows per statement: `2100 / 9`, floored, so 233 rows use 2097 parameters;
+/// Rows per statement: `2098 / 9`, floored, so 233 rows use 2097 parameters;
 /// a 234th would need 2106 and fail.
 #[expect(
     clippy::integer_division,
@@ -66,7 +76,11 @@ mod tests {
     #[test]
     fn the_arithmetic_is_the_specified_one() {
         // spec/12-message-store.md §5.6.
-        assert_eq!(MAX_PARAMETERS, 2100);
+        assert_eq!(SERVER_PARAMETER_LIMIT, 2100);
+        assert_eq!(
+            MAX_PARAMETERS, 2098,
+            "the driver's own two parameters count towards the server's limit"
+        );
         assert_eq!(PARAMETERS_PER_ROW, 9);
         assert_eq!(ROWS_PER_STATEMENT, 233);
 

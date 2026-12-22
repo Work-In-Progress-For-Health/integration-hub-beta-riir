@@ -54,9 +54,8 @@ impl Status {
 
 /// The most identifiers one mark statement may carry (§6.2).
 ///
-/// The TDS limit is 2100 parameters
-/// (`spec/12-message-store.md` §5.6); one is the status, leaving 2099 for
-/// identifiers.
+/// A statement may bind 2098 parameters (`spec/12-message-store.md` §5.6);
+/// one is the status, leaving 2097 for identifiers.
 pub const MAX_IDENTIFIERS_PER_STATEMENT: usize = ihb_sql::MAX_PARAMETERS - 1;
 
 /// The mark statement for `count` identifiers (§6.1).
@@ -102,12 +101,12 @@ pub fn mark_sql(count: usize) -> String {
 /// ```
 /// use message_replay_job::sql::{identifier_chunks, MAX_IDENTIFIERS_PER_STATEMENT};
 ///
-/// assert_eq!(MAX_IDENTIFIERS_PER_STATEMENT, 2099);
+/// assert_eq!(MAX_IDENTIFIERS_PER_STATEMENT, 2097);
 ///
 /// let ids: Vec<i64> = (0..5000).collect();
 /// let split: Vec<usize> = identifier_chunks(&ids).map(<[i64]>::len).collect();
 ///
-/// assert_eq!(split, [2099, 2099, 802]);
+/// assert_eq!(split, [2097, 2097, 806]);
 /// ```
 pub fn identifier_chunks(identifiers: &[i64]) -> impl Iterator<Item = &[i64]> {
     identifiers.chunks(MAX_IDENTIFIERS_PER_STATEMENT)
@@ -157,23 +156,28 @@ mod tests {
     #[test]
     fn the_identifier_limit_leaves_room_for_the_status() {
         // §6.2 — one parameter for the status plus one per identifier.
-        assert_eq!(MAX_IDENTIFIERS_PER_STATEMENT, 2099);
-        assert_eq!(MAX_IDENTIFIERS_PER_STATEMENT + 1, ihb_sql::MAX_PARAMETERS);
+        // 2099 was the earlier number: with the two parameters the driver
+        // adds that is 2102, which the server refuses, so a full page was
+        // sent and then could not be marked `Loaded`.
+        assert_eq!(MAX_IDENTIFIERS_PER_STATEMENT, 2097);
 
         // And a full statement is exactly at the limit, not over it.
         let full = mark_sql(MAX_IDENTIFIERS_PER_STATEMENT);
-        assert_eq!(full.matches("@P").count(), ihb_sql::MAX_PARAMETERS);
+        assert_eq!(
+            full.matches("@P").count() + ihb_sql::DRIVER_PARAMETERS,
+            ihb_sql::SERVER_PARAMETER_LIMIT
+        );
     }
 
     #[test]
     fn the_chunking_boundaries() {
         // §8.3.
-        let at_limit: Vec<i64> = (0..2099).collect();
+        let at_limit: Vec<i64> = (0..2097).collect();
         assert_eq!(identifier_chunks(&at_limit).count(), 1);
 
-        let over: Vec<i64> = (0..2100).collect();
+        let over: Vec<i64> = (0..2098).collect();
         let split: Vec<usize> = identifier_chunks(&over).map(<[i64]>::len).collect();
-        assert_eq!(split, [2099, 1]);
+        assert_eq!(split, [2097, 1]);
     }
 
     #[test]

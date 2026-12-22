@@ -163,7 +163,10 @@ with one placeholder per identifier.
 interpolated values. The row count per statement MUST respect the TDS
 parameter limit of [`12-message-store.md`](12-message-store.md) §5.6:
 with one parameter for the status plus one per identifier, a statement
-carries at most **2099** identifiers.
+carries at most **2097** identifiers. (The number was 2099 until 2026-12-22,
+which left no room for the two parameters the driver adds. With
+`REPLAY_BATCH_SIZE` of 2099 or more, a page would have been sent, both marks
+refused, and the page sent again by the re-run of §2.2.)
 
 §6.3 An empty identifier list is a no-op.
 

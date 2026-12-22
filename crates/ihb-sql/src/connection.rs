@@ -2,12 +2,23 @@
 //!
 //! Implements `spec/12-message-store.md` §5.1, §5.2 and §5.3.
 
+use std::future::Future;
+use std::time::Duration;
+
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 use crate::config::{Auth, SqlConfig};
 use crate::error::SqlError;
+
+/// The most the TCP connection may take (`spec/12-message-store.md` §5.9).
+///
+/// The same as `tiberius`'s own limit on the TDS handshake that follows, so
+/// opening a connection takes at most twice this. Without it the operating
+/// system decides, which is over a minute on macOS and two on Linux: longer
+/// than the message locks a batch is held under.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A `tiberius` client over a Tokio socket. The `Compat` adapter is needed
 /// because `tiberius` speaks `futures::io`, not `tokio::io`.
@@ -179,12 +190,12 @@ impl SqlConnection {
         );
 
         let address = format_host_port(&self.config.server, self.config.port);
-        let stream = TcpStream::connect(&address)
-            .await
-            .map_err(|error| SqlError::Connect {
-                server: self.config.server.clone(),
-                reason: error.to_string(),
-            })?;
+        let stream = connect_within(
+            CONNECT_TIMEOUT,
+            &self.config.server,
+            TcpStream::connect(&address),
+        )
+        .await?;
         stream.set_nodelay(true).ok();
 
         // Boxed: with a TLS backend the handshake future is ~17 KB, and it
@@ -256,6 +267,25 @@ impl SqlConnection {
             }
         }
     }
+}
+
+/// Wait for `connecting`, but no longer than `limit` (§5.9).
+///
+/// Name resolution is inside the limit too: `TcpStream::connect` does both.
+async fn connect_within<T>(
+    limit: Duration,
+    server: &str,
+    connecting: impl Future<Output = std::io::Result<T>>,
+) -> Result<T, SqlError> {
+    let reason = match tokio::time::timeout(limit, connecting).await {
+        Ok(Ok(stream)) => return Ok(stream),
+        Ok(Err(error)) => error.to_string(),
+        Err(_) => format!("no connection within {} seconds", limit.as_secs()),
+    };
+    Err(SqlError::Connect {
+        server: server.to_string(),
+        reason,
+    })
 }
 
 /// Run one statement and consume its results.
@@ -330,6 +360,25 @@ mod tests {
         assert!(!rendered.contains("hunter2"), "{rendered}");
         assert!(rendered.contains("sqlserver"));
         assert!(rendered.contains("password"), "the mode, not the value");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_that_never_answers_is_given_up_on() {
+        // `spec/12-message-store.md` §5.9. Time is paused, so nothing waits.
+        let started = tokio::time::Instant::now();
+
+        let error = connect_within::<()>(CONNECT_TIMEOUT, "sqlserver", std::future::pending())
+            .await
+            .unwrap_err();
+
+        assert_eq!(started.elapsed(), CONNECT_TIMEOUT);
+        assert_eq!(
+            error,
+            SqlError::Connect {
+                server: "sqlserver".to_string(),
+                reason: "no connection within 15 seconds".to_string(),
+            }
+        );
     }
 
     #[tokio::test]

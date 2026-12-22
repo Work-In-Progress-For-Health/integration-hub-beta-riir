@@ -388,6 +388,30 @@ async fn a_statement_error_from_the_server_rolls_back_too() {
 }
 
 #[tokio::test]
+async fn a_statement_at_the_parameter_limit_is_accepted_and_one_past_it_is_not() {
+    // `spec/12-message-store.md` §5.6. Only a server can prove the constant:
+    // the two parameters the driver adds are invisible to this crate.
+    for (count, accepted) in [
+        (ihb_sql::MAX_PARAMETERS, true),
+        (ihb_sql::MAX_PARAMETERS + 1, false),
+    ] {
+        let mut sql = connection();
+        let mut client = sql.take().await.unwrap();
+        let placeholders: Vec<String> = (1..=count).map(|n| format!("@P{n}")).collect();
+        let statement = format!("SELECT 1 WHERE 1 IN ({})", placeholders.join(", "));
+        let one = 1_i32;
+        let parameters: Vec<&dyn tiberius::ToSql> = vec![&one; count];
+
+        let outcome = match client.query(statement, &parameters).await {
+            Ok(stream) => stream.into_results().await.map(|_| ()),
+            Err(error) => Err(error),
+        };
+
+        assert_eq!(outcome.is_ok(), accepted, "{count} parameters: {outcome:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_credential_never_reaches_an_error() {
     // §5.7 and §6.7, against a real failure rather than a constructed one:
     // the wrong password, and the resulting error is checked for it.
