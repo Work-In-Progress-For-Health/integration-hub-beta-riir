@@ -239,6 +239,18 @@ renewal interval short enough that, together with `SESSION_RECEIVE_WAIT` (§5.1.
 renewal acquires the receiver mutex inside every broker lock period even when
 the session is idle.
 
+The 300 seconds are **one batch's**, not the receiver's. The Python makes a new
+`AutoLockRenewer` for every receive call; one renewer kept for the life of a
+receiver is told where each batch begins and ends (`LockRenewer::begin_batch`,
+`end_batch`) and holds an idle session without limit. Measured before that
+(2026-12-22, paused clock): 600 one-second batches ended renewal at 300 seconds
+with the lock last renewed at 281, so a receiver that was working perfectly lost
+its session every five minutes. Tests:
+`many_short_batches_never_exhaust_the_budget_of_one`,
+`an_idle_session_is_held_for_as_long_as_it_is_idle`,
+`a_long_batch_after_short_ones_still_gives_up_the_session`
+(`crates/ihb-bus/src/renew.rs`).
+
 §5.1.3a **A service that opens a session receiver and does not renew is
 broken after one lock expiry, silently.** The failure is not a crash: every
 later `receive` returns `IllegalSessionState`, the loop logs and backs off,

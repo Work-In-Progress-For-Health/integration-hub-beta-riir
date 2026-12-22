@@ -45,7 +45,10 @@ pub const LOCK_DURATION: Duration = Duration::from_secs(60);
 /// batch is redelivered.
 pub const RENEW_INTERVAL: Duration = Duration::from_secs(20);
 
-/// The longest a batch may hold a session before it is given up on.
+/// The longest **one batch** may hold a session before it is given up on.
+///
+/// Per batch, not per receiver: see [`LockRenewer::begin_batch`]. Between
+/// batches there is no budget, because an idle session is not a stuck one.
 ///
 /// From `message_receiver_client.py :: LOCK_RENEWAL_DURATION_SECONDS`. A
 /// batch still running after this has stopped making progress, and holding
@@ -109,6 +112,8 @@ pub struct LockRenewer {
     task: Option<JoinHandle<Ended>>,
     /// Asks the task to finish.
     stop: tokio::sync::watch::Sender<bool>,
+    /// When the batch in progress began; `None` between batches.
+    batch: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
 }
 
 impl LockRenewer {
@@ -123,6 +128,10 @@ impl LockRenewer {
     /// this closure — in practice one that locks the receiver briefly,
     /// renews, and lets go. The handler never holds that lock, so a slow
     /// message does not block renewal, which is the whole point.
+    ///
+    /// The [`MAX_RENEWAL_DURATION`] budget starts running here, as if a batch
+    /// began now. A receive loop that keeps one renewer across batches calls
+    /// [`LockRenewer::end_batch`] first and then marks each batch.
     #[must_use]
     pub fn start<F, Fut>(mut renew: F) -> Self
     where
@@ -130,9 +139,9 @@ impl LockRenewer {
         Fut: Future<Output = bool> + Send,
     {
         let (stop, mut stopped) = tokio::sync::watch::channel(false);
+        let (batch, batch_began) = tokio::sync::watch::channel(Some(tokio::time::Instant::now()));
 
         let task = tokio::spawn(async move {
-            let started = tokio::time::Instant::now();
             let mut failures = 0_u32;
 
             loop {
@@ -145,7 +154,8 @@ impl LockRenewer {
                     return Ended::Stopped;
                 }
 
-                if started.elapsed() >= MAX_RENEWAL_DURATION {
+                let held = *batch_began.borrow();
+                if held.is_some_and(|began| began.elapsed() >= MAX_RENEWAL_DURATION) {
                     // The batch has stopped making progress. Holding the
                     // session any longer stalls every message behind it.
                     tracing::warn!(
@@ -173,7 +183,34 @@ impl LockRenewer {
         Self {
             task: Some(task),
             stop,
+            batch,
         }
+    }
+
+    /// A batch has been received: start its [`MAX_RENEWAL_DURATION`] budget.
+    ///
+    /// The Python makes a new `AutoLockRenewer` for every receive call, so its
+    /// 300 seconds were always one batch's. One renewer kept for the life of
+    /// a receiver has to be told, or a busy receiver gives up its session
+    /// after five minutes however quickly each batch goes
+    /// (`spec/03-message-bus.md` §5.1.3).
+    pub fn begin_batch(&self) {
+        self.batch.send_replace(Some(tokio::time::Instant::now()));
+    }
+
+    /// The batch is settled: hold the session for as long as it is idle.
+    pub fn end_batch(&self) {
+        self.batch.send_replace(None);
+    }
+
+    /// Whether renewal has given up, so the lock is gone or about to be.
+    ///
+    /// What the holder must do next is stop handling messages and reopen: a
+    /// message handled without the lock is handled again by whoever takes the
+    /// session next.
+    #[must_use]
+    pub fn has_ended(&self) -> bool {
+        self.task.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
     /// Stop renewing, and wait for the task to finish.
@@ -350,6 +387,48 @@ mod tests {
             u32::try_from(MAX_RENEWAL_DURATION.as_secs() / RENEW_INTERVAL.as_secs()).unwrap() + 1;
         tick(intervals).await;
 
+        assert_eq!(renewer.stop().await, Ended::Expired);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn many_short_batches_never_exhaust_the_budget_of_one() {
+        // spec/03-message-bus.md §5.1.3 — the 300 seconds are one batch's.
+        // Six hundred one-second batches used to lose the session at 300 s.
+        let (renewer, calls) = counting(true);
+        renewer.end_batch();
+
+        for _ in 0..600 {
+            renewer.begin_batch();
+            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::task::yield_now().await;
+            renewer.end_batch();
+        }
+
+        assert!(!renewer.has_ended());
+        assert!(calls.load(Ordering::SeqCst) >= 29, "renewed throughout");
+        assert_eq!(renewer.stop().await, Ended::Stopped);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_session_is_held_for_as_long_as_it_is_idle() {
+        // spec/03-message-bus.md §5.1.3 — no batch, no budget. The session is
+        // the flow's; giving it up when idle only costs a reconnection.
+        let (renewer, _) = counting(true);
+        renewer.end_batch();
+        tick(60).await;
+        assert!(!renewer.has_ended());
+        assert_eq!(renewer.stop().await, Ended::Stopped);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_batch_after_short_ones_still_gives_up_the_session() {
+        // spec/03-message-bus.md §5.1.3 — per batch does not mean unbounded.
+        let (renewer, _) = counting(true);
+        renewer.end_batch();
+        tick(20).await;
+        renewer.begin_batch();
+        tick(17).await;
+        assert!(renewer.has_ended());
         assert_eq!(renewer.stop().await, Ended::Expired);
     }
 
