@@ -300,7 +300,7 @@ async fn a_connection_the_peer_closed_is_rebuilt_rather_than_reused() {
     })
     .await
     .expect("the receiver closed its end within the deadline");
-    // One turn of the runtime's I/O driver. `is_stale` peeks with a waker
+    // One turn of the runtime's I/O driver. `probe` peeks with a waker
     // that does nothing, so it sees the close only once the driver has
     // recorded it; a yield does not turn the driver, a timer sleep does. In
     // service the connection has been idle for far longer than a turn.
