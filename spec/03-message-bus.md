@@ -213,7 +213,26 @@ because `LiveReceiver` shares one mutex between `receive` and the background
 session-lock renewer (§5.1.3): a 60-second idle wait would otherwise starve the
 renewer past a 60-second broker lock expiry.
 
-§5.1.2b **Checked arithmetic** (`rust-checked-arithmetic`; the crate denies
+§5.1.2c **`receive` returns soon after the first message, not after a full
+batch.** The SDK's receive ends when it has the number of messages asked for or
+when its whole wait has passed, so a service asking for 100 held a lone message
+for the full 15 or 60 seconds, on every quiet flow and at every hop. For the
+message store, whose queue has no session to renew, the first message of a
+trickle could use up its own 60-second lock before the batch was even inserted.
+`LiveReceiver::receive` therefore asks twice: for **one** message with the full
+wait, then for the rest with **500 ms** (`BATCH_LINGER`). A backlog still fills
+the batch; a trickle is processed half a second after it arrives.
+
+This is not the cancellation §5.5 forbids: both receives run to their own
+timeout, and what the second one's credit brings in after it ends stays buffered
+on the link for the next receive. A batch may be smaller than the queue, so a
+caller MUST NOT read a short batch as an empty queue. `receive_within` is
+unchanged. If the second receive fails, the first message is still returned: it
+is locked and can be processed. Confirming the timing needs a live broker:
+`a_lone_message_is_returned_without_waiting_for_a_full_batch`
+(`crates/ihb-bus/tests/emulator.rs`).
+
+§5.1.2d **Checked arithmetic** (`rust-checked-arithmetic`; the crate denies
 `arithmetic_side_effects`, `as_conversions`, `indexing_slicing`, `string_slice`,
 `integer_division` and `unreachable`). A settlement token that cannot be
 advanced (2^64) is **refused**, never reused: a reused token would settle the

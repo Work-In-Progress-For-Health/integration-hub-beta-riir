@@ -402,8 +402,10 @@ async fn a_batch_send_delivers_every_message() {
 
     assert_eq!(sender.send_batch(messages).await.unwrap(), 25);
 
+    // More receives than batches: one returns soon after its first message, so
+    // it may hold only part of what was sent (§5.1.2c).
     let mut seen = 0;
-    for _ in 0..5 {
+    for _ in 0..25 {
         let delivered = receiver.receive(25).await.unwrap();
         if delivered.is_empty() {
             break;
@@ -450,6 +452,36 @@ async fn a_sender_still_sends_after_the_connection_is_rebuilt() {
         }
     }
     assert!(seen, "the message sent after the rebuild arrived");
+    receiver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_lone_message_is_returned_without_waiting_for_a_full_batch() {
+    // spec/03-message-bus.md §5.1.2c — asking for a hundred used to hold the
+    // one message there was for the whole sixty-second window.
+    let _turn = PLAIN_QUEUE_LOCK.lock().await;
+    let bus = bus().await;
+    let receiver = bus.queue_receiver(PLAIN_QUEUE).await.unwrap();
+    drain(&receiver).await;
+
+    let sender = bus.sender(PLAIN_QUEUE).await.unwrap();
+    sender
+        .send(Outgoing::new("alone").with_message_id(message_id("ALONE")))
+        .await
+        .unwrap();
+
+    let began = std::time::Instant::now();
+    let delivered = receiver.receive(100).await.unwrap();
+    assert_eq!(delivered.len(), 1);
+    assert!(
+        began.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        began.elapsed()
+    );
+
+    for message in &delivered {
+        receiver.settle(message, Outcome::Accepted).await.unwrap();
+    }
     receiver.close().await.unwrap();
 }
 

@@ -91,6 +91,14 @@ pub const MAX_WAIT: Duration = Duration::from_secs(60);
 /// can acquire the mutex well before a 60-second session lock expires.
 pub const SESSION_RECEIVE_WAIT: Duration = Duration::from_secs(15);
 
+/// How long [`LiveReceiver::receive`] goes on collecting once a first message
+/// has arrived (`spec/03-message-bus.md` §5.1.2c).
+///
+/// Long enough for a broker with a backlog to fill the batch, and short beside
+/// everything it is measured against: the 60-second lock each collected message
+/// is already using up, and the latency a person notices.
+pub const BATCH_LINGER: Duration = Duration::from_millis(500);
+
 /// One AMQP connection, and a token that lives exactly as long as it does.
 struct Connection {
     /// The client that owns the connection.
@@ -968,6 +976,14 @@ impl LiveReceiver {
     /// An empty result is not an error: it means the queue is empty
     /// (`spec/03-message-bus.md` §5.1.2).
     ///
+    /// Returns within [`BATCH_LINGER`] of the first message, with whatever
+    /// has arrived, so a batch may be smaller than both `limit` and the queue.
+    /// The SDK's own receive returns only when it has `limit` messages or the
+    /// whole wait has passed, which holds a lone message for up to a minute
+    /// while its lock runs down (§5.1.2c). So this asks twice: for one
+    /// message with the full wait, then for the rest with a short one. Each
+    /// receive runs to its own end; neither is cancelled (§5.5).
+    ///
     /// # Errors
     ///
     /// [`BusError::Receive`].
@@ -977,7 +993,22 @@ impl LiveReceiver {
         } else {
             MAX_WAIT
         };
-        self.receive_within(limit, wait).await
+        let Some(rest) = limit.checked_sub(1).filter(|rest| *rest > 0) else {
+            return self.receive_within(limit, wait).await;
+        };
+        let mut batch = self.receive_within(1, wait).await?;
+        if batch.is_empty() {
+            return Ok(batch);
+        }
+        match self.receive_within(rest, BATCH_LINGER).await {
+            Ok(more) => batch.extend(more),
+            // The first message is held and can still be processed. If the
+            // link really is dead, settling it says so.
+            Err(error) => {
+                tracing::warn!(%error, "could not collect the rest of a batch");
+            }
+        }
+        Ok(batch)
     }
 
     /// Receive up to `limit` messages, waiting at most `wait`.
