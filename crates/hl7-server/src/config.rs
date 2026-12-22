@@ -201,7 +201,7 @@ impl Config {
             microservice_id,
             health_board,
             peer_service,
-            listen: socket_addr(&host, port),
+            listen: socket_addr(&mut reader, "HOST", &host, port),
             health_check: read_health_check(&mut reader),
             egress,
             egress_session_id,
@@ -236,16 +236,18 @@ impl Config {
     }
 }
 
-/// `HOST`/`PORT` as a socket address.
+/// `HOST`/`PORT`, or their health-check pair, as a socket address.
 ///
-/// A name that is not an address binds the loopback rather than failing:
-/// the Python passed the string to `socket.bind`, and a container that
-/// cannot bind is a restart loop rather than a diagnosable error. The
-/// address is logged at startup so the resolved value is visible.
-fn socket_addr(host: &str, port: u16) -> SocketAddr {
-    let ip = host
-        .parse::<IpAddr>()
-        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+/// A host that is not an IP address is a startup failure. It used to bind the
+/// loopback, so a mistyped `0.0.0.0` gave a service that started, passed its
+/// own checks and could be reached by nobody. The address returned for a bad
+/// one is only there so the rest of the configuration is read and its problems
+/// reported too; `finish` refuses regardless.
+fn socket_addr(reader: &mut Reader, name: &str, host: &str, port: u16) -> SocketAddr {
+    let ip = host.parse::<IpAddr>().unwrap_or_else(|_| {
+        reader.invalid(name, "an IP address", host);
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    });
     SocketAddr::new(ip, port)
 }
 
@@ -260,7 +262,12 @@ fn socket_addr(host: &str, port: u16) -> SocketAddr {
 fn read_health_check(reader: &mut Reader) -> SocketAddr {
     let port: Option<u16> = reader.optional_positive_integer("HEALTH_CHECK_PORT");
     let host = reader.string_or("HEALTH_CHECK_HOST", ihb_health::DEFAULT_HOST);
-    socket_addr(&host, port.unwrap_or(ihb_health::DEFAULT_PORT))
+    socket_addr(
+        reader,
+        "HEALTH_CHECK_HOST",
+        &host,
+        port.unwrap_or(ihb_health::DEFAULT_PORT),
+    )
 }
 
 /// `EGRESS_QUEUE_NAME` xor `EGRESS_TOPIC_NAME` (§3.1).
@@ -413,6 +420,20 @@ mod tests {
         assert_eq!(with(&[]).unwrap().mllp_timeout, DEFAULT_MLLP_TIMEOUT);
         let config = with(&[("MLLP_TIMEOUT_SECONDS", "45")]).unwrap();
         assert_eq!(config.mllp_timeout.as_secs(), 45);
+    }
+
+    #[test]
+    fn a_host_that_is_not_an_address_is_a_startup_failure() {
+        // `spec/07-hl7-server.md` §2.1a — it used to bind the loopback.
+        for name in ["HOST", "HEALTH_CHECK_HOST"] {
+            for bad in ["0.0.0.0.", "0.0.0", "hub.example", "localhost"] {
+                let error = with(&[(name, bad)]).unwrap_err().to_string();
+                assert!(error.contains(name), "{name}={bad}: {error}");
+            }
+            for good in ["0.0.0.0", "127.0.0.1", "::"] {
+                assert!(with(&[(name, good)]).is_ok(), "{name}={good}");
+            }
+        }
     }
 
     #[test]

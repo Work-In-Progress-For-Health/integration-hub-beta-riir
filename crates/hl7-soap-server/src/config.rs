@@ -181,7 +181,7 @@ impl Config {
             microservice_id,
             health_board,
             peer_service,
-            listen: socket_addr(&host, port),
+            listen: socket_addr(&mut reader, "HOST", &host, port),
             health_check: read_health_check(&mut reader),
             endpoint_path: read_path(&mut reader),
             egress,
@@ -204,11 +204,18 @@ impl Config {
     }
 }
 
-/// `HOST`/`PORT` as a socket address.
-fn socket_addr(host: &str, port: u16) -> SocketAddr {
-    let ip = host
-        .parse::<IpAddr>()
-        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+/// `HOST`/`PORT`, or their health-check pair, as a socket address.
+///
+/// A host that is not an IP address is a startup failure. It used to bind the
+/// loopback, so a mistyped `0.0.0.0` gave a service that started, passed its
+/// own checks and could be reached by nobody. The address returned for a bad
+/// one is only there so the rest of the configuration is read and its problems
+/// reported too; `finish` refuses regardless.
+fn socket_addr(reader: &mut Reader, name: &str, host: &str, port: u16) -> SocketAddr {
+    let ip = host.parse::<IpAddr>().unwrap_or_else(|_| {
+        reader.invalid(name, "an IP address", host);
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    });
     SocketAddr::new(ip, port)
 }
 
@@ -218,7 +225,12 @@ fn socket_addr(host: &str, port: u16) -> SocketAddr {
 fn read_health_check(reader: &mut Reader) -> SocketAddr {
     let port: Option<u16> = reader.optional_positive_integer("HEALTH_CHECK_PORT");
     let host = reader.string_or("HEALTH_CHECK_HOST", ihb_health::DEFAULT_HOST);
-    socket_addr(&host, port.unwrap_or(ihb_health::DEFAULT_PORT))
+    socket_addr(
+        reader,
+        "HEALTH_CHECK_HOST",
+        &host,
+        port.unwrap_or(ihb_health::DEFAULT_PORT),
+    )
 }
 
 /// `SOAP_ENDPOINT_PATH`, which must be rooted.
@@ -375,6 +387,20 @@ mod tests {
         assert_eq!(config.allowed_structures, ["ADT_A05", "ADT_A39"]);
         assert_eq!(config.allowed_authorities, ["328"]);
         assert_eq!(config.max_request_size, DEFAULT_MAX_REQUEST_SIZE);
+    }
+
+    #[test]
+    fn a_host_that_is_not_an_address_is_a_startup_failure() {
+        // `spec/08-hl7-soap-server.md` §1.3 — it used to bind the loopback.
+        for name in ["HOST", "HEALTH_CHECK_HOST"] {
+            for bad in ["0.0.0.0.", "0.0.0", "hub.example", "localhost"] {
+                let error = with(&[(name, bad)]).unwrap_err().to_string();
+                assert!(error.contains(name), "{name}={bad}: {error}");
+            }
+            for good in ["0.0.0.0", "127.0.0.1", "::"] {
+                assert!(with(&[(name, good)]).is_ok(), "{name}={good}");
+            }
+        }
     }
 
     #[test]

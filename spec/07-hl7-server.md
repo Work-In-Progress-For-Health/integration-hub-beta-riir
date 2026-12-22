@@ -24,6 +24,14 @@ queue or topic, and the session.
 §2.1 The listener binds `HOST:PORT` and speaks MLLP: `<VT> payload <FS><CR>`.
 Framing is `hl7-2-mllp`.
 
+§2.1a `HOST` and `HEALTH_CHECK_HOST` are IP addresses. Any other value stops
+startup with the variable named ([`02-configuration.md`](02-configuration.md)
+§1.4). It used to bind the loopback instead: with a mistyped `0.0.0.0` the
+service started, looked healthy from inside its container and could be reached
+by no sender. A name such as `localhost` is refused too; nothing here resolves
+one. Test: `a_host_that_is_not_an_address_is_a_startup_failure`
+(`src/config.rs`).
+
 §2.2 A frame is decoded as UTF-8. Invalid UTF-8 is a rejection; a generic `AE`
 NACK (§4.3.2) is sent, the connection is closed and the event is logged as
 `MESSAGE_FAILED`.
