@@ -619,10 +619,7 @@ async fn a_message_links_to_its_trace() {
     // `spec/15-dashboard.md` §4.3.1a.
     let (_, body) = app_with(Live).get("/messages").await;
 
-    assert!(
-        body.contains(r#"<a href="/trace/op-1">3f6d</a>"#),
-        "{body}"
-    );
+    assert!(body.contains(r#"<a href="/trace/op-1">3f6d</a>"#), "{body}");
 }
 
 #[tokio::test]
@@ -1057,5 +1054,171 @@ async fn the_page_scripts_are_served_as_javascript() {
         );
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         assert!(!bytes.is_empty(), "{path}");
+    }
+}
+
+/// A request with these headers, answered in full.
+async fn answer<O: Observatory, S: dashboard::alarm::store::AlarmStore>(
+    app: &App<O, S>,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> axum::http::Response<Body> {
+    let mut builder = Request::builder().method(method).uri(path);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    router(Arc::clone(&app.state))
+        .oneshot(builder.body(Body::from(body.to_string())).unwrap())
+        .await
+        .expect("the router answers")
+}
+
+#[tokio::test]
+async fn a_change_sent_by_another_site_is_refused() {
+    // `spec/15-dashboard.md` §2.4.1 — every route that changes something, by
+    // both of the signs a browser gives.
+    let store = dashboard::alarm::store::InMemory::new();
+    let config = Config::from_pairs::<[(&str, &str); 0], _, _>([]).unwrap();
+    let app = App {
+        state: Arc::new(AppState::with_alarms(Unconfigured, store, config)),
+    };
+    let foreign: [&[(&str, &str)]; 3] = [
+        &[("sec-fetch-site", "cross-site")],
+        &[("host", "hub.example"), ("origin", "https://other.example")],
+        &[("host", "hub.example"), ("origin", "null")],
+    ];
+
+    for (method, path) in [
+        ("POST", "/api/contacts/import"),
+        ("POST", "/api/contacts"),
+        ("PUT", "/api/contacts/c1"),
+        ("DELETE", "/api/contacts/c1"),
+        ("POST", "/api/network-test/sources/import"),
+        ("POST", "/api/network-test/run"),
+        ("POST", "/api/alarm-pauses"),
+        ("POST", "/api/refresh"),
+        ("POST", "/set-language"),
+    ] {
+        for headers in foreign {
+            let response = answer(&app, method, path, headers, "").await;
+            assert_eq!(
+                response.status(),
+                StatusCode::FORBIDDEN,
+                "{method} {path} {headers:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_contact_import_works_from_this_site_and_not_from_another() {
+    // §2.4.1 — the reproduction: an import another site posted was stored.
+    const CSV: &str = "name,organisation,role,email,phone,flows,notes\n\
+                       Test Person,Test Org,Lead,test@example.invalid,,phw-to-mpi,\n";
+    let store = dashboard::alarm::store::InMemory::new();
+    let config = Config::from_pairs::<[(&str, &str); 0], _, _>([]).unwrap();
+    let app = App {
+        state: Arc::new(AppState::with_alarms(Unconfigured, store, config)),
+    };
+
+    let import = async |site: &str| {
+        answer(
+            &app,
+            "POST",
+            "/api/contacts/import",
+            &[("content-type", "text/csv"), ("sec-fetch-site", site)],
+            CSV,
+        )
+        .await
+        .status()
+    };
+
+    assert_eq!(import("cross-site").await, StatusCode::FORBIDDEN);
+    let (_, page) = app.get("/api/contacts").await;
+    assert!(!page.contains("Test Person"), "{page}");
+
+    assert_ne!(import("same-origin").await, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_link_from_another_site_still_opens() {
+    // §2.4.1 — a read is not refused: a link in a chat has to work.
+    let response = answer(
+        &app_with(Unconfigured),
+        "GET",
+        "/exceptions",
+        &[("sec-fetch-site", "cross-site")],
+        "",
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn every_response_carries_the_security_headers() {
+    // `spec/15-dashboard.md` §2.5.1 — assets, unknown paths and refusals too.
+    let app = app_with(Unconfigured);
+    let refused: &[(&str, &str)] = &[("sec-fetch-site", "cross-site")];
+
+    for (method, path, headers) in [
+        ("GET", "/", &[] as &[_]),
+        ("GET", "/api/status", &[]),
+        ("GET", "/static/contacts.js", &[]),
+        ("GET", "/no-such-page", &[]),
+        ("POST", "/api/refresh", refused),
+    ] {
+        let response = answer(&app, method, path, headers, "").await;
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .unwrap_or_else(|| panic!("{path} has no {name}"))
+                .to_str()
+                .unwrap()
+        };
+        assert_eq!(header("x-content-type-options"), "nosniff");
+        assert_eq!(header("x-frame-options"), "DENY");
+        assert!(header("content-security-policy").contains("frame-ancestors 'none'"));
+    }
+}
+
+#[tokio::test]
+async fn no_page_needs_what_the_content_policy_forbids() {
+    // §2.5.1 — an inline script or handler would silently not run, and a
+    // stylesheet from a host the policy does not name would not load.
+    let app = app_with(Live);
+    let policy = answer(&app, "GET", "/", &[], "")
+        .await
+        .headers()
+        .get("content-security-policy")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    for route in ROUTES {
+        let (_, body) = app.get(route).await;
+        if !body.contains("<!DOCTYPE html>") {
+            continue;
+        }
+        for script in body.split("<script").skip(1) {
+            assert!(script.starts_with(" src=\"/"), "{route}: <script{script}");
+        }
+        for handler in [" onclick=", " onsubmit=", " onchange=", " onload=", "javascript:"] {
+            assert!(!body.contains(handler), "{route} has {handler}");
+        }
+        for link in body.split("rel=\"stylesheet\" href=\"").skip(1) {
+            let host = link
+                .split_once("://")
+                .and_then(|(_, rest)| rest.split_once('/'))
+                .map(|(host, _)| host);
+            assert!(
+                host.is_none_or(|host| policy.contains(host)),
+                "{route} loads a style from {host:?}"
+            );
+        }
     }
 }

@@ -70,6 +70,7 @@ pub mod kql;
 pub mod language;
 pub mod network_test;
 pub mod observe;
+pub mod origin;
 pub mod pages;
 pub mod period;
 pub mod status;

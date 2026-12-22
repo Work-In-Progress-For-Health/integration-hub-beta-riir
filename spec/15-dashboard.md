@@ -174,6 +174,41 @@ were unreadable. A number is the first thing an operator looks at, and a
 partial sum presented as a total is a wrong number that looks like a right
 one. See §9.8.
 
+### §2.4 Requests from another site
+
+§2.4.1 **A request that is not a `GET`, `HEAD` or `OPTIONS` is refused with
+`403` when a page on another site made the browser send it.** The dashboard has
+no login of its own: whoever reaches it may pause the alarms, replace the
+contact list or change the flow source servers. A page on any site can make an
+operator's browser post here, and the browser is on the inside of the network
+boundary. Found by audit on 2026-12-22 with a posted `text/csv` import, which a
+plain form or `fetch` sends without asking first.
+
+The rule is [`14-buswatch.md`](14-buswatch.md) §3.7's, applied to every route
+here so that one added later is covered: `Sec-Fetch-Site` must be `same-origin`
+or `none`; without it, the `Origin`'s host and port must be the `Host`'s; with
+neither header the request did not come from a browser and is allowed. A proxy
+in front must keep `Host` or pass `Sec-Fetch-Site`, which every current browser
+sends. It does not cover DNS rebinding, where the other site's name resolves to
+this service: §3.7 there says why.
+
+### §2.5 Response headers
+
+§2.5.1 Every response, refusals and assets included, carries:
+
+| Header | Value | Reason |
+| --- | --- | --- |
+| `X-Content-Type-Options` | `nosniff` | message text is served, and must not be read as another type |
+| `X-Frame-Options` | `DENY` | a framed page could have its buttons pressed unseen |
+| `Content-Security-Policy` | below | a second barrier behind the template escaping |
+
+The policy is `default-src 'none'`, then: scripts, images, requests and form
+targets from this origin only; styles from this origin, inline, and
+`https://fonts.googleapis.com`; fonts from `https://fonts.gstatic.com`; no
+`<base>`; no framing. Inline styles are allowed because the templates use
+`style=` attributes. Inline scripts are not, so a page MUST NOT carry one or an
+`on…=` attribute: it would silently not run.
+
 ---
 
 ## §3 Flow health

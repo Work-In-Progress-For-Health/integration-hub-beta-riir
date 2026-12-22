@@ -292,6 +292,45 @@ pub fn router<O: Observatory, S: AlarmStore>(state: Arc<AppState<O, S>>) -> Rout
         .merge(crate::pages::network_test::routes::<O, S>())
         .route("/static/dashboard.css", get(stylesheet))
         .with_state(state)
+        // Last, so that both cover every route above. The headers go outside
+        // the guard, so that a refusal carries them too.
+        .layer(axum::middleware::from_fn(|request, next| {
+            crate::origin::guard(request, next, cross_site_refusal)
+        }))
+        .layer(axum::middleware::from_fn(security_headers))
+}
+
+/// The answer to a request another site made a browser send (§2.4.1).
+fn cross_site_refusal() -> Response {
+    crate::pages::error_json(
+        StatusCode::FORBIDDEN,
+        "this request came from another site, so nothing was changed",
+    )
+}
+
+/// What a page may load (§2.5.1).
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; \
+     style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
+     font-src https://fonts.gstatic.com; img-src 'self'; connect-src 'self'; \
+     form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+/// Put §2.5.1's headers on a response.
+async fn security_headers(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+    );
+    response
 }
 
 /// `/set-language`'s form body (§6.2).
