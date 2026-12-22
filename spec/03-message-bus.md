@@ -318,9 +318,33 @@ which is why it is written down beside it.
 receive failure, and the transformer and sender main loops act on it: stop
 the renewer, close the dead receiver, accept the session afresh, carry on.
 
-§5.1.5a If the receiver cannot be reopened, the process exits **non-zero**.
-A container that cannot reach its own ingress should be restarted by its
-orchestrator, not left running and idle while reporting healthy.
+§5.1.5a **Opening a receiver is retried, and only then given up.** This holds
+at start-up and on every reopen. The wait starts at 5 seconds and doubles to a
+ceiling of 60 (the Python's sleep after `SessionCannotBeLockedError`):
+
+| Why it would not open | Give up |
+| --- | --- |
+| Another receiver holds the session (§8.1.3) | Never. The lock comes free, and until it does another replica is doing the work |
+| No session has work, for a service that takes any session | Never. That is an idle queue |
+| A permanent failure (§5.3.2) | At the 3rd in a row |
+| Anything else | At the 6th in a row, about 135 seconds; the connection is rebuilt before each new attempt |
+
+Giving up means the process exits **non-zero**. A container that cannot reach
+its own ingress should be restarted by its orchestrator, not left running and
+idle while reporting healthy. Before 2026-12-22 the first refusal ended the
+process, which §8.1.3 already forbade: a session lock outlives the receiver that
+held it, so every reconnect could be a container restart.
+
+§5.1.5c A receiver that worked and then lost its session or link is reopened at
+once. One that fails without ever having worked is waited for (§5.4), because
+reopening it at once is a hot loop.
+
+§5.1.5d A service that takes **any** session (`INGRESS_ACCEPT_ANY_SESSION`)
+gives a session up at the first receive that finds it empty, and accepts the
+next one with work. The Python does this at every receive. §5.1.3 holds an idle
+session for as long as the receiver is open, which is right for a configured
+session and would leave every other session waiting for ever here. Test:
+`a_drained_session_is_let_go_when_any_will_do` (`crates/ihb-bus/src/worker.rs`).
 
 §5.1.5b Matching on the broker's message text is unpleasant and is done
 anyway: the AMQP layer surfaces these as opaque strings. The alternative —
@@ -344,6 +368,16 @@ a session.
 
 §5.2.3 On success, every message is completed. On failure, every message is
 abandoned.
+
+§5.2.4 **A settlement that fails stops the batch, and the receiver is
+replaced.** The broker was not told what became of that message, so it will
+deliver it again, and nothing behind it may go first (§5.2.2). The messages
+behind it are abandoned, the loop backs off (§5.4) and opens a new receiver,
+after rebuilding the connection when that is what died (§1.4). Settlements
+already decided are still sent while the link works: one failed completion in a
+stored batch of a hundred does not make the other ninety-nine untrue. Before
+2026-12-22 the failure was logged and the loop carried on under a lock it might
+no longer hold, so every later message in the batch was delivered twice.
 
 ### §5.4a Peeking
 
@@ -385,14 +419,27 @@ worked example.
 
 | Condition | Behaviour |
 | --- | --- |
-| Session cannot be locked | Log at warn, sleep 60 s, return |
-| Transient Service Bus error | Log at warn, schedule a retry per §5.4 |
-| Stale AMQP session (`create_receiver_link` in the error text) | Close and recreate the client, then schedule a retry |
-| Any other error | Log at warn, schedule a retry |
+| Session cannot be locked | Log at warn, wait per §5.1.5a (5 s, doubling to 60 s), open again; never give up |
+| Session or link lost after good service | Log at warn, reopen at once (§5.1.5c) |
+| Transient Service Bus error | Log at error, close the receiver, wait per §5.4, open again |
+| Stale AMQP link, session or connection (§3.2.2a) | As the row that applies, and recreate the client before opening |
+| Any other error | As a transient error |
 
 §5.3.1 The receive loop MUST NOT propagate errors to its caller. It absorbs
-them, schedules a retry, and returns, so the outer `while running` loop is a
-plain loop with no error handling of its own.
+them and tries again, and reports only how it ended: stopped, or unable to go
+on (`worker::Finished`).
+
+§5.3.3 **There is one receive loop**, `ihb_bus::worker::run`. A service
+supplies a `Handler`, which says how each message is to be settled, and nothing
+else. All seven services that receive use it: the shared transformer and sender
+runtimes, `db-sender`, `fhir-sender`, the WRRS classifier, the TRRR mapper and
+`message-store-service`. Each used to carry its own copy and the copies had
+drifted: the middle four never rebuilt a dead connection, the last never
+reopened a receiver at all, and none of the seven waited after a batch it could
+not deliver. The loop reaches the broker through two small traits (`Source`,
+`Receiver`), so lost locks, dead connections and shutdowns are tested on a
+paused clock (`crates/ihb-bus/src/worker.rs`), and `FakeBus::source` lets a
+service test its own handler inside the real loop.
 
 §5.3.2 A receive that fails with an authentication or authorisation error, a
 missing entity, or a disabled entity is **permanent**
@@ -418,8 +465,15 @@ queue was retried for ever behind a green health check. Tests:
 §5.4.1 Initial delay **5 seconds**; doubled after each failure; capped at
 **900 seconds** (15 minutes).
 
+The wait is the delay in force **when** the failure happens, so the first is 5
+seconds; the delay is raised afterwards. The loops used to raise it first and
+waited 10.
+
 §5.4.2 Any successful batch resets the delay to 5 seconds and the attempt
-counter to zero.
+counter to zero. Successful means that every message was completed or
+dead-lettered. A receive that works but brings nothing resets a wait the
+**broker** caused, and leaves a wait an **undelivered message** caused: that
+message is only not back yet.
 
 §5.4.3 While waiting, the loop sleeps in slices of at most
 `MAX_WAIT_TIME_SECONDS` so shutdown stays responsive; if the retry time has
@@ -432,7 +486,34 @@ dimensions of [`04-observability.md`](04-observability.md) §3.2.
 §5.4.5 When a retry window elapses and the queue returns nothing, the loop
 MUST log at info that the message may not yet be re-available, naming the
 queue, the attempt number, and how long ago the retry was due. This is the
-single most useful line for diagnosing a stalled flow and MUST be preserved.
+single most useful line for diagnosing a stalled flow and MUST be preserved. It
+is logged once for each retry, not at every empty receive after it.
+
+§5.4.6 **A batch with an abandoned message in it is a failure, and MUST be
+followed by the wait.** This is what makes the schedule matter: the broker makes
+an abandoned message available again at once. Measured on the shared sender loop
+with the destination down (2026-12-22, fake broker, paused clock): five messages
+were delivered fifty times and **all dead-lettered in no elapsed time**, because
+any successful receive had reset the back-off. A destination restarting for a
+minute emptied its queue into the dead-letter queue. With the wait, the ten
+deliveries of `MaxDeliveryCount` last about 36 minutes.
+
+The receiver is **closed** for the wait, as in the Python, which opens one for
+each receive. That releases the session to another replica, and drops whatever
+the link had buffered, which would otherwise be handed over ahead of the
+messages just abandoned. Tests:
+`an_undelivered_batch_is_retried_on_the_back_off_schedule`,
+`a_clean_batch_starts_the_schedule_again`,
+`a_shutdown_during_a_back_off_ends_the_loop_at_once`
+(`crates/ihb-bus/src/worker.rs`),
+`an_undelivered_batch_is_delivered_in_order_once_the_destination_is_back`
+(`crates/ihb-sender/src/main_loop.rs`).
+
+§5.4.7 **Known limit.** The messages behind a failing one are abandoned with it,
+and each abandon uses one of **their** deliveries too. An outage that outlasts
+the ten deliveries therefore dead-letters the whole batch, not only its first
+message. The Python does the same. Receiving one message at a time while backing
+off would confine it to the first; that is the Hub team's decision.
 
 ---
 

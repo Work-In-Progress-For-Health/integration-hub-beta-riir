@@ -115,6 +115,21 @@ pub struct Config {
 }
 
 impl Config {
+    /// What the receive loop reads: a session receiver when a session is
+    /// configured, which every pipeline queue requires
+    /// (`spec/01-architecture.md` §2.3.1), and a plain one otherwise.
+    #[must_use]
+    pub fn receives_from(&self) -> ihb_bus::worker::Ingress {
+        match &self.ingress {
+            Ingress::Queue(queue) => ihb_bus::worker::Ingress::queue(queue),
+            Ingress::Subscription {
+                topic,
+                subscription,
+            } => ihb_bus::worker::Ingress::subscription(topic, subscription),
+        }
+        .with_session(self.ingress_session_id.as_deref())
+    }
+
     /// Read from the process environment.
     ///
     /// # Errors

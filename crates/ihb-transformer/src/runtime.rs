@@ -236,6 +236,23 @@ impl<T: PayloadTransformer, E: MessageSink> Runtime<T, E> {
         }
     }
 
+    /// Transform and forward one message, and count it.
+    pub async fn process(&mut self, message: &Incoming) -> Outcome {
+        self.metrics.message_received();
+        let outcome = process_one(
+            &mut self.transformer,
+            message,
+            &self.egress,
+            self.config.egress_session_id.as_deref(),
+            &self.events,
+        )
+        .await;
+        if outcome.is_handled() {
+            self.metrics.message_sent();
+        }
+        outcome
+    }
+
     /// Process one batch, stopping at the first failure.
     ///
     /// Implements `spec/03-message-bus.md` §5.2.1 and §5.2.2 over
@@ -246,20 +263,8 @@ impl<T: PayloadTransformer, E: MessageSink> Runtime<T, E> {
         let mut outcomes = Vec::with_capacity(batch.len());
 
         for message in batch {
-            self.metrics.message_received();
-            let outcome = process_one(
-                &mut self.transformer,
-                message,
-                &self.egress,
-                self.config.egress_session_id.as_deref(),
-                &self.events,
-            )
-            .await;
-
+            let outcome = self.process(message).await;
             let handled = outcome.is_handled();
-            if handled {
-                self.metrics.message_sent();
-            }
             outcomes.push(outcome);
 
             if !handled {

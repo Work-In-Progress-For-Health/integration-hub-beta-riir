@@ -150,6 +150,28 @@ pub enum Variant {
 }
 
 impl Config {
+    /// What the receive loop reads.
+    ///
+    /// Accept-any wins over a fixed session, so a replay deployment drains
+    /// whichever session has work. A session is otherwise optional
+    /// (`spec/02-configuration.md` §6.1, §6.2).
+    #[must_use]
+    pub fn receives_from(&self) -> ihb_bus::worker::Ingress {
+        let ingress = match &self.ingress {
+            Ingress::Queue { name, .. } => ihb_bus::worker::Ingress::queue(name),
+            Ingress::Subscription {
+                topic,
+                subscription,
+                ..
+            } => ihb_bus::worker::Ingress::subscription(topic, subscription),
+        };
+        if self.accept_any_session {
+            ingress.with_any_session()
+        } else {
+            ingress.with_session(self.ingress.session_id())
+        }
+    }
+
     /// Read from the process environment.
     ///
     /// # Errors

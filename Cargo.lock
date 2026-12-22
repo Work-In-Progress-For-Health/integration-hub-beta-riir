@@ -1842,6 +1842,8 @@ dependencies = [
  "azservicebus",
  "fe2o3-amqp-types",
  "ihb-config",
+ "ihb-runtime",
+ "ihb-telemetry",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

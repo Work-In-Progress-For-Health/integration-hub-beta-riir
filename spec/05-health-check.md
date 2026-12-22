@@ -88,7 +88,15 @@ three consecutive permanent receive failures (§5.3.2 of
 health check and exits non-zero, so the platform restarts it rather than
 leaving a container healthy that processes nothing. This is upstream's
 `mark_unhealthy`; here the process exits too, which the Python could not do
-from a worker thread.
+from a worker thread. The same happens when a receiver cannot be opened
+(§5.1.5a of [`03-message-bus.md`](03-message-bus.md)).
+
+§3.7 **The health check starts before the ingress receiver is opened.** Opening
+is retried, and a session another replica holds is waited for without limit, so
+a listener that waited for the receiver would have the platform kill a standby
+replica for standing by. The egress and store senders are opened first: those
+are configuration, and a wrong name still stops the service before it reports
+healthy. This is the Python's order too, whose receivers are opened per receive.
 
 ---
 

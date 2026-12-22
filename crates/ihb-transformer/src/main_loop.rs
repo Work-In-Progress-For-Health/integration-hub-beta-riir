@@ -14,12 +14,13 @@
 use std::process::ExitCode;
 
 use ihb_bus::connection::Endpoint;
-use ihb_bus::live::{LiveBus, LiveReceiver, LiveSender};
-use ihb_bus::message::Outcome as Disposition;
-use ihb_runtime::backoff::Backoff;
+use ihb_bus::live::LiveBus;
+use ihb_bus::message::Incoming;
+use ihb_bus::sink::MessageSink;
+use ihb_bus::worker::{self, Decision, Finished, Handler, LiveSource, Settlement};
 use ihb_runtime::shutdown::Shutdown;
 
-use crate::config::{Config, Ingress};
+use crate::config::Config;
 use crate::runtime::Runtime;
 use crate::{Outcome, PayloadTransformer};
 
@@ -78,10 +79,17 @@ pub async fn run_with_config<T: PayloadTransformer + 'static>(
         return ExitCode::FAILURE;
     };
 
-    let Some(pieces) = open(&bus, &config).await else {
+    // `sender` opens a queue or a topic alike, by name. Before the receiver, so
+    // a bad egress name is reported before any ingress session lock is taken.
+    let Ok(egress) = bus
+        .sender(config.egress.entity())
+        .await
+        .inspect_err(|error| {
+            tracing::error!(%error, entity = %config.egress.entity(), "could not open the egress sender");
+        })
+    else {
         return ExitCode::FAILURE;
     };
-    let (egress, receiver) = pieces;
 
     let address = config.health_check;
     let health =
@@ -95,76 +103,35 @@ pub async fn run_with_config<T: PayloadTransformer + 'static>(
 
     let shutdown = Shutdown::new();
     shutdown.listen_for_signals();
-    let watcher = shutdown.watcher();
 
-    // `spec/03-message-bus.md` §5.1.3 — a session receiver MUST have
-    // automatic lock renewal. Without it the lock expires while the
-    // transformer is idle, every later receive fails with
-    // `IllegalSessionState`, and the service processes nothing for the
-    // rest of its life while its health check stays green.
-    let batch_size = config.max_batch_size;
-    let ingress = config.ingress.clone();
-    let session = config.ingress_session_id.clone();
+    let source = LiveSource::new(&bus, config.receives_from());
+    let limit = u32::try_from(config.max_batch_size).unwrap_or(u32::MAX);
     let mut runtime = Runtime::new(config, transformer, egress);
+    let metrics = runtime.metrics.clone();
 
-    // §5.1.5 — reopen on a lost session rather than retrying a dead
-    // receiver. Renewal is bounded, and when it gives up the broker drops
-    // the session; without this loop every later receive fails forever
-    // while the health check stays green.
-    let mut receiver = receiver;
-    loop {
-        let renewer = receiver.renew_session_lock();
-        let ended_because = receive_loop(&mut runtime, &receiver, batch_size, &watcher).await;
+    let finished = worker::run(&source, &mut runtime, limit, &metrics, &shutdown.watcher()).await;
 
-        // §5.1.4 — the renewer stops **before** the receiver closes, so no
-        // renewal is in flight against a receiver being torn down. `close`
-        // refuses while the renewer holds it, which makes the ordering
-        // enforced rather than remembered.
-        if let Some(renewer) = renewer {
-            let ended = renewer.stop().await;
-            if !ihb_bus::live::renewal_was_clean(ended) {
-                tracing::warn!(?ended, "the session lock renewer ended badly");
-            }
-        }
-
-        // The receiver closes before the sender, so nothing can be received
-        // that cannot then be forwarded — the same ordering argument as
-        // `spec/07-hl7-server.md` §8.2a.
-        if let Err(error) = receiver.close().await {
-            tracing::warn!(%error, "the receiver did not close cleanly");
-        }
-
-        if ended_because == LoopEnd::Unhealthy {
-            health.stop().await;
-            return ExitCode::FAILURE;
-        }
-        if ended_because == LoopEnd::Stopped || !watcher.is_running() {
-            break;
-        }
-
-        if ended_because == LoopEnd::RebuildNeeded
-            && let Err(error) = bus.rebuild().await
-        {
-            tracing::error!(%error, "could not rebuild the Service Bus connection");
-            health.stop().await;
-            return ExitCode::FAILURE;
-        }
-
-        let Some(fresh) = reopen(&bus, &ingress, session.as_deref()).await else {
-            // Nothing else can be done: the queue is unreachable. Exit
-            // non-zero so the orchestrator restarts the container, rather
-            // than sitting here healthy and idle.
-            tracing::error!(entity = %ingress.entity(), "could not reopen the receiver after a lost session");
-            health.stop().await;
-            return ExitCode::FAILURE;
-        };
-        tracing::info!(entity = %ingress.entity(), "reopened the receiver after a lost session");
-        receiver = fresh;
-    }
     health.stop().await;
-
+    if finished == Finished::Unhealthy {
+        return ExitCode::FAILURE;
+    }
     tracing::info!("transformer stopped");
     ExitCode::SUCCESS
+}
+
+/// One message at a time, so each is settled before the next is transformed.
+impl<T: PayloadTransformer, E: MessageSink> Handler for Runtime<T, E> {
+    async fn handle(&mut self, batch: &[Incoming]) -> Decision {
+        let Some(message) = batch.first() else {
+            return Decision::all(0, Settlement::Abandon);
+        };
+        // `spec/09-transformers.md` §1.7 — a failure abandons the message and
+        // everything behind it.
+        Decision::one(match self.process(message).await {
+            Outcome::Handled => Settlement::Complete,
+            Outcome::NotHandled { .. } => Settlement::Abandon,
+        })
+    }
 }
 
 /// Connect to Service Bus. `None` means the cause was already logged
@@ -184,178 +151,4 @@ async fn connect(config: &Config) -> Option<LiveBus> {
         .await
         .inspect_err(|error| tracing::error!(%error, "could not reach Service Bus"))
         .ok()
-}
-
-/// Open the egress sender and the ingress receiver, egress first.
-///
-/// `None` if either fails, having logged why. Egress is opened first, so a
-/// bad egress name is reported before any ingress session lock is taken.
-async fn open(bus: &LiveBus, config: &Config) -> Option<(LiveSender, LiveReceiver)> {
-    // `sender` opens a queue or a topic alike, by name.
-    let egress = bus
-        .sender(config.egress.entity())
-        .await
-        .inspect_err(|error| {
-            tracing::error!(%error, entity = %config.egress.entity(), "could not open the egress sender");
-        })
-        .ok()?;
-
-    let receiver = receiver_for(bus, &config.ingress, config.ingress_session_id.as_deref())
-        .await
-        .inspect_err(|error| {
-            tracing::error!(%error, entity = %config.ingress.entity(), "could not open the receiver");
-        })
-        .ok()?;
-
-    Some((egress, receiver))
-}
-
-/// A session receiver when a session is configured, which every pipeline
-/// queue requires (`spec/01-architecture.md` §2.3.1); a plain one otherwise.
-async fn receiver_for(
-    bus: &LiveBus,
-    ingress: &Ingress,
-    session: Option<&str>,
-) -> Result<LiveReceiver, ihb_bus::BusError> {
-    match (ingress, session) {
-        (Ingress::Queue(queue), Some(session)) => bus.session_receiver(queue, session).await,
-        (Ingress::Queue(queue), None) => bus.queue_receiver(queue).await,
-        (
-            Ingress::Subscription {
-                topic,
-                subscription,
-            },
-            Some(session),
-        ) => {
-            bus.subscription_receiver(topic, subscription, session)
-                .await
-        }
-        (
-            Ingress::Subscription {
-                topic,
-                subscription,
-            },
-            None,
-        ) => bus.plain_subscription_receiver(topic, subscription).await,
-    }
-}
-
-/// Why the receive loop returned.
-///
-/// `spec/03-message-bus.md` §5.1.5. A lost session is not a failure to
-/// report and stop on — the service is healthy and the queue is fine, and
-/// the only thing wrong is that this particular receiver's session lock
-/// expired. The caller accepts the session again and carries on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LoopEnd {
-    /// The shutdown watcher said stop.
-    Stopped,
-    /// The session lock is gone; the receiver must be reopened.
-    SessionLost,
-    /// The AMQP connection or link broke; rebuild the bus before reopening.
-    RebuildNeeded,
-    /// Permanent Service Bus errors repeated; the health check must close
-    /// (`spec/03-message-bus.md` §5.3.2).
-    Unhealthy,
-}
-
-/// Accept the ingress session again after it was lost (§5.1.5).
-///
-/// Only the receiver is rebuilt. The egress sender is unaffected by a
-/// receive-side session lock and reopening it would drop messages already
-/// accepted into its batch.
-async fn reopen(bus: &LiveBus, ingress: &Ingress, session: Option<&str>) -> Option<LiveReceiver> {
-    receiver_for(bus, ingress, session)
-        .await
-        .inspect_err(|error| {
-            tracing::error!(%error, entity = %ingress.entity(), "could not reopen the receiver");
-        })
-        .ok()
-}
-
-/// Receive and process until shutdown (`spec/09-transformers.md` §1.2), or
-/// until the session is lost.
-///
-/// [`LoopEnd::SessionLost`] sends the caller back to reopen the receiver;
-/// retrying a dead session processes nothing while health stays green
-/// (`spec/03-message-bus.md` §5.1.5).
-async fn receive_loop<T: PayloadTransformer, E: ihb_bus::sink::MessageSink>(
-    runtime: &mut Runtime<T, E>,
-    receiver: &LiveReceiver,
-    batch_size: usize,
-    watcher: &ihb_runtime::shutdown::Watcher,
-) -> LoopEnd {
-    let mut backoff = Backoff::new();
-    let mut permanent = ihb_bus::PermanentFailures::new();
-
-    while watcher.is_running() {
-        let batch = match receiver
-            .receive(u32::try_from(batch_size).unwrap_or(u32::MAX))
-            .await
-        {
-            Ok(batch) => batch,
-            Err(error) if error.is_session_lost() => {
-                // The session lock is gone and this receiver will never
-                // work again. Retrying it is an infinite loop that
-                // processes nothing while the health check stays green,
-                // which is exactly what happened before
-                // `spec/03-message-bus.md` §5.1.5 existed. Hand back to
-                // the caller, which accepts the session afresh.
-                tracing::warn!(%error, "the session was lost; reopening the receiver");
-                return LoopEnd::SessionLost;
-            }
-            Err(error) if error.needs_rebuild() => {
-                tracing::warn!(%error, "Service Bus connection needs rebuild; reopening receiver");
-                return LoopEnd::RebuildNeeded;
-            }
-            Err(error) => {
-                tracing::error!(%error, "receive failed");
-                if permanent.failed(&error) {
-                    tracing::error!(
-                        "permanent Service Bus errors repeated; closing the health check"
-                    );
-                    return LoopEnd::Unhealthy;
-                }
-                backoff.failed();
-                if !watcher.sleep(backoff.delay()).await {
-                    break;
-                }
-                continue;
-            }
-        };
-        backoff.succeeded();
-        permanent.succeeded();
-
-        if batch.is_empty() {
-            continue;
-        }
-
-        let outcomes = runtime.process_batch(&batch).await;
-
-        // §1.7 — a failure abandons the message and everything behind it.
-        // `outcomes` is shorter than `batch` in that case, and the tail is
-        // abandoned without having been attempted.
-        for (message, outcome) in batch.iter().zip(outcomes.iter()) {
-            let disposition = match outcome {
-                Outcome::Handled => Disposition::Accepted,
-                Outcome::NotHandled { .. } => Disposition::Deferred,
-            };
-            if let Err(error) = receiver.settle(message, disposition).await {
-                tracing::error!(%error, "could not settle a message");
-                if error.needs_rebuild() {
-                    return LoopEnd::RebuildNeeded;
-                }
-            }
-        }
-        for message in batch.iter().skip(outcomes.len()) {
-            if let Err(error) = receiver.settle(message, Disposition::Deferred).await {
-                tracing::error!(%error, "could not abandon a message behind a failure");
-                if error.needs_rebuild() {
-                    return LoopEnd::RebuildNeeded;
-                }
-            }
-        }
-    }
-
-    LoopEnd::Stopped
 }

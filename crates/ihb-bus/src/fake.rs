@@ -28,7 +28,9 @@ use std::sync::{Arc, Mutex};
 use crate::error::BusError;
 use crate::message::{Incoming, Outcome, Outgoing, Token};
 use crate::metadata::Properties;
+use crate::renew::LockRenewer;
 use crate::sink::MessageSink;
+use crate::worker::{Receiver, Settlement, Source};
 
 /// One queue or topic inside a [`FakeBus`].
 #[derive(Debug, Default)]
@@ -180,6 +182,15 @@ impl FakeBus {
         }
     }
 
+    /// A [`Source`] of receivers on one entity, for the shared receive loop.
+    #[must_use]
+    pub fn source(&self, entity: &str) -> FakeSource {
+        FakeSource {
+            bus: self.clone(),
+            entity: entity.to_string(),
+        }
+    }
+
     /// Receive up to `limit` messages, moving them in flight.
     ///
     /// Peek-lock, like the real thing: a message returned here is not gone
@@ -205,7 +216,7 @@ impl FakeBus {
     /// Settle a received message.
     ///
     /// [`Outcome::Accepted`] and [`Outcome::Rejected`] complete it;
-    /// [`Outcome::Deferred`] puts it back at the **front** of the queue with
+    /// [`Outcome::Deferred`] puts it back **where it was** in the queue with
     /// its delivery count raised, because ordering within a session is the
     /// property the whole estate depends on
     /// (`spec/01-architecture.md` §6.2).
@@ -250,9 +261,16 @@ impl FakeBus {
                 // reports how often the message has been delivered.
                 let delivered = held.delivery_count.unwrap_or(1);
                 held.delivery_count = Some(delivered.checked_add(1).unwrap_or(delivered));
-                // Front, not back: a session preserves order, and a
-                // redelivered message is still the next one.
-                entity.pending.push_front(held);
+                // Back in the order it was sent, which tokens record: a
+                // session preserves order, and a redelivered message is still
+                // the next one. Not simply the front, which would reverse a
+                // batch abandoned message by message.
+                let place = entity
+                    .pending
+                    .iter()
+                    .position(|waiting| waiting.token.0 > held.token.0)
+                    .unwrap_or(entity.pending.len());
+                entity.pending.insert(place, held);
             }
         }
 
@@ -444,6 +462,20 @@ mod tests {
     }
 
     #[test]
+    fn an_abandoned_batch_keeps_its_order() {
+        // spec/01-architecture.md §6.2
+        let bus = FakeBus::new();
+        for body in ["first", "second", "third"] {
+            bus.send("q", Outgoing::new(body)).unwrap();
+        }
+        for message in bus.receive("q", 2) {
+            bus.settle(&message, Outcome::Deferred).unwrap();
+        }
+        let bodies: Vec<_> = bus.pending("q").into_iter().map(|m| m.body).collect();
+        assert_eq!(bodies, [&b"first"[..], b"second", b"third"]);
+    }
+
+    #[test]
     fn an_abandoned_message_goes_back_to_the_front() {
         // spec/01-architecture.md §6.2 — a session preserves order, so a
         // redelivered message is still the next one.
@@ -581,6 +613,87 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.confirmed, 2);
         assert_eq!(bus.all_sent("q").len(), 2);
+    }
+}
+
+/// Opens receivers on one entity of a [`FakeBus`], for
+/// [`crate::worker::run`].
+///
+/// With it a service's test runs the loop its container runs, dispositions,
+/// waits and all, on a paused clock (`spec/03-message-bus.md` §7.1).
+///
+/// # Examples
+///
+/// ```
+/// use ihb_bus::fake::FakeBus;
+/// use ihb_bus::worker::Source;
+///
+/// assert_eq!(FakeBus::new().source("mpi-sender-ingress").entity(), "mpi-sender-ingress");
+/// ```
+#[derive(Debug, Clone)]
+pub struct FakeSource {
+    /// The bus this reads from.
+    bus: FakeBus,
+    /// The queue, or `topic/subscription`.
+    entity: String,
+}
+
+impl Source for FakeSource {
+    type Receiver = Self;
+
+    fn entity(&self) -> String {
+        self.entity.clone()
+    }
+
+    fn takes_any_session(&self) -> bool {
+        false
+    }
+
+    fn open(&self) -> impl Future<Output = Result<Self, BusError>> {
+        std::future::ready(Ok(self.clone()))
+    }
+
+    fn rebuild(&self) -> impl Future<Output = Result<(), BusError>> {
+        std::future::ready(Ok(()))
+    }
+}
+
+impl Receiver for FakeSource {
+    fn entity(&self) -> &str {
+        &self.entity
+    }
+
+    /// Waits out the session receive window when there is nothing, as the
+    /// broker does; a fake that answered at once would spin the loop.
+    async fn receive(&self, limit: u32) -> Result<Vec<Incoming>, BusError> {
+        let batch = self
+            .bus
+            .receive(&self.entity, usize::try_from(limit).unwrap_or(usize::MAX));
+        if batch.is_empty() {
+            // pause-ok: the broker's own receive window, on a paused clock.
+            tokio::time::sleep(crate::live::SESSION_RECEIVE_WAIT).await;
+        }
+        Ok(batch)
+    }
+
+    fn settle(
+        &self,
+        message: &Incoming,
+        settlement: &Settlement,
+    ) -> impl Future<Output = Result<(), BusError>> {
+        std::future::ready(match settlement {
+            Settlement::Complete => self.bus.settle(message, Outcome::Accepted),
+            Settlement::Abandon => self.bus.settle(message, Outcome::Deferred),
+            Settlement::DeadLetter { .. } => self.bus.dead_letter(message),
+        })
+    }
+
+    fn renewer(&self) -> Option<LockRenewer> {
+        None
+    }
+
+    fn close(self) -> impl Future<Output = Result<(), BusError>> {
+        std::future::ready(Ok(()))
     }
 }
 

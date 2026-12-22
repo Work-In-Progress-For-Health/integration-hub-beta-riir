@@ -1,7 +1,7 @@
 //! Assembling and running the database sender.
 //!
-//! Implements `spec/10-senders.md` §7.1 and §7.6, with the session handling
-//! of `spec/03-message-bus.md` §5.1 (lock renewal, reopening a lost session).
+//! Implements `spec/10-senders.md` §7.1 and §7.6, over the receive loop every
+//! service shares (`spec/03-message-bus.md` §5.3.3).
 //!
 //! Not `ihb_sender::main_loop::run`: that is the §2 pipeline (throttle,
 //! message store, acknowledgement) and this service has none of it (`§7.1`).
@@ -13,16 +13,16 @@
 use std::process::ExitCode;
 
 use ihb_bus::connection::Endpoint;
-use ihb_bus::live::{LiveBus, LiveReceiver};
-use ihb_bus::message::{Incoming, Outcome as Settle};
-use ihb_runtime::backoff::Backoff;
-use ihb_runtime::shutdown::{Shutdown, Watcher};
+use ihb_bus::live::LiveBus;
+use ihb_bus::message::Incoming;
+use ihb_bus::worker::{self, Decision, Finished, Handler, Ingress, LiveSource, Settlement};
+use ihb_runtime::shutdown::Shutdown;
 use ihb_telemetry::events::EventLogger;
 use ihb_telemetry::metrics::Metrics;
 
 use crate::config::AppConfig;
-use crate::db::SqlRunner;
-use crate::processor::{Disposition, process_batch};
+use crate::db::{ProcedureRunner, SqlRunner};
+use crate::processor::{Disposition, process_one};
 
 /// Read the configuration, connect, and run until shutdown.
 ///
@@ -77,12 +77,6 @@ pub async fn run(default_service: &str) -> ExitCode {
     else {
         return ExitCode::FAILURE;
     };
-    let Ok(mut receiver) = open_receiver(&bus, &config)
-        .await
-        .inspect_err(|error| tracing::error!(%error, "could not open the receiver"))
-    else {
-        return ExitCode::FAILURE;
-    };
 
     let address = config.health_check;
     let Ok(health) = ihb_health::HealthCheck::start(&address.ip().to_string(), address.port())
@@ -94,7 +88,6 @@ pub async fn run(default_service: &str) -> ExitCode {
 
     let shutdown = Shutdown::new();
     shutdown.listen_for_signals();
-    let watcher = shutdown.watcher();
     let events = EventLogger::new(&config.workflow_id, &config.microservice_id)
         .with_redaction(config.redaction_enabled);
     let metrics = Metrics::new(
@@ -103,152 +96,84 @@ pub async fn run(default_service: &str) -> ExitCode {
         &config.health_board,
         &config.peer_service,
     );
-    let mut runner = SqlRunner::new(config.db.clone());
-
-    loop {
-        // `spec/03-message-bus.md` §5.1.3: a session receiver MUST renew its
-        // lock, or it expires while idle and every later receive fails with
-        // the health check still green.
-        let renewer = receiver.renew_session_lock();
-        let ended =
-            receive_loop(&receiver, &mut runner, &config, &events, &metrics, &watcher).await;
-
-        // §5.1.4: the renewer stops before the receiver closes.
-        if let Some(renewer) = renewer {
-            let result = renewer.stop().await;
-            if !ihb_bus::live::renewal_was_clean(result) {
-                tracing::warn!(?result, "the session lock renewer ended badly");
-            }
-        }
-        if let Err(error) = receiver.close().await {
-            tracing::warn!(%error, "the receiver did not close cleanly");
-        }
-        if ended == LoopEnd::Unhealthy {
-            health.stop().await;
-            return ExitCode::FAILURE;
-        }
-        if ended == LoopEnd::Stopped || !watcher.is_running() {
-            break;
-        }
-
-        // §5.1.5: reopen on a lost session.
-        match open_receiver(&bus, &config).await {
-            Ok(fresh) => receiver = fresh,
-            Err(error) => {
-                tracing::error!(%error, "could not reopen the receiver after a lost session");
-                health.stop().await;
-                return ExitCode::FAILURE;
-            }
-        }
-    }
+    let source = LiveSource::new(
+        &bus,
+        // Upstream passes `INGRESS_SESSION_ID`, possibly `None`.
+        Ingress::subscription(&config.ingress_topic, &config.ingress_subscription)
+            .with_session(config.ingress_session_id.as_deref()),
+    );
+    let mut execute = Execute {
+        runner: SqlRunner::new(config.db.clone()),
+        config: &config,
+        events: &events,
+        metrics: &metrics,
+    };
+    let finished = worker::run(
+        &source,
+        &mut execute,
+        u32::try_from(config.max_batch_size).unwrap_or(u32::MAX),
+        &metrics,
+        &shutdown.watcher(),
+    )
+    .await;
 
     health.stop().await;
+    if finished == Finished::Unhealthy {
+        return ExitCode::FAILURE;
+    }
     tracing::info!("db-sender stopped");
     ExitCode::SUCCESS
 }
 
-/// The subscription receiver, with a session when one is configured
-/// (upstream passes `INGRESS_SESSION_ID`, possibly `None`).
-async fn open_receiver(
-    bus: &LiveBus,
-    config: &AppConfig,
-) -> Result<LiveReceiver, ihb_bus::BusError> {
-    match config.ingress_session_id.as_deref() {
-        Some(session) => {
-            bus.subscription_receiver(&config.ingress_topic, &config.ingress_subscription, session)
-                .await
-        }
-        None => {
-            bus.plain_subscription_receiver(&config.ingress_topic, &config.ingress_subscription)
-                .await
-        }
-    }
-}
-
-/// Why the receive loop returned (`spec/03-message-bus.md` §5.1.5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LoopEnd {
-    /// Shutdown was requested.
-    Stopped,
-    /// The session lock is gone; reopen.
-    SessionLost,
-    /// Permanent Service Bus errors repeated; the health check must close
-    /// (`spec/03-message-bus.md` §5.3.2).
-    Unhealthy,
-}
-
-/// Receive and process until shutdown or a lost session.
-async fn receive_loop(
-    receiver: &LiveReceiver,
-    runner: &mut SqlRunner,
-    config: &AppConfig,
-    events: &EventLogger,
-    metrics: &Metrics,
-    watcher: &Watcher,
-) -> LoopEnd {
-    let mut backoff = Backoff::new();
-    let mut permanent = ihb_bus::PermanentFailures::new();
-    while watcher.is_running() {
-        let batch = match receiver
-            .receive(u32::try_from(config.max_batch_size).unwrap_or(u32::MAX))
-            .await
-        {
-            Ok(batch) => batch,
-            Err(error) if error.is_session_lost() => {
-                tracing::warn!(%error, "the session was lost; reopening the receiver");
-                return LoopEnd::SessionLost;
-            }
-            Err(error) => {
-                tracing::error!(%error, "receive failed");
-                if permanent.failed(&error) {
-                    tracing::error!(
-                        "permanent Service Bus errors repeated; closing the health check"
-                    );
-                    return LoopEnd::Unhealthy;
-                }
-                backoff.failed();
-                if !watcher.sleep(backoff.delay()).await {
-                    break;
-                }
-                continue;
-            }
-        };
-        backoff.succeeded();
-        permanent.succeeded();
-        if batch.is_empty() {
-            continue;
-        }
-
-        let outcomes = process_batch(&batch, runner, config, events, metrics).await;
-        settle_all(receiver, &batch, &outcomes).await;
-    }
-    LoopEnd::Stopped
-}
-
-/// Settle a batch: complete, dead-letter or abandon.
+/// Runs the configured procedure for each message
+/// (`spec/10-senders.md` §7.2).
 ///
-/// Whatever follows the last outcome was never attempted and is abandoned.
-/// A settlement that fails is logged and the lock is left to expire, which
-/// redelivers the message: the safe direction. (For a *completed* message
-/// that means a possible duplicate row, which is why upstream's WRRS
-/// procedure is the place to deduplicate, not this loop.)
-async fn settle_all(receiver: &LiveReceiver, batch: &[Incoming], outcomes: &[Disposition]) {
-    for (message, outcome) in batch.iter().zip(outcomes) {
-        let result = match outcome {
-            Disposition::Complete => receiver.settle(message, Settle::Accepted).await,
-            Disposition::Abandon => receiver.settle(message, Settle::Deferred).await,
+/// One message at a time, so each is settled before the next procedure runs. A
+/// message whose procedure committed and whose completion then failed comes
+/// back and runs again: the safe direction, and why upstream's WRRS procedure
+/// is the place to deduplicate, not this loop.
+struct Execute<'a, R> {
+    /// The database.
+    runner: R,
+    /// This deployment.
+    config: &'a AppConfig,
+    /// Events.
+    events: &'a EventLogger,
+    /// Counters.
+    metrics: &'a Metrics,
+}
+
+impl<R: ProcedureRunner> Handler for Execute<'_, R> {
+    async fn handle(&mut self, batch: &[Incoming]) -> Decision {
+        let Some(message) = batch.first() else {
+            return Decision::all(0, Settlement::Abandon);
+        };
+        self.metrics.message_received();
+        let disposition = process_one(
+            message,
+            &mut self.runner,
+            self.config,
+            self.events,
+            self.metrics,
+        )
+        .await;
+        Decision::one(disposition.into())
+    }
+}
+
+/// How the shared loop settles what the processor decided.
+impl From<Disposition> for Settlement {
+    fn from(disposition: Disposition) -> Self {
+        match disposition {
+            Disposition::Complete => Self::Complete,
+            Disposition::Abandon => Self::Abandon,
             Disposition::DeadLetter {
                 reason,
                 description,
-            } => receiver.dead_letter(message, reason, description).await,
-        };
-        if let Err(error) = result {
-            tracing::error!(%error, "could not settle a message");
-        }
-    }
-    for message in batch.iter().skip(outcomes.len()) {
-        if let Err(error) = receiver.settle(message, Settle::Deferred).await {
-            tracing::error!(%error, "could not abandon a message behind a failure");
+            } => Self::DeadLetter {
+                reason,
+                description,
+            },
         }
     }
 }

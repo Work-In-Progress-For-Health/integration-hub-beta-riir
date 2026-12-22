@@ -94,6 +94,7 @@ pub mod renew;
 pub mod retry;
 pub mod sink;
 pub mod store;
+pub mod worker;
 
 pub use connection::Endpoint;
 pub use error::{BusError, PermanentFailures};

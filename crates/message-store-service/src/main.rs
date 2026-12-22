@@ -2,8 +2,9 @@
 //!
 //! Implements `spec/12-message-store.md` §4.
 //!
-//! Wiring only: read configuration, open the ingress receiver, then loop
-//! receive, build, insert, settle. The decisions live in the library
+//! Wiring only: read configuration, then build and insert each batch the
+//! shared receive loop hands over (`spec/03-message-bus.md` §5.3.3). The
+//! decisions live in the library
 //! ([`message_store_service::batch`] for the all-or-nothing rule,
 //! [`message_store_service::record`] for the document-to-row mapping).
 
@@ -31,9 +32,9 @@ use std::process::ExitCode;
 
 use ihb_bus::connection::Endpoint;
 use ihb_bus::live::LiveBus;
-use ihb_bus::message::Outcome;
+use ihb_bus::message::Incoming;
+use ihb_bus::worker::{self, Decision, Finished, Handler, Ingress, LiveSource, Settlement};
 use ihb_config::Reader;
-use ihb_runtime::backoff::Backoff;
 use ihb_runtime::shutdown::Shutdown;
 use ihb_sql::{SqlConfig, SqlConnection};
 use ihb_telemetry::events::EventLogger;
@@ -184,7 +185,10 @@ async fn run() -> ExitCode {
         "message-store-service starting"
     );
 
-    let Some((bus, receiver)) = open_receiver(&config).await else {
+    let Ok(bus) = LiveBus::connect(&config.endpoint)
+        .await
+        .inspect_err(|error| tracing::error!(%error, "could not reach Service Bus"))
+    else {
         return ExitCode::FAILURE;
     };
 
@@ -194,9 +198,6 @@ async fn run() -> ExitCode {
             Ok(check) => check,
             Err(error) => {
                 tracing::error!(%error, %address, "could not start the health check");
-                if let Err(close_err) = receiver.close().await {
-                    tracing::warn!(%close_err, "the receiver did not close cleanly");
-                }
                 if let Err(close_err) = bus.close().await {
                     tracing::warn!(%close_err, "Service Bus client did not close cleanly");
                 }
@@ -206,7 +207,6 @@ async fn run() -> ExitCode {
 
     let shutdown = Shutdown::new();
     shutdown.listen_for_signals();
-    let watcher = shutdown.watcher();
 
     // §4.4 — the literal workflow id, not an environment variable.
     let events = EventLogger::new(WORKFLOW_ID, &config.microservice_id)
@@ -218,109 +218,65 @@ async fn run() -> ExitCode {
         &config.peer_service,
     );
 
-    // §5.1 — lazily opened, so a database that is briefly unreachable does
-    // not stop this service starting and reporting healthy.
-    let mut sql = SqlConnection::new(config.sql);
-    let mut backoff = Backoff::new();
-    let mut permanent = ihb_bus::PermanentFailures::new();
-    let mut unhealthy = false;
+    let mut store = Store {
+        // §5.1 — lazily opened, so a database that is briefly unreachable does
+        // not stop this service starting and reporting healthy.
+        sql: SqlConnection::new(config.sql),
+        events,
+        metrics: &metrics,
+    };
+    // `spec/01-architecture.md` §2.3.3 — the message-store queue is **not**
+    // session-enabled, so this is a plain receiver rather than a session one.
+    let source = LiveSource::new(&bus, Ingress::queue(config.ingress_queue_name));
+    let finished = worker::run(
+        &source,
+        &mut store,
+        config.max_batch_size,
+        &metrics,
+        &shutdown.watcher(),
+    )
+    .await;
 
-    while watcher.is_running() {
-        let batch = match receiver.receive(config.max_batch_size).await {
-            Ok(batch) => batch,
-            Err(error) => {
-                tracing::error!(%error, "receive failed");
-                // `spec/03-message-bus.md` §5.3.2.
-                if permanent.failed(&error) {
-                    tracing::error!(
-                        "permanent Service Bus errors repeated; closing the health check"
-                    );
-                    unhealthy = true;
-                    break;
-                }
-                backoff.failed();
-                if !watcher.sleep(backoff.delay()).await {
-                    break;
-                }
-                continue;
-            }
-        };
-        backoff.succeeded();
-        permanent.succeeded();
-
-        // An empty batch is the receive window expiring on an idle queue
-        // (`spec/03-message-bus.md` §5.1.2), not a fault.
-        if batch.is_empty() {
-            continue;
-        }
-
-        for _ in &batch {
-            metrics.message_received();
-        }
-
-        let outcome = process(&mut sql, &events, &batch).await;
-
-        // §4.1 and §4.2 — all or nothing, for the whole batch. `Deferred`
-        // abandons the message so the broker redelivers it, counting toward
-        // `MaxDeliveryCount` (§4.3); a failure to settle is only logged,
-        // because the lock expiring has the same effect as an abandon.
-        let disposition = if outcome.is_committed() {
-            Outcome::Accepted
-        } else {
-            Outcome::Deferred
-        };
-        for message in &batch {
-            if let Err(error) = receiver.settle(message, disposition).await {
-                tracing::error!(%error, "could not settle a message");
-            }
-        }
-
-        if let BatchOutcome::Committed { count } = outcome {
-            for _ in 0..count {
-                metrics.message_sent();
-            }
-        }
-    }
-
-    if let Err(error) = receiver.close().await {
-        tracing::warn!(%error, "the receiver did not close cleanly");
-    }
     if let Err(error) = bus.close().await {
         tracing::warn!(%error, "Service Bus client did not close cleanly");
     }
     health.stop().await;
 
-    if unhealthy {
+    if finished == Finished::Unhealthy {
         return ExitCode::FAILURE;
     }
     tracing::info!("message-store-service stopped");
     ExitCode::SUCCESS
 }
 
-/// Connect and open the ingress receiver, returning both so the AMQP client stays open until shutdown.
-///
-/// `spec/01-architecture.md` §2.3.3 — the message-store queue is **not**
-/// session-enabled, so this is a plain receiver rather than a session one.
-async fn open_receiver(config: &Config) -> Option<(LiveBus, ihb_bus::live::LiveReceiver)> {
-    let bus = LiveBus::connect(&config.endpoint)
-        .await
-        .inspect_err(|error| tracing::error!(%error, "could not reach Service Bus"))
-        .ok()?;
+/// Stores each batch in one transaction (`spec/12-message-store.md` §4.1).
+struct Store<'a> {
+    /// The database.
+    sql: SqlConnection,
+    /// Events.
+    events: EventLogger,
+    /// Counters.
+    metrics: &'a ihb_telemetry::metrics::Metrics,
+}
 
-    let Ok(receiver) = bus
-        .queue_receiver(&config.ingress_queue_name)
-        .await
-        .inspect_err(|error| {
-            tracing::error!(%error, queue = %config.ingress_queue_name, "could not open the receiver");
-        })
-    else {
-        if let Err(error) = bus.close().await {
-            tracing::warn!(%error, "Service Bus client did not close cleanly");
+impl Handler for Store<'_> {
+    async fn handle(&mut self, batch: &[Incoming]) -> Decision {
+        for _ in batch {
+            self.metrics.message_received();
         }
-        return None;
-    };
-
-    Some((bus, receiver))
+        // §4.1 and §4.2 — all or nothing, for the whole batch. Abandoning
+        // makes the broker redeliver it, counting toward `MaxDeliveryCount`
+        // (§4.3).
+        match process(&mut self.sql, &self.events, batch).await {
+            BatchOutcome::Committed { count } => {
+                for _ in 0..count {
+                    self.metrics.message_sent();
+                }
+                Decision::all(batch.len(), Settlement::Complete)
+            }
+            BatchOutcome::Abandoned { .. } => Decision::all(batch.len(), Settlement::Abandon),
+        }
+    }
 }
 
 /// Build, insert and commit one batch.
@@ -334,7 +290,7 @@ async fn open_receiver(config: &Config) -> Option<(LiveBus, ihb_bus::live::LiveR
 async fn process(
     sql: &mut SqlConnection,
     events: &EventLogger,
-    batch: &[ihb_bus::message::Incoming],
+    batch: &[Incoming],
 ) -> BatchOutcome {
     let records = match build_all(batch) {
         Ok(records) => records,
