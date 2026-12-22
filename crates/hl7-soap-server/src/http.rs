@@ -26,6 +26,9 @@ pub const XML_CONTENT_TYPE: &str = "text/xml; charset=utf-8";
 /// The WSDL's target namespace (§6.4).
 pub const TARGET_NAMESPACE: &str = "urn:inthub:hl7-soap-server";
 
+/// The fault string for a body that did not arrive whole (§2.3).
+pub const UNREADABLE_BODY: &str = "SOAP request body could not be read.";
+
 /// The header a reverse proxy uses to report the original scheme (§6.2).
 pub const FORWARDED_PROTO: &str = "x-forwarded-proto";
 
@@ -173,12 +176,25 @@ where
     let body = http_body_util::Limited::new(request.into_body(), limit);
     let collected = match body.collect().await {
         Ok(collected) => collected.to_bytes(),
-        Err(error) => {
+        Err(error)
+            if error
+                .downcast_ref::<http_body_util::LengthLimitError>()
+                .is_some() =>
+        {
             tracing::warn!(%error, "the request body could not be read within the limit");
             let fault = Fault::client(format!(
                 "SOAP request body exceeds configured limit of {limit} bytes. Received: {declared} bytes."
             ));
             return respond(StatusCode::PAYLOAD_TOO_LARGE, fault.to_envelope());
+        }
+        // §2.3 — cut short, not too large: a 413 would tell the caller never
+        // to send this message again.
+        Err(error) => {
+            tracing::warn!(%error, "the request body could not be read");
+            return respond(
+                StatusCode::BAD_REQUEST,
+                Fault::client(UNREADABLE_BODY).to_envelope(),
+            );
         }
     };
 

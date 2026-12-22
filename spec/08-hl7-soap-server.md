@@ -39,6 +39,7 @@ Checked before the body is read, in this order
 | Unparseable `Content-Length` | 400 | `Client` | `Invalid Content-Length header.` |
 | `Content-Length` ≤ 0 | 400 | `Client` | `SOAP request body is empty.` |
 | `Content-Length` > `MAX_REQUEST_SIZE_BYTES` | 413 | `Client` | `SOAP request body exceeds configured limit of {limit} bytes. Received: {n} bytes.` |
+| Body cut short of its `Content-Length` | 400 | `Client` | `SOAP request body could not be read.` |
 | Body is not valid UTF-8 | 400 | `Client` | `SOAP request body must be UTF-8 encoded.` |
 
 §2.1 The size check happens on the declared length, before reading. The
@@ -55,6 +56,12 @@ protocol layer is more correct than parsing it at the application layer as
 the Python did. The row's check is still implemented, and still applies to
 any value `hyper` admits. See
 [`plan.md` §9](../plan.md#9-deliberate-deviations-from-the-python).
+
+§2.3 **A body that is cut short is not a body that is too large.** A connection
+lost part-way was answered 413 with the size-limit text, which names a limit the
+request was under and tells the sender not to try again. It is a 400 that says
+the body could not be read. Test:
+`a_body_cut_short_is_not_reported_as_too_large` (`tests/endpoint.rs`).
 
 ---
 

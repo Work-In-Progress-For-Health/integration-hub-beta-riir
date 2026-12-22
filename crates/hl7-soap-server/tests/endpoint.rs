@@ -738,3 +738,28 @@ async fn the_forwarded_message_carries_what_subscriptions_filter_on() {
 
     server.stop().await;
 }
+
+#[tokio::test]
+async fn a_body_cut_short_is_not_reported_as_too_large() {
+    // `spec/08-hl7-soap-server.md` §2.3.
+    let server = start(&[]).await;
+
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    stream
+        .write_all(b"POST /soap HTTP/1.1\r\nHost: h\r\nContent-Length: 500\r\n\r\n<cut")
+        .await
+        .unwrap();
+    // The sender's half closes; it can still hear the answer.
+    stream.shutdown().await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+
+    assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+    assert!(
+        answer.contains("SOAP request body could not be read."),
+        "{answer}"
+    );
+    assert!(server.bus.all_sent(EGRESS).is_empty());
+
+    server.stop().await;
+}
