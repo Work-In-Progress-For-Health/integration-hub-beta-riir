@@ -42,8 +42,8 @@ pub const DEFAULT_PARALLELISM: usize = 2;
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Where the HTTP listener binds, from `HOST` and `PORT` (default
-    /// `127.0.0.1:8000`). An unparseable `HOST` falls back to loopback, the
-    /// safe direction for a tool that shows unredacted bodies (§1.2).
+    /// `127.0.0.1:8000`, the safe direction for a tool that shows unredacted
+    /// bodies: §1.2). A `HOST` that is not an address is an error (§2.4).
     pub listen: SocketAddr,
     /// `SERVICEBUS_CONNECTION_STRING` — note the spelling (§2).
     pub connection_string: Secret,
@@ -88,13 +88,18 @@ impl Config {
     fn read(mut reader: Reader) -> Result<Self, ConfigErrors> {
         let host = reader.string_or("HOST", "127.0.0.1");
         let port = reader.integer_or("PORT", 8000_u16);
+        // §2.4 — reported, not replaced. The address returned here is never
+        // used: `finish` refuses.
+        let host = match host.as_str() {
+            "localhost" => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            text => text.parse().unwrap_or_else(|_| {
+                reader.invalid("HOST", "an IP address", text.to_string());
+                IpAddr::V4(Ipv4Addr::LOCALHOST)
+            }),
+        };
 
         let config = Self {
-            listen: SocketAddr::new(
-                host.parse::<IpAddr>()
-                    .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-                port,
-            ),
+            listen: SocketAddr::new(host, port),
             // §2 — `SERVICEBUS_`, without the underscore the rest of the
             // estate uses. Preserved so an existing `buswatch.env` keeps
             // working; renaming it would be tidier and would break a file
@@ -456,6 +461,23 @@ mod tests {
                 .expose()
                 .contains("UseDevelopmentEmulator=true")
         );
+    }
+
+    #[test]
+    fn a_host_that_is_not_an_address_is_refused() {
+        // spec/14-buswatch.md §2.4. Loopback instead is a container nobody
+        // can reach, whose log says it is listening.
+        let errors = Config::from_pairs([("HOST", "0.0.0.O")]).unwrap_err();
+        assert!(errors.to_string().contains("HOST"), "{errors}");
+
+        for (host, listen) in [
+            ("0.0.0.0", "0.0.0.0:8000"),
+            ("localhost", "127.0.0.1:8000"),
+            (" ", "127.0.0.1:8000"),
+        ] {
+            let config = Config::from_pairs([("HOST", host)]).unwrap();
+            assert_eq!(config.listen.to_string(), listen, "{host:?}");
+        }
     }
 
     #[test]

@@ -54,6 +54,14 @@ when it is set, a subscription is named in it as `topic:subscription`.
 The Rust does not: environment variables and the discovery of §2.2 are the
 only sources.
 
+§2.4 **A `HOST` that is not an IP address is a startup failure**, naming the
+variable, as in `lookup-service`. It used to fall back to loopback without a
+word, on the ground that loopback is the safe direction. Safe, and invisible:
+`HOST=0.0.0.O` started cleanly on `127.0.0.1:8000` (audit, 2026-12-22), which
+in a container is a page nobody can reach and a log that says it is
+listening. `localhost` is accepted and means `127.0.0.1`, because that is what
+the fallback made of it and a developer may have it set.
+
 ---
 
 ## §3 Pages
