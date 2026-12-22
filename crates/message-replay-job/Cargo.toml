@@ -29,6 +29,7 @@ ihb-telemetry.workspace = true
 ihb-tls.workspace = true
 thiserror.workspace = true
 tiberius.workspace = true
+time.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "sync", "time"] }
 tracing.workspace = true
 uuid.workspace = true

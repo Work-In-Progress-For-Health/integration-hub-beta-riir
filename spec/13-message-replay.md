@@ -57,11 +57,15 @@ WITH Batch AS (
     AND ReplayBatchId = ?
     ORDER BY ReplayId
 )
-SELECT b.ReplayId, m.Id AS MessageId, m.RawPayload, m.CorrelationId, m.SessionId
+SELECT b.ReplayId, m.Id AS MessageId, m.RawPayload, m.CorrelationId, m.SessionId,
+    m.ReceivedAt, m.SourceSystem
 FROM Batch b
 JOIN monitoring.Message m ON m.Id = b.MessageId
 ORDER BY b.ReplayId;
 ```
+
+The last two columns are not in the Python's statement; §4.1.3 says why they
+are read.
 
 §3.1 `READPAST` skips locked rows so two workers on the same batch do not
 block each other.
@@ -87,6 +91,8 @@ which messages were stored.
 | `application_properties.CorrelationId` | `CorrelationId` from the stored row |
 | `application_properties.ReplayId` | `ReplayId`, as a string |
 | `application_properties.MessageId` | `MessageId`, as a string |
+| `application_properties.MessageReceivedAt` | `ReceivedAt` from the stored row, UTC, formatted per [`index.md`](index.md) §0.7 |
+| `application_properties.SourceSystem` | `SourceSystem` from the stored row |
 
 §4.1.1 The original correlation id is **preserved**, so a replayed message
 is traceable to its first passage through the Hub. `ReplayId` and
@@ -94,6 +100,14 @@ is traceable to its first passage through the Hub. `ReplayId` and
 
 §4.1.2 No `message_id` is set, so Service Bus duplicate detection does not
 suppress a deliberate replay.
+
+§4.1.3 **The tracking metadata the store holds is restored** (deviation: the
+Python sends only the first three properties). A sender writes its own store
+event from these properties (`10-senders.md` §2.5), and the store refuses one
+without a valid `MessageReceivedAt` together with the rest of its batch, so a
+replayed message used to cost other messages their audit copy. The value is the
+**first** arrival, which is what `ReceivedAt` means; `ReplayId` marks the
+replay. `WorkflowID` is not restored, because the store has no column for it.
 
 §4.2 The page is sent as a batch, split by size per
 [`03-message-bus.md`](03-message-bus.md) §3.3. The implementation calls

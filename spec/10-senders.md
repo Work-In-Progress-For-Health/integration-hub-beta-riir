@@ -100,6 +100,21 @@ emitted as `VALIDATION_FAILED` with
 `Failed to generate XML payload for message store: {error}`, and the event
 is still sent with a null `XmlPayload`.
 
+§2.5.1 **A store event holds only values the message carried.** `N/A` is how a
+log line shows an absent value ([`03-message-bus.md`](03-message-bus.md) §4.3)
+and MUST NOT enter the event. An absent `CorrelationId` or `SourceSystem` is
+stored blank, and the event then has no broker `message_id`, because a shared
+one invites duplicate detection to drop all but the first. An absent
+`MessageReceivedAt` means **no event is sent**: it is logged at error and the
+delivery goes on, as for a missing session. The store requires a valid time and
+refuses the whole batch without one ([`12-message-store.md`](12-message-store.md)
+§3.6, §4.3), so sending it would cost up to 99 other messages their audit copy;
+and no time is invented, because the column records when the message reached the
+Hub. Found 2026-12-22 by replaying a message through a sender: its event read
+`"MessageReceivedAt":"N/A"` and the store answered `Invalid received_at
+timestamp`. [`13-message-replay.md`](13-message-replay.md) §4.1.3 removes the
+usual cause.
+
 §2.6 **Failure classification.**
 
 | Failure | Log | `MESSAGE_FAILED` validation result |

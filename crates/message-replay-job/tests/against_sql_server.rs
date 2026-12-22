@@ -273,6 +273,13 @@ async fn a_batch_is_fetched_in_order_sent_and_marked_loaded() {
         bus.all_sent(QUEUE)[0].properties["CorrelationId"],
         "correlation-0"
     );
+    // §4.1.3 — and so did the metadata the store kept beside it.
+    let replayed = &bus.all_sent(QUEUE)[0].properties;
+    assert_eq!(replayed["SourceSystem"], "252");
+    assert!(
+        replayed["MessageReceivedAt"].ends_with("+00:00"),
+        "{replayed:?}"
+    );
 
     let marked = mark(&mut sql, &page, Status::Loaded)
         .await

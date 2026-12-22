@@ -5,7 +5,9 @@
 use std::future::Future;
 
 use ihb_bus::message::{Incoming, Outgoing};
-use ihb_bus::metadata::LogValues;
+use ihb_bus::metadata::{
+    CORRELATION_ID, LogValues, MESSAGE_RECEIVED_AT, NOT_APPLICABLE, Properties, SOURCE_SYSTEM,
+};
 use ihb_bus::sink::MessageSink;
 use ihb_bus::store::StoreEvent;
 use ihb_telemetry::events::EventLogger;
@@ -299,7 +301,7 @@ where
             store_message(
                 store,
                 body,
-                &values,
+                &message.properties,
                 session,
                 microservice_id,
                 peer_service,
@@ -475,6 +477,17 @@ pub struct Context<'a, S> {
     pub metrics: &'a Metrics,
 }
 
+/// A tracking value the message really carries.
+///
+/// Not [`LogValues`], which renders an absent value as `N/A` for a log line:
+/// stored, that text would be a value (`spec/03-message-bus.md` §4.3).
+fn known<'a>(properties: &'a Properties, key: &str) -> Option<&'a str> {
+    properties
+        .get(key)
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty() && *value != NOT_APPLICABLE)
+}
+
 /// Step 6 — the audit copy (`spec/10-senders.md` §2.5).
 ///
 /// A refusal or failure here is logged and the delivery goes on
@@ -488,7 +501,7 @@ pub struct Context<'a, S> {
 async fn store_message<S: MessageSink>(
     store: &S,
     body: &str,
-    values: &LogValues,
+    properties: &Properties,
     session_id: &str,
     microservice_id: &str,
     peer_service: &str,
@@ -504,6 +517,22 @@ async fn store_message<S: MessageSink>(
         return;
     }
 
+    // §2.5.1 — the store cannot hold a row without a receive time and
+    // rejects the whole batch the event arrives in, so sending one would
+    // cost other messages their audit copy too. No time is invented: the
+    // column says when the message reached the Hub, and this is not when.
+    let Some(received_at) = known(properties, MESSAGE_RECEIVED_AT) else {
+        tracing::error!(
+            correlation_id = correlation_id.unwrap_or(NOT_APPLICABLE),
+            "Failed to send to message store: the message carries no MessageReceivedAt"
+        );
+        return;
+    };
+    // Blank is how an absent value is written on the wire
+    // (`spec/03-message-bus.md` §4); `N/A` is only for log lines (§4.3).
+    let stored_correlation_id = known(properties, CORRELATION_ID).unwrap_or_default();
+    let source_system = known(properties, SOURCE_SYSTEM).unwrap_or_default();
+
     // §2.5 — the schema-unaware conversion, and a failure here is not
     // fatal. A message with no XML rendering is still worth storing; the
     // raw payload is what replay uses.
@@ -518,9 +547,9 @@ async fn store_message<S: MessageSink>(
     };
 
     let event = StoreEvent {
-        message_received_at: values.received_at.clone(),
-        correlation_id: values.correlation_id.clone(),
-        source_system: values.source_system.clone(),
+        message_received_at: received_at.to_string(),
+        correlation_id: stored_correlation_id.to_string(),
+        source_system: source_system.to_string(),
         processing_component: microservice_id.to_string(),
         target_system: Some(peer_service.to_string()),
         raw_payload: body.to_string(),
@@ -536,9 +565,12 @@ async fn store_message<S: MessageSink>(
         }
     };
 
-    let outgoing = Outgoing::new(json)
-        .with_message_id(values.correlation_id.clone())
-        .with_session(session_id.to_string());
+    let mut outgoing = Outgoing::new(json).with_session(session_id.to_string());
+    // No id at all rather than a shared one: duplicate detection keys on it,
+    // and would keep only the first of the messages that lacked one.
+    if !stored_correlation_id.is_empty() {
+        outgoing = outgoing.with_message_id(stored_correlation_id.to_string());
+    }
 
     if let Err(error) = store.send(outgoing).await {
         // Non-blocking, as at ingress: losing the audit copy must not stop
@@ -706,10 +738,21 @@ mod tests {
             body_error: None,
             message_id: None,
             session_id: session.map(str::to_string),
-            properties: ihb_bus::Properties::default(),
+            properties: tracked(&[
+                (MESSAGE_RECEIVED_AT, "2026-08-21T09:15:00.123456+00:00"),
+                (CORRELATION_ID, "3f6d"),
+                (SOURCE_SYSTEM, "252"),
+            ]),
             delivery_count,
             token: ihb_bus::message::Token::fake(1),
         }
+    }
+
+    fn tracked(pairs: &[(&str, &str)]) -> Properties {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect()
     }
 
     /// Run one message through a sender with an audit store on a fake bus;
@@ -798,6 +841,68 @@ mod tests {
                 run_with_store(&mut accepted(), &incoming(ADT, session, None), "fallback").await;
             assert_eq!(stored.len(), 1, "{session:?}");
             assert_eq!(stored[0].session_id.as_deref(), Some("fallback"));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_store_event_carries_the_metadata_the_message_arrived_with() {
+        // `spec/10-senders.md` §2.5.
+        let (_, stored) =
+            run_with_store(&mut accepted(), &incoming(ADT, Some("s"), None), "fallback").await;
+
+        let json = String::from_utf8(stored[0].body.clone()).unwrap();
+        let event = StoreEvent::from_json(&json).unwrap();
+        assert_eq!(
+            event.message_received_at,
+            "2026-08-21T09:15:00.123456+00:00"
+        );
+        assert_eq!(event.correlation_id, "3f6d");
+        assert_eq!(event.source_system, "252");
+        assert_eq!(stored[0].message_id.as_deref(), Some("3f6d"));
+    }
+
+    #[tokio::test]
+    async fn a_log_placeholder_never_enters_a_store_event() {
+        // §2.5.1: `N/A` was stored as the correlation id and source system,
+        // and as the broker message id every such event shared.
+        for missing in ["", "  ", "N/A"] {
+            let mut message = incoming(ADT, Some("s"), None);
+            message.properties = tracked(&[
+                (MESSAGE_RECEIVED_AT, "2026-08-21T09:15:00+00:00"),
+                (CORRELATION_ID, missing),
+                (SOURCE_SYSTEM, missing),
+            ]);
+
+            let (settlement, stored) = run_with_store(&mut accepted(), &message, "fallback").await;
+
+            assert_eq!(settlement, Settlement::Delivered);
+            let json = String::from_utf8(stored[0].body.clone()).unwrap();
+            assert!(!json.contains("N/A"), "{json}");
+            let event = StoreEvent::from_json(&json).unwrap();
+            assert_eq!(
+                (event.correlation_id, event.source_system),
+                Default::default()
+            );
+            assert_eq!(stored[0].message_id, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_without_a_receive_time_is_delivered_but_not_stored() {
+        // §2.5.1: the store would refuse the event and every other event in
+        // its batch.
+        for properties in [
+            Properties::default(),
+            tracked(&[(MESSAGE_RECEIVED_AT, " ")]),
+            tracked(&[(MESSAGE_RECEIVED_AT, "N/A")]),
+        ] {
+            let mut message = incoming(ADT, Some("s"), None);
+            message.properties = properties;
+
+            let (settlement, stored) = run_with_store(&mut accepted(), &message, "fallback").await;
+
+            assert_eq!(settlement, Settlement::Delivered);
+            assert_eq!(stored.len(), 0);
         }
     }
 

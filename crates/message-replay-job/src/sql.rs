@@ -13,6 +13,9 @@
 ///   select. Replay preserves the order messages were stored in, and a
 ///   clinical feed replayed out of order can apply an older update over a
 ///   newer one.
+///
+/// `ReceivedAt` and `SourceSystem` are not in the Python's list (§4.1.3):
+/// the message carried them the first time and has to carry them again.
 pub const FETCH_SQL: &str = "WITH Batch AS (
     SELECT TOP (@P1) ReplayId, MessageId
     FROM monitoring.MessageReplayQueue WITH (READPAST)
@@ -20,7 +23,8 @@ pub const FETCH_SQL: &str = "WITH Batch AS (
     AND ReplayBatchId = @P2
     ORDER BY ReplayId
 )
-SELECT b.ReplayId, m.Id AS MessageId, m.RawPayload, m.CorrelationId, m.SessionId
+SELECT b.ReplayId, m.Id AS MessageId, m.RawPayload, m.CorrelationId, m.SessionId,
+    m.ReceivedAt, m.SourceSystem
 FROM Batch b
 JOIN monitoring.Message m ON m.Id = b.MessageId
 ORDER BY b.ReplayId;";

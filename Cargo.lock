@@ -2239,6 +2239,7 @@ dependencies = [
  "ihb-tls",
  "thiserror 2.0.21",
  "tiberius",
+ "time",
  "tokio",
  "tracing",
  "uuid",

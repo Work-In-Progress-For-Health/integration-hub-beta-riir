@@ -101,6 +101,8 @@ async fn fetch_once(
             raw_payload: required_str(&row, "RawPayload")?,
             correlation_id: required_str(&row, "CorrelationId")?,
             session_id: required_str(&row, "SessionId")?,
+            received_at: required_moment(&row, "ReceivedAt")?,
+            source_system: required_str(&row, "SourceSystem")?,
         });
     }
 
@@ -123,6 +125,20 @@ fn required_id(row: &tiberius::Row, column: &'static str) -> Result<i64, SqlErro
     Err(SqlError::Statement(format!(
         "column {column} has an unexpected SQL type"
     )))
+}
+
+/// Read a required `DATETIME2` column as the UTC moment it was stored from
+/// (`spec/12-message-store.md` §2, `spec/index.md` §0.7).
+fn required_moment(
+    row: &tiberius::Row,
+    column: &'static str,
+) -> Result<time::OffsetDateTime, SqlError> {
+    let value = row
+        .try_get::<time::PrimitiveDateTime, _>(column)
+        .map_err(|_| SqlError::Statement(format!("column {column} has an unexpected SQL type")))?;
+    value
+        .map(time::PrimitiveDateTime::assume_utc)
+        .ok_or_else(|| SqlError::Statement(format!("column {column} is unexpectedly NULL")))
 }
 
 /// Read a required string column without panicking or inventing an empty value
@@ -307,6 +323,8 @@ mod tests {
                 raw_payload: format!("MSH|^~\\&|252|M{index}"),
                 correlation_id: format!("c{index}"),
                 session_id: "phw-to-mpi".to_string(),
+                received_at: time::macros::datetime!(2026-08-21 09:15:00 UTC),
+                source_system: "252".to_string(),
             })
             .collect()
     }
