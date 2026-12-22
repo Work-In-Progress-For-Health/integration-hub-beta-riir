@@ -244,6 +244,9 @@ pub fn exceptions(hours: u32, resource_id: Option<&str>) -> String {
 /// upstream `bb12695`; it was `contains`, §10.7.3) — not an extracted-field
 /// comparison, so it matches a workflow id appearing anywhere in the
 /// properties blob.
+///
+/// `operation_Id` is what the page links each message to its trace with
+/// (§4.3.1a).
 #[must_use]
 pub fn messages_today(workflow_id: Option<&str>, resource_id: Option<&str>) -> String {
     let workflow_filter = workflow_id
@@ -261,7 +264,8 @@ pub fn messages_today(workflow_id: Option<&str>, resource_id: Option<&str>) -> S
     | project timestamp=TimeGenerated,
               name=Message,
               customDimensions=Properties,
-              appName=AppRoleName
+              appName=AppRoleName,
+              operation_Id=OperationId
     | order by timestamp desc
     | take 500
     "#,
@@ -530,6 +534,8 @@ mod tests {
         assert!(all.contains("startofday(now())"), "{all}");
         assert!(!all.contains("Properties has"), "{all}");
         assert!(all.contains("take 500"));
+        // §4.3.1a — without it every link from `/messages` is `/trace/`.
+        assert!(all.contains("operation_Id=OperationId"), "{all}");
 
         let one = messages_today(Some("phw-to-mpi"), None);
         assert!(one.contains(r#"Properties has "phw-to-mpi""#), "{one}");

@@ -20,7 +20,7 @@
       <td class="mono">{{ message.workflow_id }}</td>
       <td>{{ message.microservice_id }}</td>
       <td class="mono">
-        <a href="/trace/{{ message.operation_id|urlencode }}">{{ message.correlation_id }}</a>
+        {% if message.operation_id.is_empty() %}{{ message.correlation_id }}{% else %}<a href="/trace/{{ message.operation_id|urlencode }}">{{ message.correlation_id }}</a>{% endif %}
       </td>
       <td>
         {% match message.payload %}

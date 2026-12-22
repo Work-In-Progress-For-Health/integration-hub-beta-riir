@@ -610,6 +610,17 @@ async fn exception_text_is_escaped_rather_than_injected() {
 }
 
 #[tokio::test]
+async fn a_message_links_to_its_trace() {
+    // `spec/15-dashboard.md` §4.3.1a.
+    let (_, body) = app_with(Live).get("/messages").await;
+
+    assert!(
+        body.contains(r#"<a href="/trace/op-1">3f6d</a>"#),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn a_page_never_shows_an_unredacted_payload() {
     // spec/15-dashboard.md §1.3 and §8.6 — the patient-safety correction
     // over the Python, checked in the HTML an operator actually sees.

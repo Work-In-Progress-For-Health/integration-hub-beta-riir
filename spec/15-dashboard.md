@@ -222,13 +222,18 @@ is either a number or a string put through §4.4's sanitiser.
 | Purpose | Table | Query |
 | --- | --- | --- |
 | Exceptions (§2) | `AppExceptions` | `where TimeGenerated > ago({hours}h)` → `project timestamp=TimeGenerated, type=ExceptionType, outerMessage=coalesce(OuterMessage, Message), severityLevel=SeverityLevel, appName=AppRoleName, operation_Id=OperationId` → `order by timestamp desc` → `take 200` |
-| Messages today | `AppTraces` | `where TimeGenerated > startofday(now())` → `where Message == "Integration Hub Event"` → `project timestamp=TimeGenerated, name=Message, customDimensions=Properties, appName=AppRoleName` → `order by timestamp desc` → `take 500` |
+| Messages today | `AppTraces` | `where TimeGenerated > startofday(now())` → `where Message == "Integration Hub Event"` → `project timestamp=TimeGenerated, name=Message, customDimensions=Properties, appName=AppRoleName, operation_Id=OperationId` (§4.3.1a) → `order by timestamp desc` → `take 500` |
 | Throughput series | `AppMetrics` | `where TimeGenerated > ago({hours}h)` → *(resource filter, §4.3.3)* → `where Name in ("messages_received", "messages_sent")` → `summarize Value = sum(Sum) by bin(TimeGenerated, {bin}), Name` → `order by TimeGenerated asc` |
 | Throughput filter options | `AppMetrics` | `where TimeGenerated > ago(30d)` → `where Name in ("messages_received", "messages_sent")` → `extend health_board = tostring(Properties["health_board"])` → `extend workflow_id = tostring(Properties["workflow_id"])` → `summarize by health_board, workflow_id` |
 | Retry delays | `AppMetrics` | `where TimeGenerated > ago({hours}h)` → `where Name == "retry_delay_seconds"` → extend `workflow_id`/`microservice_id`/`queue`/`attempt` from `Properties` → `where isnotempty(workflow_id)` → `summarize arg_max(TimeGenerated, Sum, microservice_id, queue, attempt) by workflow_id` → `where delay_seconds > {min}` |
 | Alarm 1 — last received | `AppTraces` | `where TimeGenerated > ago({lookback}d)` (2, then 30 for the workflows not found: §10.7.3) → `where Message == "Integration Hub Event"` → `where Properties has "MESSAGE_RECEIVED"` → `where Properties has_any ({ids})` → `extend workflow_id = tostring(parse_json(Properties)["workflow_id"])` → `where workflow_id in ({ids})` → `summarize last_message = max(TimeGenerated) by workflow_id` |
 | Alarm 2 — last sent | `AppMetrics` | `where TimeGenerated > ago({days}d)` → `where Name == "messages_sent"` → `where Properties has_any ({ids})` → `extend workflow_id = tostring(Properties["workflow_id"])` → `where workflow_id in ({ids})` → `summarize last_message = max(TimeGenerated) by workflow_id` |
 | Alarm 3 — failures | `AppTraces` | `where TimeGenerated > ago({window}m)` → `where Message has "Integration Hub Event"` → `where Properties has "MESSAGE_FAILED"` → `where Properties has_any ({ids})` → one `extend props = parse_json(Properties)`, then `workflow_id` and `event_type` from `props` → `where workflow_id in ({ids})` → `where event_type == "MESSAGE_FAILED"` → `summarize Total = count() by workflow_id` |
+
+§4.3.1a "Messages today" projects `operation_Id`, which the Python's does not.
+Each row of `/messages` links to `/trace/{operation_id}` (§2.1), and without
+the column every link was `/trace/`, a `404`. A row whose operation id is empty
+is shown without a link. Found by audit on 2026-12-22.
 
 §4.3.2 Note the asymmetry, which is not a mistake to tidy: Alarm 1 reads
 **traces** for `MESSAGE_RECEIVED` while Alarm 2 reads **metrics** for
