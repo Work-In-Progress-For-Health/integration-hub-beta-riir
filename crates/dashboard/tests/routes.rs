@@ -1222,3 +1222,15 @@ async fn no_page_needs_what_the_content_policy_forbids() {
         }
     }
 }
+
+#[tokio::test]
+async fn the_topics_are_in_the_page_and_not_in_its_title() {
+    // `spec/15-dashboard.md` §10.5.5. The panel was inside the `<title>`
+    // element, where a browser shows the markup as text in the tab.
+    let (_, page) = app_with(Live).get("/service-bus").await;
+    let (head, main) = page.split_once("<main>").expect("the page has a main");
+
+    assert!(main.contains("Topics and subscriptions"), "{main}");
+    assert!(main.contains("sbt-mpi"), "{main}");
+    assert!(head.contains("<title>Integration Hub — Service Bus</title>"), "{head}");
+}
