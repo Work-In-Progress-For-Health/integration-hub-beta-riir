@@ -709,3 +709,32 @@ async fn content_after_the_envelope_is_refused() {
 
     server.stop().await;
 }
+
+#[tokio::test]
+async fn the_forwarded_message_carries_what_subscriptions_filter_on() {
+    // `spec/08-hl7-soap-server.md` §3.8 — a rule compares `SourceSystem` with
+    // `=`, so the rest of a composite MSH-3 must not be in it.
+    let server = start(&[]).await;
+    let composite = LIMS.replacen(
+        "<ns0:HD.1>328</ns0:HD.1>",
+        "<ns0:HD.1>328</ns0:HD.1><ns0:HD.2>1.2.3.4</ns0:HD.2>",
+        1,
+    );
+    assert_ne!(composite, LIMS);
+
+    for request in [LIMS, composite.as_str()] {
+        let answer = post(server.address, request).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+    }
+
+    let sent = server.bus.all_sent(EGRESS);
+    assert_eq!(sent.len(), 2);
+    for message in &sent {
+        assert_eq!(message.properties["MessageType"], "A28");
+        assert_eq!(message.properties["SourceSystem"], "328");
+    }
+    // The store's event has its own fields and no property bag.
+    assert!(server.bus.all_sent(STORE)[0].properties.is_empty());
+
+    server.stop().await;
+}

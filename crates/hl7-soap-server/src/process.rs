@@ -31,6 +31,9 @@ use ihb_telemetry::metrics::Metrics;
 
 use crate::config::Config;
 
+/// The application property naming the trigger event (§3.8).
+pub const MESSAGE_TYPE: &str = "MessageType";
+
 /// The `validation_result` on every rejection (§3.3).
 const REJECTED: &str = "SOAP request rejected";
 
@@ -280,13 +283,23 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Processor<E, S, M> {
 
         // ---- Step 11: tracking metadata. -------------------------------
         let control_id = validated.message_control_id.clone();
+        let message = ihb_validation::parse(&er7).map_err(|error| {
+            tracing::error!(%error, "unable to read back the converted payload");
+            Fault::validation("Unable to convert XML payload to ER7 format.")
+        })?;
         let tracking = Tracking {
             correlation_id: self.mint.correlation_id(),
             received_at: self.mint.received_at(),
-            source_system: ihb_validation::parse(&er7)
-                .map_or_default(|message| ihb_fields::read(&message, "MSH-3")),
+            source_system: ihb_fields::source_system(&message),
             workflow_id: self.config.workflow_id.clone(),
         };
+        // §3.8 — set when there is one, **absent** otherwise: a subscription
+        // rule on a property that exists differs from one on a property that
+        // does not.
+        let mut properties = tracking.to_properties();
+        if !validated.trigger_event.is_empty() {
+            properties.insert(MESSAGE_TYPE.to_string(), validated.trigger_event.clone());
+        }
 
         // ---- Step 12: the message store, non-blocking (§3.4). ----------
         //
@@ -296,10 +309,14 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Processor<E, S, M> {
         self.store_message(request, &payload_xml, &tracking).await;
 
         // ---- Step 13: Service Bus. -------------------------------------
-        let outgoing = Outgoing::new(er7)
-            .with_message_id(control_id.clone())
+        let mut outgoing = Outgoing::new(er7)
             .with_session(self.config.egress_session_id.clone())
-            .with_properties(tracking.to_properties());
+            .with_properties(properties);
+        // The broker refuses an empty id, so without one there is none
+        // (`spec/07-hl7-server.md` §6.3).
+        if !control_id.is_empty() {
+            outgoing = outgoing.with_message_id(control_id.clone());
+        }
 
         self.egress.send(outgoing).await.map_err(|error| {
             tracing::error!(%error, "failed to send the SOAP message to Service Bus");

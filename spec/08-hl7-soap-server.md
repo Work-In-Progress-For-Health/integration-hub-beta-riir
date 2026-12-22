@@ -76,7 +76,8 @@ any value `hyper` admits. See
 11 mint tracking metadata
 12 send to the message store: RawPayload = the SOAP request,
                               XmlPayload = the payload element
-13 send the ER7 to Service Bus, message_id = MSH-10
+13 send the ER7 to Service Bus, message_id = MSH-10, with the tracking
+   properties and MessageType (§3.8)
 14 messages_sent metric +1
 15 MESSAGE_PROCESSED event
 16 return 200 with the success envelope
@@ -141,6 +142,19 @@ reader stops at the end of the first element, so a second envelope in one
 request was dropped while the sender was answered 200: a message lost and
 acknowledged. Python's `defusedxml` refuses such a document too. Test:
 `content_after_the_envelope_is_refused` (`tests/endpoint.rs`).
+
+§3.8 **Application properties.** The forwarded message carries the four tracking
+properties ([`03-message-bus.md`](03-message-bus.md) §4) and `MessageType`, the
+trigger event `MSH-9.2` (`A31`). `SourceSystem` is the **first component** of
+`MSH-3`, read as `hl7-server` reads it ([`07-hl7-server.md`](07-hl7-server.md)
+§6.1). `MessageType` is absent, not empty, when there is no trigger, and is set
+on the forwarded message only. This is [`19-rest-servers.md`](19-rest-servers.md)
+§10 for the same flow through this server: LIMS's subscriptions filter on
+`MessageType IN ('A31','A40') AND SourceSystem = '328'`, so a message without
+the property, or with `328^1.2.3^ISO` for a source, matched neither and never
+reached WRRS or TRRR although the sender was answered 200. Test:
+`the_forwarded_message_carries_what_subscriptions_filter_on`
+(`tests/endpoint.rs`).
 
 ---
 
