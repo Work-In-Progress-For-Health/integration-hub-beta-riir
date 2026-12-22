@@ -179,6 +179,49 @@ nothing about this". PIMS sends `""` in `PID-5.3` on every message.
 the same loss recorded at [`06-validation.md`](06-validation.md) §8.4.2 for
 the XML rendering, found independently here.
 
+§2.2.2e **A component is copied structurally too.** §2.2.2a's reason holds one
+level down: reading `ANN&X` from `PID-5.2` and writing it through `set` yields
+`ANN\T\X`, one subcomponent holding a literal ampersand, where the Python kept
+`ANN&X`. A copy from a component to a component, or from a repetition to a
+repetition (`MSH-12[1]`), therefore carries the parsed structure across. A copy
+into a **deeper** position (§5.3's `PID-11.1` to `PID-11.1.1`) still escapes,
+because there is no level left for the separator to divide. Found by audit,
+2026-12-22.
+
+§2.2.2f **The output is written in `|^~\&`, whatever the sender declared.** A
+copy from a message with other delimiters MUST re-encode: a character that was
+data under the sender's set and is a delimiter under ours is escaped, and an
+escape sequence is rewritten with our escape character. Copying the raw text
+instead moved field boundaries: from a sender declaring `$%~\&`, a surname
+holding a literal `|` became two fields of `PID`. When the two sets are the
+same, which is every message in the corpus, nothing is rewritten. Found by
+audit, 2026-12-22.
+
+§2.2.3 **Every occurrence of a repeating segment is copied**, in source order
+within its name. The Python's ChemoCare and PIMS mappers read one segment per
+name, so a second `OBX`, `AL1`, `DG1` or `NK1` was dropped with no error and no
+log line, and MPI received a record with one allergy where the sender had sent
+two. This is a **deviation**, taken because the loss is silent.
+`IN1`, `IN2` and `IN3` form a repeating group, so they keep their source order
+among themselves: an `IN2` belongs to the `IN1` before it.
+
+§2.2.4 **More than one patient is refused.** A message with more than one `PID`
+or more than one `MRG` fails the transform in PHW, ChemoCare, PIMS and the core
+reference transformer (within the scope of §8.1), with
+
+```
+Multiple patient groups are not supported
+```
+
+the text §11.6 already uses. The mappings address *the* `PID`, so a second one
+was dropped (PHW, ChemoCare, PIMS) or forwarded untranslated (core reference)
+while its `MRG` could still go out, which in an `A40` attaches one patient's
+superseded identifier to another patient. The text carries no value. WDS (§7) and the LIMS
+classifier (§10) forward the message whole, lose nothing, and do not refuse.
+HL7 permits a repeating `PATIENT` group in `ADT_A39`; splitting one into
+several messages would be a new behaviour for the Hub team to specify. Found by
+audit, 2026-12-22.
+
 §2.3 **`get_hl7_field_value(seg, path)`** reads a value, returning `""` for
 anything missing. Written **`read`**.
 

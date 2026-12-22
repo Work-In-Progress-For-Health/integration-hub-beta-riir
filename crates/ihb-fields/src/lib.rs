@@ -71,6 +71,8 @@
     )
 )]
 
+use hl7_2::er7::escape::{Escape, escape, escapes};
+use hl7_2::er7::{Repetition, Separators};
 use hl7_2::{Error, Message};
 
 pub mod msh;
@@ -300,6 +302,16 @@ pub fn copy_to(source: &Message, target: &mut Message, from: &str, to: &str) -> 
         return Ok(());
     }
 
+    // A component or a repetition is structure as well, one level down:
+    // `set` would turn the `&` of `ANN&X` into `\T\` (§2.2.2e).
+    if let Some(text) = structure_at(source, target, from, to) {
+        return if text.is_empty() {
+            Ok(()) // §2.1 — nothing to say leaves the target untouched.
+        } else {
+            target.set_er7(to, &text)
+        };
+    }
+
     // An explicit null decodes to the empty string, so `read_some` reports
     // nothing and the copy would drop it. The two mean opposite things —
     // "clear what you hold" against "I am saying nothing" — and PIMS sends
@@ -309,6 +321,219 @@ pub fn copy_to(source: &Message, target: &mut Message, from: &str, to: &str) -> 
     }
 
     read_some(source, from).map_or(Ok(()), |value| target.set(to, &value))
+}
+
+/// The encoded text at `from`, in the target's delimiters, when `from` and
+/// `to` name the same level and that level still has structure below it
+/// (`spec/09-transformers.md` §2.2.2e).
+///
+/// `None` when the copy is of a value rather than of structure: a
+/// subcomponent, or a move to a different level. `Some("")` when the levels
+/// match and the source has nothing there.
+fn structure_at(source: &Message, target: &Message, from: &str, to: &str) -> Option<String> {
+    let (from, to) = (Position::parse(from)?, Position::parse(to)?);
+    if from.subcomponent.is_some()
+        || to.subcomponent.is_some()
+        || from.component.is_some() != to.component.is_some()
+    {
+        return None;
+    }
+
+    let repetition = source
+        .raw()
+        .segment_at(from.segment, from.occurrence)
+        .and_then(|segment| segment.field(from.field))
+        .and_then(|field| field.repetition(from.repetition.unwrap_or(1)));
+    let Some(repetition) = repetition else {
+        return Some(String::new());
+    };
+
+    let mut part = from.component.map_or_else(
+        || repetition.clone(),
+        // The other components are left behind.
+        |component| Repetition {
+            components: repetition
+                .component(component)
+                .cloned()
+                .into_iter()
+                .collect(),
+        },
+    );
+    if part
+        .components
+        .iter()
+        .all(|component| component.subcomponents.iter().all(|s| s.raw.is_empty()))
+    {
+        return Some(String::new());
+    }
+    recode(
+        std::slice::from_mut(&mut part),
+        source.separators(),
+        target.separators(),
+    );
+    Some(part.to_er7(target.separators()))
+}
+
+/// Rewrite parsed text from one delimiter set to another
+/// (`spec/09-transformers.md` §2.2.2f).
+///
+/// The structure is already split, so only the leaves change: a character that
+/// was data under `from` may be a delimiter under `to`, and an escape sequence
+/// is spelt with the escape character of its own message. Token by token rather
+/// than decode-then-encode, because decoding leaves `\.br\` and its kind in
+/// place and encoding would then escape their backslashes.
+fn recode(repetitions: &mut [Repetition], from: &Separators, to: &Separators) {
+    let same = from.field == to.field
+        && from.component == to.component
+        && from.repetition == to.repetition
+        && from.escape == to.escape
+        && from.subcomponent == to.subcomponent;
+    if same {
+        return; // Byte for byte, which is what the goldens compare.
+    }
+    for leaf in repetitions
+        .iter_mut()
+        .flat_map(|repetition| &mut repetition.components)
+        .flat_map(|component| &mut component.subcomponents)
+    {
+        let mut out = String::with_capacity(leaf.raw.len());
+        for token in escapes(&leaf.raw, from) {
+            match token {
+                Escape::Text(text) | Escape::Unterminated(text) => {
+                    out.push_str(&escape(text, to));
+                }
+                sequence => sequence.write_er7(&mut out, to),
+            }
+        }
+        leaf.raw = out;
+    }
+}
+
+/// How many segments of this name a message has.
+///
+/// # Examples
+///
+/// ```
+/// let message = hl7_2::parse("MSH|^~\\&|252\rPID|1\rAL1|1\rAL1|2")?;
+/// assert_eq!(ihb_fields::segment_count(&message, "AL1"), 2);
+/// assert_eq!(ihb_fields::segment_count(&message, "OBX"), 0);
+/// # Ok::<(), hl7_2::Error>(())
+/// ```
+#[must_use]
+pub fn segment_count(message: &Message, name: &str) -> usize {
+    message
+        .segments()
+        .filter(|segment| segment.name == name)
+        .count()
+}
+
+/// The refusal text of `spec/09-transformers.md` §2.2.4. Names no value.
+pub const MULTIPLE_PATIENT_GROUPS: &str = "Multiple patient groups are not supported";
+
+/// Whether a message is about more than one patient: more than one `PID`, or
+/// more than one `MRG` (`spec/09-transformers.md` §2.2.4).
+///
+/// Every mapping here addresses *the* `PID`. Asked before mapping, so the
+/// second patient is refused rather than dropped without a word.
+///
+/// # Examples
+///
+/// ```
+/// use ihb_fields::has_multiple_patient_groups;
+///
+/// let one = hl7_2::parse("MSH|^~\\&|252\rPID|1\rMRG|A")?;
+/// assert!(!has_multiple_patient_groups(&one));
+///
+/// let two = hl7_2::parse("MSH|^~\\&|252\rPID|1\rMRG|A\rPID|2\rMRG|B")?;
+/// assert!(has_multiple_patient_groups(&two));
+/// # Ok::<(), hl7_2::Error>(())
+/// ```
+#[must_use]
+pub fn has_multiple_patient_groups(message: &Message) -> bool {
+    segment_count(message, "PID") > 1 || segment_count(message, "MRG") > 1
+}
+
+/// The segments of a source that `names` lists, one entry per occurrence, in
+/// the order of `names` (`spec/09-transformers.md` §2.2.3).
+///
+/// `IN1`, `IN2` and `IN3` are one repeating group in HL7, so they are placed
+/// together where the first of them is listed and keep their source order:
+/// sorting them by name would part an `IN2` from the `IN1` it extends.
+///
+/// # Examples
+///
+/// ```
+/// let source = hl7_2::parse(
+///     "MSH|^~\\&|252\rIN1|1\rIN2|1\rIN1|2\rIN2|2\rAL1|1\rOBX|1\rAL1|2\rZZZ|1",
+/// )?;
+///
+/// assert_eq!(
+///     ihb_fields::listed_segments(&source, &["OBX", "AL1", "IN1", "IN2", "IN3"]),
+///     ["OBX", "AL1", "AL1", "IN1", "IN2", "IN1", "IN2"]
+/// );
+/// # Ok::<(), hl7_2::Error>(())
+/// ```
+#[must_use]
+pub fn listed_segments<'a>(source: &'a Message, names: &[&str]) -> Vec<&'a str> {
+    let mut found: Vec<(usize, &str)> = source
+        .segments()
+        .filter(|segment| names.contains(&segment.name.as_str()))
+        .filter_map(|segment| {
+            let name = segment.name.as_str();
+            let group = if matches!(name, "IN2" | "IN3") && names.contains(&"IN1") {
+                "IN1"
+            } else {
+                name
+            };
+            let rank = names.iter().position(|listed| *listed == group)?;
+            Some((rank, name))
+        })
+        .collect();
+    found.sort_by_key(|(rank, _)| *rank); // Stable: source order within a rank.
+    found.into_iter().map(|(_, name)| name).collect()
+}
+
+/// Copy one occurrence of a segment onto the same occurrence in the target,
+/// whole (`spec/09-transformers.md` §2.2.3). `occurrence` is 1-based.
+///
+/// Trailing empty fields are left behind, so none are invented. Returns
+/// whether it was written: `false` when either message has no such occurrence.
+///
+/// # Examples
+///
+/// ```
+/// use ihb_fields::copy_segment;
+///
+/// let source = hl7_2::parse("MSH|^~\\&|252\rAL1|1|DA\rAL1|2|FA||")?;
+/// let mut target = hl7_2::parse("MSH|^~\\&|252\rAL1|\rAL1|")?;
+///
+/// assert!(copy_segment(&source, &mut target, "AL1", 1));
+/// assert!(copy_segment(&source, &mut target, "AL1", 2));
+/// assert_eq!(target.to_er7(), "MSH|^~\\&|252\rAL1|1|DA\rAL1|2|FA");
+///
+/// assert!(!copy_segment(&source, &mut target, "AL1", 3));
+/// # Ok::<(), hl7_2::Error>(())
+/// ```
+pub fn copy_segment(source: &Message, target: &mut Message, name: &str, occurrence: usize) -> bool {
+    let Some(segment) = source.segment_at(name, occurrence) else {
+        return false;
+    };
+    let mut fields = segment.fields.clone();
+    while fields
+        .last()
+        .is_some_and(|field| field.repetitions.is_empty())
+    {
+        fields.pop();
+    }
+    let to = *target.separators();
+    for field in &mut fields {
+        recode(&mut field.repetitions, source.separators(), &to);
+    }
+    let Some(slot) = target.raw_mut().segment_at_mut(name, occurrence) else {
+        return false;
+    };
+    slot.fields = fields;
+    true
 }
 
 /// Copy a whole field by cloning its parsed structure.
@@ -331,7 +556,8 @@ pub fn copy_to(source: &Message, target: &mut Message, from: &str, to: &str) -> 
 ///
 /// So the field is not re-encoded at all. The parsed `er7::Field` is
 /// cloned from source to target, which cannot lose or add a separator
-/// because no text is written.
+/// because no text is written. The one exception is a source with other
+/// delimiters, whose leaves are re-encoded (`recode`, §2.2.2f).
 fn copy_whole_field(source: &Message, target: &mut Message, from: &str, to: &str) {
     let Some((from_segment, from_index)) = split_field_path(from) else {
         return;
@@ -352,7 +578,12 @@ fn copy_whole_field(source: &Message, target: &mut Message, from: &str, to: &str
         return;
     }
 
-    let field = field.clone();
+    let mut field = field.clone();
+    recode(
+        &mut field.repetitions,
+        source.separators(),
+        target.separators(),
+    );
     let Some(segment) = target.raw_mut().segment_at_mut(to_segment, 1) else {
         return;
     };
@@ -560,35 +791,67 @@ pub fn is_explicit_null(message: &Message, path: &str) -> bool {
 ///
 /// Handles the path shapes the mapping tables of
 /// `spec/09-transformers.md` use: `SEG-N`, `SEG-N[R]`, `SEG-N.C`,
-/// `SEG-N[R].C`, `SEG-N.C.S` and `SEG-N[R].C.S`.
+/// `SEG-N[R].C`, `SEG-N.C.S` and `SEG-N[R].C.S`, and `SEG[O]` for the O-th
+/// segment of that name.
 fn raw_at<'a>(message: &'a Message, path: &str) -> Option<&'a str> {
-    let (segment_name, rest) = path.split_once('-')?;
-    let mut parts = rest.split('.');
-
-    let field_part = parts.next()?;
-    let (field_index, repetition) = match field_part.split_once('[') {
-        Some((index, repetition)) => (
-            index.parse::<usize>().ok()?,
-            repetition.trim_end_matches(']').parse::<usize>().ok()?,
-        ),
-        None => (field_part.parse::<usize>().ok()?, 1),
-    };
-
-    let component = parts.next().and_then(|part| part.parse::<usize>().ok());
-    let subcomponent = parts.next().and_then(|part| part.parse::<usize>().ok());
-
-    let field = message.raw().segment(segment_name)?.field(field_index)?;
-    let repetition = field.repetitions.get(repetition.checked_sub(1)?)?;
+    let at = Position::parse(path)?;
+    let field = message
+        .raw()
+        .segment_at(at.segment, at.occurrence)?
+        .field(at.field)?;
+    let repetition = field.repetition(at.repetition.unwrap_or(1))?;
     // Absent means the first (`§3`); a supplied 0 is not a position, so it
     // reads as nothing, never as an underflow.
-    let component = repetition
-        .components
-        .get(component.unwrap_or(1).checked_sub(1)?)?;
-    let subcomponent = component
-        .subcomponents
-        .get(subcomponent.unwrap_or(1).checked_sub(1)?)?;
+    let component = repetition.component(at.component.unwrap_or(1))?;
+    let subcomponent = component.subcomponent(at.subcomponent.unwrap_or(1))?;
 
     Some(&subcomponent.raw)
+}
+
+/// A mapping-table path, split into its 1-based positions.
+struct Position<'a> {
+    /// The segment name, e.g. `PID`.
+    segment: &'a str,
+    /// `NK1[2]`: which segment of that name; the first when not given.
+    occurrence: usize,
+    /// The field number.
+    field: usize,
+    /// `[R]`, when the path pins one down.
+    repetition: Option<usize>,
+    /// `.C`, when the path goes that deep.
+    component: Option<usize>,
+    /// `.C.S`, when the path goes that deep.
+    subcomponent: Option<usize>,
+}
+
+impl<'a> Position<'a> {
+    /// `None` for anything that is not one of the shapes [`raw_at`] lists.
+    fn parse(path: &'a str) -> Option<Self> {
+        let (segment, rest) = path.split_once('-')?;
+        let (segment, occurrence) = match segment.split_once('[') {
+            Some((name, occurrence)) => (name, occurrence.trim_end_matches(']').parse().ok()?),
+            None => (segment, 1),
+        };
+        let mut parts = rest.split('.');
+
+        let field_part = parts.next()?;
+        let (field, repetition) = match field_part.split_once('[') {
+            Some((index, repetition)) => (
+                index.parse().ok()?,
+                Some(repetition.trim_end_matches(']').parse().ok()?),
+            ),
+            None => (field_part.parse().ok()?, None),
+        };
+
+        Some(Self {
+            segment,
+            occurrence,
+            field,
+            repetition,
+            component: parts.next().and_then(|part| part.parse().ok()),
+            subcomponent: parts.next().and_then(|part| part.parse().ok()),
+        })
+    }
 }
 
 /// Drop trailing empty components and subcomponents from every field.
@@ -970,6 +1233,78 @@ mod tests {
         copy(&source, &mut target, "PID-5.1").unwrap();
 
         assert_eq!(read(&target, "PID-5.1"), "SURNAME");
+    }
+
+    #[test]
+    fn a_component_copy_keeps_its_subcomponents() {
+        // spec/09-transformers.md §2.2.2e — `set` would write `ANN\T\X`.
+        let source = hl7_2::parse("MSH|^~\\&|252\rPID|||||SMITH^ANN&X^\"\"").unwrap();
+        let mut target = blank();
+
+        for path in ["PID-5.1", "PID-5.2", "PID-5.3", "PID-5.4"] {
+            copy(&source, &mut target, path).unwrap();
+        }
+
+        assert!(
+            target.to_er7().ends_with("PID|||||SMITH^ANN&X^\"\""),
+            "{}",
+            target.to_er7()
+        );
+    }
+
+    #[test]
+    fn a_pinned_repetition_copy_keeps_its_components() {
+        // spec/09-transformers.md §2.2.2e.
+        let source = hl7_2::parse("MSH|^~\\&|252|||||||||2.5^GBR").unwrap();
+        let mut target = blank();
+
+        copy(&source, &mut target, "MSH-12[1]").unwrap();
+
+        assert_eq!(read(&target, "MSH-12.2"), "GBR");
+    }
+
+    #[test]
+    fn a_copy_into_a_deeper_level_still_escapes() {
+        // spec/09-transformers.md §2.2.2e and §5.3 — `PID-11.1` to
+        // `PID-11.1.1`: there is no level left for `&` to divide.
+        let source = hl7_2::parse("MSH|^~\\&|252\rPID|||||||||||1 A&B").unwrap();
+        let mut target = blank();
+
+        copy_to(&source, &mut target, "PID-11.1", "PID-11.1.1").unwrap();
+
+        assert_eq!(read(&target, "PID-11.1.1"), "1 A&B");
+        assert!(target.to_er7().contains(r"1 A\T\B"), "{}", target.to_er7());
+    }
+
+    #[test]
+    fn a_source_with_other_delimiters_is_re_encoded() {
+        // spec/09-transformers.md §2.2.2f — `|` is data to this sender, and
+        // `$` is data to us. Whole field, component and whole segment.
+        let source =
+            hl7_2::parse("MSH$%~/&$252\rPID$$$$$O|BRIEN%A/F/B&C%/.br/\rAL1$1$X|Y").unwrap();
+
+        let mut field = blank();
+        copy(&source, &mut field, "PID-5").unwrap();
+        let mut component = blank();
+        for path in ["PID-5.1", "PID-5.2", "PID-5.3"] {
+            copy(&source, &mut component, path).unwrap();
+        }
+        for target in [&field, &component] {
+            assert_eq!(read(target, "PID-5.1"), "O|BRIEN");
+            assert_eq!(read(target, "PID-5.2.1"), "A|B", "the separator as data");
+            assert_eq!(read(target, "PID-5.2.2"), "C");
+            assert!(
+                target
+                    .to_er7()
+                    .ends_with(r"PID|||||O\F\BRIEN^A\F\B&C^\.br\"),
+                "{}",
+                target.to_er7()
+            );
+        }
+
+        let mut segment = hl7_2::parse("MSH|^~\\&|252\rAL1|").unwrap();
+        assert!(copy_segment(&source, &mut segment, "AL1", 1));
+        assert!(segment.to_er7().ends_with(r"AL1|1|X\F\Y"));
     }
 
     #[test]
