@@ -25,6 +25,7 @@ use tokio::sync::Mutex;
 
 use crate::config::Config;
 use crate::error::quota_hint;
+use crate::origin;
 use crate::reader::{MessageDetail, QueueReader};
 use crate::render::{Body, render};
 use crate::snapshot::{Cache, Snapshot};
@@ -96,7 +97,22 @@ pub fn router<R: QueueReader>(state: Arc<AppState<R>>) -> Router {
         .route("/static/buswatch.css", get(stylesheet))
         .route("/static/buswatch.js", get(script))
         .route("/static/DHCW-logo-RGB-White.png", get(logo))
+        // §3.7 — over every route, so one added later is covered.
+        .layer(axum::middleware::from_fn(|request, next| {
+            origin::guard(request, next, cross_site)
+        }))
         .with_state(state)
+}
+
+/// §3.7's refusal.
+fn cross_site() -> Response {
+    problem(
+        StatusCode::FORBIDDEN,
+        "Refused",
+        "This request came from another site, so nothing was changed. \
+         Clear a queue from the BusWatch page itself.",
+        None,
+    )
 }
 
 /// `/`'s query string (§3.1).
@@ -270,10 +286,24 @@ async fn detail<R: QueueReader>(
 /// tool (`spec/14-buswatch.md` §1.1, §1.2). Failure is reported through
 /// the flash message on the redirected page, not as an error status, so the
 /// user lands back on the index either way.
+///
+/// Two things are refused before the broker is asked: a queue that is not
+/// listed (§3.6, here) and a request from another site (§3.7, in
+/// [`router`]).
 async fn clear<R: QueueReader>(
     State(state): State<Arc<AppState<R>>>,
     Path(queue): Path<String>,
 ) -> Response {
+    if !state.config.queue_names.contains(&queue) {
+        return problem(
+            StatusCode::NOT_FOUND,
+            "Queue not listed",
+            "BusWatch only clears a queue it lists. Name it in \
+             BUSWATCH_QUEUE_NAMES to work with it here.",
+            None,
+        );
+    }
+
     let message = match state.reader.clear(&queue).await {
         Ok(count) => format!("Cleared {count} message{} from {queue}.", plural(count)),
         // §6.1 — an actionable hint rather than a stack trace.

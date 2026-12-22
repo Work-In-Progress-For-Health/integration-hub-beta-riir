@@ -40,6 +40,7 @@ pub mod config;
 pub mod error;
 pub mod fake;
 pub mod live;
+pub mod origin;
 pub mod reader;
 pub mod render;
 pub mod snapshot;

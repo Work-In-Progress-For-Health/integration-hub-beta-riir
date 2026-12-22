@@ -391,6 +391,75 @@ async fn clearing_a_queue_redirects_and_leaves_a_flash() {
 }
 
 #[tokio::test]
+async fn a_queue_that_is_not_listed_is_not_cleared() {
+    // `spec/14-buswatch.md` §3.6. The page offers no button for it, so the
+    // name was typed or forged, and a clear cannot be undone.
+    let app = App::new();
+    app.reader().push("unlisted", 1, ER7);
+
+    let (status, body) = app.post("/queues/unlisted/clear").await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body.contains("BUSWATCH_QUEUE_NAMES"), "{body}");
+    assert_eq!(app.reader().depth("unlisted"), 1, "nothing was cleared");
+}
+
+#[tokio::test]
+async fn a_clear_sent_by_another_site_is_refused() {
+    // `spec/14-buswatch.md` §3.7. BusWatch has no login, so any page a
+    // developer has open could otherwise empty a queue.
+    let cases: [(&[(&str, &str)], bool); 9] = [
+        // What a browser sends for the page's own button.
+        (&[("sec-fetch-site", "same-origin")], true),
+        (&[("origin", "http://localhost:8000")], true),
+        (&[("origin", "http://LOCALHOST:8000")], true),
+        // And curl, which sends neither.
+        (&[], true),
+        (&[("sec-fetch-site", "cross-site")], false),
+        (&[("sec-fetch-site", "same-site")], false),
+        (&[("origin", "https://other.example")], false),
+        (&[("origin", "http://localhost:9000")], false),
+        (&[("origin", "null")], false),
+    ];
+
+    for (headers, allowed) in cases {
+        let app = App::new();
+        app.reader().push("alpha", 7, ER7);
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/queues/alpha/clear")
+            .header("host", "localhost:8000");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+
+        let (status, _) = app.send(request.body(Body::empty()).unwrap()).await;
+
+        let (expected, left) = if allowed {
+            (StatusCode::SEE_OTHER, 0)
+        } else {
+            (StatusCode::FORBIDDEN, 1)
+        };
+        assert_eq!(status, expected, "{headers:?}");
+        assert_eq!(app.reader().depth("alpha"), left, "{headers:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_page_reached_from_another_site_still_opens() {
+    // §3.7 is about changes. A link to BusWatch in a chat is a cross-site
+    // `GET`, and refusing it would only be annoying.
+    let app = App::new();
+    let request = Request::builder()
+        .uri("/")
+        .header("sec-fetch-site", "cross-site")
+        .body(Body::empty())
+        .unwrap();
+
+    assert_eq!(app.send(request).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn a_failed_clear_says_so_rather_than_claiming_success() {
     // §3.4 and §6.1 — including the hint, because a clear is exactly what a
     // developer does after the emulator has run out of connections.

@@ -107,6 +107,29 @@ next render and then discarded — a flash message.
 page after a clear shows the messages that were just deleted while the flash
 says they are gone, and one of the two is wrong.
 
+§3.6 **Only a listed queue can be cleared.** A name that is neither in
+`BUSWATCH_QUEUE_NAMES` nor discovered (§2.2) is a `404`, and the broker is not
+asked. The page offers a button for the listed queues only, so any other name
+was typed or forged, and a clear cannot be undone.
+
+§3.7 **A request that changes something is refused, `403`, when a browser says
+another site sent it.** For any method but `GET`, `HEAD` and `OPTIONS`:
+
+1. `Sec-Fetch-Site`, when present, must be `same-origin` or `none`. A page
+   cannot set or forge this header.
+2. Otherwise `Origin`, when present, must name the host and port of `Host`.
+   `null` names nothing and is refused.
+3. A request with neither is allowed: every current browser sends at least one
+   on a cross-site `POST`, so this is `curl` or a script, which had no
+   browser to be tricked through.
+
+BusWatch has no login, so being reachable is being authorised, and any page a
+developer has open can reach `localhost`. Found by audit on 2026-12-22: a
+form post with another site's `Origin` emptied a queue that was not even
+listed. Not covered: a hostile name that resolves to the developer's own
+machine (DNS rebinding) is same-origin to the browser. §1.2 is what bounds
+that, together with the loopback default.
+
 ---
 
 ## §4 Snapshots
@@ -259,6 +282,9 @@ unrecognised body.
 
 §8.4 Integration: every route renders with a fake reader, including the
 empty-queue and unreachable-queue cases.
+
+§8.4.1 Integration: §3.6 and §3.7, both header rules, both directions, and
+that a refused clear leaves the queue as it was.
 
 §8.5 The templates compile: `askama` makes this a build-time guarantee, so
 there is no runtime template test to write.
