@@ -575,6 +575,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_two_patient_id_update_is_dead_lettered_before_any_call() {
+        // `spec/10-senders.md` §7.8.3: one patient's old identifier must
+        // never reach the procedure beside another's new one.
+        let mut runner = Fake::ok();
+        for body in [
+            "MSH|^~\\&|328|328|||2026||ADT^A40|C|P|2.5\rPID|1||AAA^^^328\rMRG|OLD-A^^^NHS\r\
+             PID|2||NEW-B^^^NHS",
+            "MSH|^~\\&|328|328|||2026||ADT^A31|C|P|2.5\rPID|1||AAA^^^328\rPID|2||NEW-B^^^NHS",
+        ] {
+            assert!(matches!(
+                run_id_update(body, &mut runner).await,
+                Disposition::DeadLetter { reason, .. } if reason == "MultiplePatientGroups"
+            ));
+        }
+        assert!(runner.id_calls.is_empty());
+        assert!(runner.calls.is_empty());
+    }
+
+    #[tokio::test]
     async fn an_a31_calls_the_id_update_with_the_six_parameters_and_never_the_message_procedure() {
         let mut runner = Fake::ok();
         assert_eq!(run_id_update(A31, &mut runner).await, Disposition::Complete);

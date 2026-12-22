@@ -142,7 +142,7 @@ pub fn pid_identifier_by_authority(body: &str, authority: &str) -> Option<String
 /// `mrg_identifiers` reads only the first `MRG` but the PID search covers
 /// every `PID`, so a multi-patient message could pair one patient's old
 /// identifier with another's new one; callers use this to refuse it
-/// (`spec/10-senders.md` §7.9).
+/// (`spec/10-senders.md` §7.8.3, §7.9).
 ///
 /// # Examples
 ///
@@ -163,7 +163,7 @@ pub fn count_segments(body: &str, segment: &str) -> usize {
         // Not well-formed XML is invalid data, so it is not guessed at (the
         // Python's text-scan fallback is not ported; module doc, `§7.8`;
         // RCA-DECL-6). It counts as none, the identifier readers find
-        // nothing in it either, so `plan_update_identifier` dead-letters it
+        // nothing in it either, so both planners dead-letter it
         // as missing its identifiers.
         return roxmltree::Document::parse(cleaned).map_or(0, |document| {
             document

@@ -38,7 +38,7 @@ pub const MISSING_NHS_IDENTIFIER: &str = "MissingNhsIdentifier";
 /// The assigning authority of an NHS number.
 pub const NHS_AUTHORITY: &str = "NHS";
 
-/// Dead-letter reason: an `A40` with more than one `MRG` or `PID`.
+/// Dead-letter reason: more than one `MRG` or `PID` (`§7.8.3`, `§7.9`).
 pub const MULTIPLE_PATIENT_GROUPS: &str = "MultiplePatientGroups";
 
 /// The three parameters of `dbo.spUpdateIdentifier`, in order (`§7.9`).
@@ -84,12 +84,7 @@ pub fn plan_update_identifier(body: &str, msh: &MshInfo) -> Result<IdentifierUpd
             format!("Trigger event {trigger} is not supported for identifier update"),
         ));
     }
-    if count_segments(body, "MRG") > 1 || count_segments(body, "PID") > 1 {
-        return Err(reject(
-            MULTIPLE_PATIENT_GROUPS,
-            "A40 messages with more than one MRG or PID segment are not supported",
-        ));
-    }
+    refuse_multiple_patients(body, trigger)?;
     let (old_id, old_authority) = mrg_identifiers(body);
     let old_identifier =
         old_id.ok_or_else(|| reject(MISSING_OLD_IDENTIFIER, "Missing old identifier"))?;
@@ -102,6 +97,25 @@ pub fn plan_update_identifier(body: &str, msh: &MshInfo) -> Result<IdentifierUpd
         old_authority,
         new_identifier,
     })
+}
+
+/// Refuse a message about more than one patient (`spec/10-senders.md`
+/// §7.8.3, §7.9).
+///
+/// The identifier readers do not pair segments: the `MRG` comes from the
+/// first one, but `PID-3` is searched in every `PID`. Two patients in one
+/// message could therefore give one patient's old identifier and another's
+/// new one, and the procedure would merge two people. Splitting the message
+/// would need a rule for which `PID` belongs to which `MRG`; none is
+/// specified, so it is refused rather than guessed.
+fn refuse_multiple_patients(body: &str, trigger: &str) -> Result<(), Rejected> {
+    if count_segments(body, "MRG") > 1 || count_segments(body, "PID") > 1 {
+        return Err(reject(
+            MULTIPLE_PATIENT_GROUPS,
+            format!("{trigger} messages with more than one MRG or PID segment are not supported"),
+        ));
+    }
+    Ok(())
 }
 
 /// The six parameters of `dbo.prQueueIdUpdate`, in order.
@@ -166,7 +180,8 @@ fn source_system(properties: &Properties, msh: &MshInfo, default: &str) -> Strin
 ///
 /// # Errors
 ///
-/// [`Rejected`] for any other trigger or a missing identifier.
+/// [`Rejected`] for any other trigger, a second `MRG` or `PID` (`§7.8.3`),
+/// or a missing identifier.
 ///
 /// # Examples
 ///
@@ -194,8 +209,9 @@ pub fn plan(
         msh.trigger_event.as_str()
     };
     let update = match trigger {
-        "A40" => plan_merge(body),
-        "A31" => plan_allocation(body, properties, msh, default_source_system),
+        "A40" => refuse_multiple_patients(body, trigger).and_then(|()| plan_merge(body)),
+        "A31" => refuse_multiple_patients(body, trigger)
+            .and_then(|()| plan_allocation(body, properties, msh, default_source_system)),
         other => Err(reject(
             UNSUPPORTED_TRIGGER,
             format!("Trigger event {other} is not supported for Queue ID Update"),
@@ -403,6 +419,31 @@ mod tests {
                 reason,
                 "{body}"
             );
+        }
+    }
+
+    #[test]
+    fn a_message_about_two_patients_is_refused_rather_than_cross_paired() {
+        // `spec/10-senders.md` §7.8.3. In the first body patient A has no
+        // identifier of `MRG-1`'s authority, so without the refusal A's old
+        // identifier was paired with B's new one and two people were merged.
+        let bodies = [
+            "MSH|^~\\&|328|328|||2026||ADT^A40|C|P|2.5\rPID|1||AAA^^^328\rMRG|OLD-A^^^NHS\r\
+             PID|2||NEW-B^^^NHS\rMRG|OLD-B^^^NHS",
+            "MSH|^~\\&|328|328|||2026||ADT^A40|C|P|2.5\rPID|1||NEW-A^^^NHS\rMRG|OLD-A^^^NHS\r\
+             MRG|OLD-B^^^NHS",
+            "MSH|^~\\&|328|328|||2026||ADT^A31|C|P|2.5\rPID|1||AAA^^^328\rPID|2||NEW-B^^^NHS",
+            "<ADT_A39><MSH><MSH.9><MSG.1>ADT</MSG.1><MSG.2>A40</MSG.2></MSH.9></MSH>\
+             <PID><PID.3><CX.1>AAA</CX.1><CX.4><HD.1>328</HD.1></CX.4></PID.3></PID>\
+             <MRG><MRG.1><CX.1>OLD-A</CX.1><CX.4><HD.1>NHS</HD.1></CX.4></MRG.1></MRG>\
+             <PID><PID.3><CX.1>NEW-B</CX.1><CX.4><HD.1>NHS</HD.1></CX.4></PID.3></PID></ADT_A39>",
+        ];
+        for body in bodies {
+            let error = run(body, &Properties::default()).unwrap_err();
+            assert_eq!(error.reason, MULTIPLE_PATIENT_GROUPS, "{body}");
+            for identifier in ["AAA", "OLD-A", "NEW-A", "OLD-B", "NEW-B"] {
+                assert!(!error.description.contains(identifier), "{error:?}");
+            }
         }
     }
 

@@ -489,6 +489,7 @@ Dead letters, decided **before any database call**, each logged as
 | `MissingNewIdentifier` | `A40`, no `PID-3` id of that authority | `Missing new identifier` |
 | `MissingLimsIdentifier` | `A31`, no id of the source system | `Missing identifier with authority {source}` |
 | `MissingNhsIdentifier` | `A31`, no `NHS` id | `Missing NHS identifier` |
+| `MultiplePatientGroups` | §7.8.3 | `{trigger} messages with more than one MRG or PID segment are not supported` |
 | `IdentifierTooLong` | §7.8.1 | `The {field} is longer than {n} characters` |
 
 **No description contains an identifier**: it names the authority or the
@@ -508,7 +509,17 @@ and the runner is never given one.
 startup failure (§7.6). (b) XML that does not parse yields no identifiers, so
 the message dead-letters as missing one; upstream falls back to regular
 expressions over the broken text. The producers here (`rest-server`,
-`hl7-soap-server`) emit ER7. (c) §7.8.1.
+`hl7-soap-server`) emit ER7. (c) §7.8.1. (d) §7.8.3.
+
+§7.8.3 **A message about more than one patient is refused**, for `A31` and
+`A40` alike: more than one `PID` or more than one `MRG` dead-letters as
+`MultiplePatientGroups` before any database call. The reason is §7.9's: the
+`MRG` is read from the first segment and `PID-3` is searched in every `PID`,
+so two patients in one message can yield one patient's old identifier and
+another's new one. This clause was missing until 2026-12-22, when an `A40`
+whose first `PID` had no identifier of `MRG-1`'s authority was seen to plan
+patient A's old identifier against patient B's new one. A two-patient `A31`
+linked A's local identifier to B's NHS number the same way.
 
 §7.9 **WCRS identifier update** (`DB_PROCEDURE_TYPE=update_identifier`;
 upstream `#462`, `handlers/update_identifier_handler.py`). A third
@@ -523,7 +534,7 @@ identifiers the way §7.8 does.
 Dead letters, before any database call: `UnsupportedTriggerEvent` (not
 `A40`), **`MultiplePatientGroups`** (more than one `MRG` or `PID`),
 `MissingOldIdentifier`, `MissingOldAssigningAuthority`, `MissingNewIdentifier`.
-The multi-patient refusal is the clause that matters: the `MRG` is read from
+The multi-patient refusal (also §7.8.3) is the clause that matters: the `MRG` is read from
 the first segment but `PID-3` is searched in every `PID`, so a message with
 two patients could pair one patient's old identifier with another's new one
 and merge the wrong people. Upstream added it in the same PR, after review.
