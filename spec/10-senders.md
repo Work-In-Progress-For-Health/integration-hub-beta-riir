@@ -360,7 +360,7 @@ code. §1.1 holds: a message is completed only after the procedure
 
 | Class | Meaning | Action |
 | --- | --- | --- |
-| Transient | connection or login transport failure, timeout, deadlock (`1205`), `233`, `10054`, `10060`, or a message containing `timeout`, `deadlock` or `communication link failure` (case-insensitive) | log at warn, **abandon** the message and the rest of the batch (`03-message-bus.md` §5.2.2); no `MESSAGE_FAILED` |
+| Transient | connection or login transport failure, timeout, deadlock (`1205`), `233`, `10054`, `10060`, the codes of §7.3b, or a message containing `timeout`, `deadlock` or `communication link failure` (case-insensitive) | log at warn, **abandon** the message and the rest of the batch (`03-message-bus.md` §5.2.2); no `MESSAGE_FAILED` |
 | Fatal | any other error the server reported (procedure missing `2812`, permission, conversion, login `18456`) | `MESSAGE_FAILED` event, **dead-letter** with reason `StoredProcedureExecutionFailed` and description `SQLState: {state}, Code: {code}: {message}`; the batch continues |
 | Unexpected | anything else | log, abandon |
 
@@ -393,6 +393,17 @@ those messages are dead-lettered rather than lost and can be replayed; narrow
 this clause to the codes that mean rejection. Tested on SQL Edge with the
 `SCENARIO-REJECT`, `SCENARIO-ERROR` and `SCENARIO-TIMEOUT` tokens in
 `local/sql/init-drs-db.sql` (`crates/db-sender/tests/against_sql_server.rs`).
+
+§7.3b **A server that is unavailable or busy is transient** (deviation from
+upstream, whose list stops at the four codes above). Azure SQL reports a
+failover, a scale operation or throttling as a server error with its own
+code: `40613`, `40197`, `40501`, `10928`, `10929`, `49918`, `49919` and
+`49920`; a blocked table reports `1222`, whose text says `time out` and so
+misses the `timeout` phrase. All were classed Fatal until 2026-12-22, and
+because a Fatal failure lets the batch continue (the table above), a failover of seconds
+would have moved every waiting message to the dead-letter queue. They say
+nothing about the message, so they are retried. `18456` (login) stays Fatal
+as the table says, matching upstream.
 
 §7.4 **Server messages are sanitised before they are logged, evented or
 dead-lettered.** SQL Server echoes parameter values into some messages;

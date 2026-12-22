@@ -28,11 +28,24 @@ use crate::trrr::TrrrRequest;
 /// Upstream `TRANSIENT_ERROR_CODES`, less `-2`: that is the ODBC client
 /// timeout, which here is our own [`tokio::time::timeout`] and is classified
 /// at the call site.
-const TRANSIENT_ERROR_CODES: [u32; 4] = [
+///
+/// The Azure SQL codes and `1222` are additions to upstream's list
+/// (`§7.3b`): each says the server could not serve *anyone* just then, which
+/// is no reason to dead-letter the message that happened to be waiting.
+const TRANSIENT_ERROR_CODES: [u32; 13] = [
     1205,  // deadlock victim
     233,   // connection initialisation error
     10054, // connection reset by peer
     10060, // connection timed out
+    1222,  // lock request time out period exceeded
+    40197, // Azure SQL: error processing the request (failover, upgrade)
+    40501, // Azure SQL: the service is busy
+    40613, // Azure SQL: the database is not currently available
+    10928, // Azure SQL: a resource limit was reached
+    10929, // Azure SQL: the minimum guarantee is exceeded, server too busy
+    49918, // Azure SQL: not enough resources to process the request
+    49919, // Azure SQL: too many create or update operations
+    49920, // Azure SQL: too many operations in progress
 ];
 
 /// Which way a failure goes (`§7.3`).
@@ -613,6 +626,47 @@ mod tests {
             "Communication link failure",
         ] {
             assert_eq!(classify(None, message), FailureKind::Transient, "{message}");
+        }
+    }
+
+    #[test]
+    fn an_unavailable_or_busy_server_is_transient() {
+        // `spec/10-senders.md` §7.3b. The texts are Azure SQL's documented
+        // ones, and none contains a phrase the text match would catch: the
+        // code alone has to decide, or a failover empties the queue into the
+        // dead-letter queue.
+        for (code, message) in [
+            (1222, "Lock request time out period exceeded."),
+            (
+                40197,
+                "The service has encountered an error processing your request.",
+            ),
+            (40501, "The service is currently busy."),
+            (
+                40613,
+                "Database 'DRS' on server 's' is not currently available.",
+            ),
+            (
+                10928,
+                "Resource ID : 1. The request limit for the database is 200.",
+            ),
+            (
+                10929,
+                "The server is currently too busy to support requests.",
+            ),
+            (49918, "Cannot process request. Not enough resources."),
+            (49919, "Cannot process create or update request."),
+            (
+                49920,
+                "Cannot process request. Too many operations in progress.",
+            ),
+        ] {
+            assert_eq!(classify(None, message), FailureKind::Fatal, "{message}");
+            assert_eq!(
+                classify(Some(code), message),
+                FailureKind::Transient,
+                "{code}"
+            );
         }
     }
 
