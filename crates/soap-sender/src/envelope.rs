@@ -182,6 +182,9 @@ pub fn escape(text: &str) -> String {
 /// // A minimal 200 with nothing in it — §4.4.1, and deliberate.
 /// assert!(evaluate(200, "").is_accepted());
 ///
+/// // A 200 from something that is not the endpoint — §4.4.1b.
+/// assert!(!evaluate(200, "<html><body>Sign in</body></html>").is_accepted());
+///
 /// // A fault, whatever the status.
 /// assert!(!evaluate(200, "<Envelope><Fault/></Envelope>").is_accepted());
 ///
@@ -190,65 +193,43 @@ pub fn escape(text: &str) -> String {
 /// ```
 #[must_use]
 pub fn evaluate(status: u16, body: &str) -> Verdict {
-    evaluate_with_parse_flag(status, body).0
-}
-
-/// Evaluate the response and report whether an HTTP 200/202 non-fault body was
-/// unparseable as XML (so callers can emit a structural warning per §4.4).
-pub(crate) fn evaluate_with_parse_flag(status: u16, body: &str) -> (Verdict, bool) {
     // Row 1 — never echo raw response body (`spec/index.md` §0.8, `§4.4.2`).
     if !OK_STATUSES.contains(&status) {
-        return (
-            Verdict::Rejected {
-                reason: format!("the endpoint answered HTTP {status}"),
-                acknowledgement: format!("HTTP {status} ({} bytes)", body.len()),
-            },
-            false,
-        );
+        return Verdict::Rejected {
+            reason: format!("the endpoint answered HTTP {status}"),
+            acknowledgement: format!("HTTP {status} ({} bytes)", body.len()),
+        };
     }
 
     // Row 2 — checked before XML parsing, and independent of status (§4.4.1).
     if body.contains("Fault") {
-        return (
-            Verdict::Rejected {
-                reason: "the response carries a SOAP fault".to_string(),
-                acknowledgement: format!("SOAP Fault ({} bytes)", body.len()),
-            },
-            false,
-        );
+        return Verdict::Rejected {
+            reason: "the response carries a SOAP fault".to_string(),
+            acknowledgement: format!("SOAP Fault ({} bytes)", body.len()),
+        };
     }
 
-    // Rows 3, 4 and 5.
-    match status_element(body) {
-        StatusParse::Found(value) if ACCEPTED.contains(&value.as_str()) => (
-            Verdict::Accepted {
-                acknowledgement: value,
-            },
-            false,
-        ),
-        StatusParse::Found(value) => {
+    // Rows 3 to 7.
+    match read_body(body) {
+        Body::Status(value) if ACCEPTED.contains(&value.as_str()) => Verdict::Accepted {
+            acknowledgement: value,
+        },
+        Body::Status(value) => {
             let safe_value = sanitise_status_token(&value);
-            (
-                Verdict::Rejected {
-                    reason: format!("the endpoint answered Status {safe_value}"),
-                    acknowledgement: safe_value,
-                },
-                false,
-            )
+            Verdict::Rejected {
+                reason: format!("the endpoint answered Status {safe_value}"),
+                acknowledgement: safe_value,
+            }
         }
-        // Row 6 — a minimal 200 with an empty or status-less body is a success.
-        StatusParse::Missing => (
-            Verdict::Accepted {
-                acknowledgement: format!("HTTP {status}"),
-            },
-            false,
-        ),
-        StatusParse::InvalidXml => (
-            Verdict::Accepted {
-                acknowledgement: format!("HTTP {status}"),
-            },
-            true,
-        ),
+        Body::Empty | Body::Envelope => Verdict::Accepted {
+            acknowledgement: format!("HTTP {status}"),
+        },
+        // §4.4.1b — a proxy's page or a sign-in form also answers 200, and
+        // nothing in it says the endpoint saw the message.
+        Body::NotSoap => Verdict::Rejected {
+            reason: "the response is not a SOAP envelope".to_string(),
+            acknowledgement: format!("HTTP {status}, not SOAP ({} bytes)", body.len()),
+        },
     }
 }
 
@@ -273,34 +254,48 @@ fn sanitise_status_token(raw: &str) -> String {
     }
 }
 
-/// Result of extracting the first `<Status>` element via XML parsing.
-enum StatusParse {
-    /// A `<Status>` element was found with its trimmed text content.
-    Found(String),
-    /// Well-formed XML with no `<Status>` element.
-    Missing,
-    /// The body was not well-formed XML.
-    InvalidXml,
+/// What a 200 or 202 without a fault carried (`spec/10-senders.md` §4.4).
+enum Body {
+    /// Nothing but white space.
+    Empty,
+    /// A `<Status>` element, with its trimmed text content.
+    Status(String),
+    /// A SOAP envelope with no `<Status>` element.
+    Envelope,
+    /// Anything else: not well-formed XML, or some other document.
+    NotSoap,
 }
 
-/// Parse the XML document and extract the text of the first element whose
-/// local name is `Status` (`spec/08-hl7-soap-server.md` §3.2).
-fn status_element(body: &str) -> StatusParse {
+/// Read the body: the text of the first element whose local name is `Status`
+/// (`spec/08-hl7-soap-server.md` §3.2), or else what kind of body it is.
+fn read_body(body: &str) -> Body {
+    // White space before an XML declaration makes a document ill-formed, and
+    // is no reason to refuse one that is otherwise an answer.
+    let body = body.trim();
+    if body.is_empty() {
+        return Body::Empty;
+    }
     let Ok(document) = roxmltree::Document::parse(body) else {
-        return StatusParse::InvalidXml;
+        return Body::NotSoap;
     };
     let Some(node) = document
         .descendants()
         .find(|n| n.is_element() && n.tag_name().name() == "Status")
     else {
-        return StatusParse::Missing;
+        // By local name, as everywhere: SOAP 1.1, SOAP 1.2 and WIS each use
+        // their own namespace for it.
+        return if document.root_element().tag_name().name() == "Envelope" {
+            Body::Envelope
+        } else {
+            Body::NotSoap
+        };
     };
     let text: String = node
         .children()
         .filter(roxmltree::Node::is_text)
         .filter_map(|c| c.text())
         .collect();
-    StatusParse::Found(text.trim().to_string())
+    Body::Status(text.trim().to_string())
 }
 
 #[cfg(test)]
@@ -457,9 +452,45 @@ mod tests {
             );
         }
 
-        // Row 6: no fault, no status element.
-        assert!(evaluate(200, "").is_accepted());
-        assert!(evaluate(202, "<Envelope><Body/></Envelope>").is_accepted());
+        // Rows 5 and 6: nothing at all, or an envelope with no status element.
+        for body in ["", " \r\n", "<Envelope><Body/></Envelope>"] {
+            assert!(evaluate(200, body).is_accepted(), "{body:?}");
+            assert!(evaluate(202, body).is_accepted(), "{body:?}");
+        }
+    }
+
+    #[test]
+    fn a_body_that_is_not_soap_is_not_a_delivery() {
+        // Row 7, `spec/10-senders.md` §4.4.1b. All of these completed the
+        // message until 2026-12-22, though nothing says the endpoint saw it.
+        for body in [
+            "<!DOCTYPE html><html><body>Sign in</body></html>",
+            "<html><body>Sign in</body></html>",
+            "<html><body><br>Sign in",
+            "OK",
+            r#"{"result":"ok"}"#,
+            "<Response/>",
+            // Cut short, so whatever status it carried is unknown.
+            "<Envelope><Body><Status>AE</Sta",
+        ] {
+            for status in OK_STATUSES {
+                let verdict = evaluate(status, body);
+                assert!(!verdict.is_accepted(), "{status} {body}");
+                assert_eq!(
+                    verdict.acknowledgement(),
+                    format!("HTTP {status}, not SOAP ({} bytes)", body.len())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn white_space_before_the_declaration_does_not_hide_the_status() {
+        let with = |code: &str| {
+            format!("\r\n<?xml version=\"1.0\"?><Envelope><Status>{code}</Status></Envelope>\r\n")
+        };
+        assert_eq!(evaluate(200, &with("AA")).acknowledgement(), "AA");
+        assert_eq!(evaluate(200, &with("AE")).acknowledgement(), "AE");
     }
 
     #[test]
@@ -483,8 +514,13 @@ mod tests {
     }
 
     #[test]
-    fn an_unbound_namespace_prefix_is_not_valid_xml_so_status_falls_back_to_accepted() {
-        assert!(evaluate(200, "<tns:Status>AE</tns:Status>").is_accepted());
+    fn an_unbound_namespace_prefix_is_not_valid_xml_so_nothing_is_accepted() {
+        // §4.4.1b. It used to count as "no `Status`", which read this
+        // refusal as a success.
+        for code in ["AE", "AA"] {
+            let body = format!("<tns:Status>{code}</tns:Status>");
+            assert!(!evaluate(200, &body).is_accepted(), "{code}");
+        }
     }
 
     #[test]
@@ -492,8 +528,12 @@ mod tests {
         // `<OverallStatusCode>` is not `<Status>`, and reading it as one
         // would take a value from the wrong element.
         assert!(
-            evaluate(200, "<MessageStatusCode>AE</MessageStatusCode>").is_accepted(),
-            "no Status element, so §4.4's last row applies"
+            evaluate(
+                200,
+                "<Envelope><MessageStatusCode>AE</MessageStatusCode></Envelope>"
+            )
+            .is_accepted(),
+            "an envelope with no Status element"
         );
     }
 
@@ -520,13 +560,12 @@ mod tests {
         assert!(
             evaluate(
                 200,
-                r#"<Envelope><tns:Status id="1"><!-- c -->AA</tns:Status></Envelope>"#
+                r#"<Envelope xmlns:tns="urn:t"><tns:Status id="1"><!-- c -->AA</tns:Status></Envelope>"#
             )
             .is_accepted()
         );
-        // Malformed XML on 200 flags unparseable and falls through to success (§4.4).
-        let (verdict, unparseable) = evaluate_with_parse_flag(200, "not-xml-at-all");
-        assert!(verdict.is_accepted());
-        assert!(unparseable);
+        // Nor does a body that is not SOAP (§4.4.1b) reach the reason.
+        let other = evaluate(200, "<html>NEEDLE9999</html>");
+        assert!(!format!("{other:?}").contains("NEEDLE9999"), "{other:?}");
     }
 }

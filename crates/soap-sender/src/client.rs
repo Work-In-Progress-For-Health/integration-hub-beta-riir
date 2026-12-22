@@ -19,7 +19,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use crate::envelope::{Format, evaluate_with_parse_flag};
+use crate::envelope::{Format, evaluate};
 
 /// The content type §4.1 requires.
 pub const CONTENT_TYPE_VALUE: &str = "text/xml; charset=utf-8";
@@ -329,8 +329,8 @@ impl Delivery for SoapClient {
             Err(Attempt::Connection(reason)) => {
                 // §4.3 — a connection error fails immediately, without a
                 // retry. The endpoint is not there; trying again in the
-                // same millisecond will not change that, and Service Bus
-                // will redeliver with backoff.
+                // same millisecond will not change that, and the abandoned
+                // message is delivered again.
                 return Err(DeliveryError::Connection(format!(
                     "SOAP connection error: {reason}"
                 )));
@@ -360,15 +360,7 @@ impl Delivery for SoapClient {
 
 /// Evaluate a response, logging only structural detail (`§4.4.2`).
 fn read(status: u16, body: &str) -> Verdict {
-    let (verdict, unparseable) = evaluate_with_parse_flag(status, body);
-
-    if unparseable {
-        tracing::warn!(
-            status,
-            bytes = body.len(),
-            "SOAP response body is not well-formed XML; treating as accepted without Status element"
-        );
-    }
+    let verdict = evaluate(status, body);
 
     if !verdict.is_accepted() {
         tracing::warn!(

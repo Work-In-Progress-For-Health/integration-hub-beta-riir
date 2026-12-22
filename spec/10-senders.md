@@ -278,20 +278,31 @@ with `SOAP connection error: {e}`.
 | Body contains the substring `Fault` | failure — checked before parsing, and independent of status |
 | A `Status` element with text in `{AA, CA}` | success |
 | A `Status` element with any other text | failure |
-| Body is not parseable as XML | fall through to the next row, with a warning |
-| HTTP 200 or 202, no fault, no `Status` element | **success** |
+| Body is empty, or only white space | **success** |
+| Body is XML whose root element is an `Envelope`, with no `Status` element | **success** |
+| Any other body | failure (§4.4.1b) |
 
-§4.4.1 The last row is deliberate: some endpoints answer a minimal 200 with
-an empty body. It is also the reason the `Fault` substring check in row 2
+§4.4.1 The two success rows without a `Status` are deliberate: some endpoints
+answer a minimal 200 with an empty body. They are also the reason the `Fault` substring check in row 2
 exists at all — a fault must not slip through as "no status element".
 
 §4.4.1a **Checked arithmetic** (`rust-checked-arithmetic`): `soap-sender` denies
 `arithmetic_side_effects`, `as_conversions`, `indexing_slicing`, `string_slice`,
 `integer_division` and `unreachable`. `status_element` parses XML via
 `roxmltree` and reads the first element whose local name is `Status`
-(concatenating its text nodes across attributes and comments); an HTTP 200/202
-non-fault body that is not well-formed XML logs a structural warning with byte
-count and falls through to success (§4.4.1).
+(concatenating its text nodes across attributes and comments). White space
+around the document is ignored.
+
+§4.4.1b **A body that is not SOAP is not a delivery.** Deviation from the
+Python, which accepts any 200 or 202 that carries neither a fault nor a
+`Status`. A gateway's sign-in page, a proxy's error page or a truncated
+response all answer 200, and none says the endpoint saw the message; completing
+it would lose it (§1.1). Found 2026-12-22: an HTML page answered with 200
+completed the message. The root is matched by local name, because SOAP 1.1, 1.2
+and WIS (§4.6.2) use different namespaces. A `Status` element is still believed
+wherever it is, envelope or not, as in the Python. The failure is retried like
+any other in this table. *Unverified against production:* an endpoint that
+answers success with bare text or JSON would now have every message retried.
 
 §4.4.2 Failure acknowledgements and logs MUST NEVER include raw SOAP response
 bodies, `<faultstring>` text, or unrecognised `<Status>` text (`spec/index.md`

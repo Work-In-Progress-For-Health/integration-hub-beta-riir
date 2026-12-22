@@ -228,6 +228,18 @@ async fn a_minimal_empty_response_is_accepted() {
 }
 
 #[tokio::test]
+async fn a_page_that_is_not_soap_is_not_a_delivery() {
+    // §4.4.1b — a gateway's sign-in page answers 200 like anything else.
+    for body in ["<html><body>Sign in</body></html>", "OK"] {
+        let server = answering(200, body).await;
+        let mut client = client(&server, Duration::from_secs(5));
+
+        let verdict = client.deliver(MESSAGE).await.unwrap();
+        assert!(!verdict.is_accepted(), "{body}: {verdict:?}");
+    }
+}
+
+#[tokio::test]
 async fn the_envelope_that_goes_out_is_the_specified_one() {
     // §4.2 and §6.5 — asserted on what the endpoint actually received,
     // rather than on the wrapper in isolation.
