@@ -887,7 +887,15 @@ be badged with the pauses touching it. Times are stored as RFC 3339 in UTC.
 | `active` | started, and `end_at` is null or in the future |
 | `ended` | otherwise (including a pause cancelled after it began) |
 
-A pause with no readable `start_at` is `ended`. Cancelling an active pause
+A pause with no readable `start_at` is `ended`. **So is one whose stored
+`end_at` or `cancelled_at` is present and cannot be read**: it is not applied,
+its alarms keep firing, and the log names the pause. Absent and `null` still
+mean "until cancelled"; only a value that says something unreadable is
+damaged. Found by audit on 2026-12-22: `"end_at": "2026-01-01 02:00"` (no
+`T`, no zone) read as **no end**, so an `all` pause of two hours silenced every
+alarm in the estate for good. This is §10.2.6's direction, fail open.
+A damaged pause stays in the page's *recently ended* list and is never purged,
+since when it finished is not known. Cancelling an active pause
 sets `cancelled_at` **and** `end_at` to now, so it reads `ended` with a
 `cancelled_early` mark.
 

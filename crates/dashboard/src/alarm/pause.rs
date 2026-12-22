@@ -122,6 +122,10 @@ pub struct Pause {
     pub created_at: Option<OffsetDateTime>,
     /// When it was cancelled, if it was.
     pub cancelled_at: Option<OffsetDateTime>,
+    /// Whether a stored time is present and unreadable. Such a pause is not
+    /// applied (§10.2.3): read as "no end", a two-hour pause would silence
+    /// its alarms for good.
+    pub damaged: bool,
 }
 
 /// A pause's state at an instant (§10.2.3).
@@ -204,6 +208,12 @@ fn parse_time(value: Option<&Value>) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(value?.as_str()?, &Rfc3339).ok()
 }
 
+/// Whether a stored time says something that cannot be read. Absent and
+/// `null` say nothing, which is legitimate (§10.2.3).
+fn is_unreadable(value: Option<&Value>) -> bool {
+    value.is_some_and(|value| !value.is_null()) && parse_time(value).is_none()
+}
+
 impl Pause {
     /// Read a stored document. `None` when it has no `pause_id` — a
     /// document of some other kind in the partition is skipped, not
@@ -275,6 +285,9 @@ impl Pause {
             requested_by: text("requested_by"),
             created_at: parse_time(document.get("created_at")),
             cancelled_at: parse_time(document.get("cancelled_at")),
+            damaged: ["start_at", "end_at", "cancelled_at"]
+                .iter()
+                .any(|name| is_unreadable(document.get(name))),
         })
     }
 
@@ -318,7 +331,7 @@ impl Pause {
 /// A pause's status at `now` (§10.2.3).
 #[must_use]
 pub fn status(pause: &Pause, now: OffsetDateTime) -> PauseStatus {
-    let Some(start) = pause.start_at else {
+    let Some(start) = pause.start_at.filter(|_| !pause.damaged) else {
         return PauseStatus::Ended;
     };
     if pause
@@ -530,7 +543,7 @@ pub fn to_view(pause: &Pause, now: OffsetDateTime) -> PauseView {
         end_at: pause.end_at.and_then(rfc3339),
         start_display: pause.start_at.and_then(format_london),
         end_display: pause.end_at.and_then(format_london),
-        indefinite: pause.end_at.is_none(),
+        indefinite: pause.end_at.is_none() && !pause.damaged,
         reason: pause.reason.clone(),
         requested_by: pause.requested_by.clone(),
         created_display: pause.created_at.and_then(format_london),
@@ -864,6 +877,7 @@ pub fn build(
         requested_by,
         created_at: Some(now),
         cancelled_at: None,
+        damaged: false,
     })
 }
 
@@ -874,12 +888,23 @@ pub fn build(
 /// [`StoreError`] — **not** an empty list (§10.1.4). The evaluator turns it
 /// into "no pauses" itself (§10.2.6); a write path must not.
 pub async fn list<S: AlarmStore>(store: &S) -> Result<Vec<Pause>, StoreError> {
-    Ok(store
+    let pauses: Vec<Pause> = store
         .documents(PARTITION)
         .await?
         .iter()
         .filter_map(Pause::from_document)
-        .collect())
+        .collect();
+
+    // §10.2.3 — an operator who set a pause that is not being honoured has
+    // to be able to find out why.
+    for pause in pauses.iter().filter(|pause| pause.damaged) {
+        tracing::warn!(
+            pause_id = %pause.pause_id,
+            "an alarm pause holds a time that cannot be read, so it is not applied"
+        );
+    }
+
+    Ok(pauses)
 }
 
 /// A store failure as the refusal the caller sees; the cause is logged, not shown.
@@ -1059,7 +1084,42 @@ mod tests {
             requested_by: "o".to_string(),
             created_at: Some(start),
             cancelled_at: None,
+            damaged: false,
         }
+    }
+
+    /// `spec/15-dashboard.md` §10.2.3: a time that is there and cannot be
+    /// read must not turn a two-hour pause into an endless one.
+    #[test]
+    fn a_pause_with_an_unreadable_time_is_not_applied() {
+        let document = |field: &str, value: Value| {
+            let mut document = pause(Scope::All, NOW - Duration::hours(1), None).to_document();
+            document[field] = value;
+            document
+        };
+        let read = |document: &Value| Pause::from_document(document).unwrap();
+
+        for (field, value) in [
+            ("end_at", serde_json::json!("2026-01-01 02:00")),
+            ("end_at", serde_json::json!("")),
+            ("end_at", serde_json::json!(1_767_225_600)),
+            ("cancelled_at", serde_json::json!("yesterday")),
+        ] {
+            let damaged = read(&document(field, value.clone()));
+            assert_eq!(
+                status(&damaged, NOW),
+                PauseStatus::Ended,
+                "{field} = {value}"
+            );
+            let pauses = [damaged];
+            assert!(active_for(&pauses, "alarm1", "r", "phw-to-mpi", NOW).is_none());
+            assert_eq!(group_for_display(&pauses, NOW).recent.len(), 1, "shown");
+            assert!(!to_view(&pauses[0], NOW).indefinite);
+        }
+
+        // Null is how "until cancelled" is stored, and still applies.
+        let indefinite = read(&document("end_at", Value::Null));
+        assert_eq!(status(&indefinite, NOW), PauseStatus::Active);
     }
 
     #[test]

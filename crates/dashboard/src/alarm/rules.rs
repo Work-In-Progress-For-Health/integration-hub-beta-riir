@@ -659,6 +659,7 @@ mod tests {
             requested_by: "ops".to_string(),
             created_at: Some(start),
             cancelled_at: None,
+            damaged: false,
         }
     }
 
