@@ -12,7 +12,10 @@ pub const EXPLICIT_NULL: &str = "\"\"";
 /// The marker PHW sends when a death record is being withdrawn.
 pub const RESURRECTED: &str = "RESURREC";
 
-/// Normalise a timestamp to HL7's `YYYYMMDDHHMMSS` (§3.4).
+/// Normalise the timestamp at `path` to HL7's `YYYYMMDDHHMMSS` (§3.4).
+///
+/// `path` is only for the error, which names the field and never the value
+/// (`spec/index.md` §0.8).
 ///
 /// # Errors
 ///
@@ -26,15 +29,15 @@ pub const RESURRECTED: &str = "RESURREC";
 /// use hl7_phw_transformer::datetime::normalise;
 ///
 /// // Already HL7: returned unchanged.
-/// assert_eq!(normalise("20250505232332")?, "20250505232332");
+/// assert_eq!(normalise("MSH-7.1", "20250505232332")?, "20250505232332");
 ///
 /// // PHW's own form, which is what makes this transformer necessary.
-/// assert_eq!(normalise("2025-05-05 23:23:32")?, "20250505232332");
+/// assert_eq!(normalise("MSH-7.1", "2025-05-05 23:23:32")?, "20250505232332");
 ///
-/// assert!(normalise("05/05/2025").is_err());
+/// assert!(normalise("MSH-7.1", "05/05/2025").is_err());
 /// # Ok::<(), ihb_transformer::TransformError>(())
 /// ```
-pub fn normalise(value: &str) -> Result<String, TransformError> {
+pub fn normalise(path: &str, value: &str) -> Result<String, TransformError> {
     // Step 1 — already `%Y%m%d%H%M%S`. Checked by shape and by parsing,
     // because 14 digits is not enough: `20251345000000` has the right
     // shape and is not a date.
@@ -49,7 +52,7 @@ pub fn normalise(value: &str) -> Result<String, TransformError> {
 
     // Step 3.
     Err(TransformError::Datetime(format!(
-        "time data '{value}' does not match format '%Y-%m-%d %H:%M:%S'"
+        "time data in {path} does not match format '%Y-%m-%d %H:%M:%S'"
     )))
 }
 
@@ -174,15 +177,21 @@ mod tests {
     fn an_hl7_timestamp_passes_through_unchanged() {
         // spec/09-transformers.md §3.4 step 1.
         for value in ["20250505232332", "19991231235959", "20240229000000"] {
-            assert_eq!(normalise(value).unwrap(), value);
+            assert_eq!(normalise("MSH-7.1", value).unwrap(), value);
         }
     }
 
     #[test]
     fn phws_spaced_form_is_converted() {
         // §3.4 step 2 — the reason this transformer exists.
-        assert_eq!(normalise("2025-05-05 23:23:32").unwrap(), "20250505232332");
-        assert_eq!(normalise("1999-01-01 00:00:00").unwrap(), "19990101000000");
+        assert_eq!(
+            normalise("MSH-7.1", "2025-05-05 23:23:32").unwrap(),
+            "20250505232332"
+        );
+        assert_eq!(
+            normalise("MSH-7.1", "1999-01-01 00:00:00").unwrap(),
+            "19990101000000"
+        );
     }
 
     #[test]
@@ -198,7 +207,10 @@ mod tests {
             "2025050523233",
             "202505052323321",
         ] {
-            assert!(normalise(value).is_err(), "{value:?} should not parse");
+            assert!(
+                normalise("MSH-7.1", value).is_err(),
+                "{value:?} should not parse"
+            );
         }
     }
 
@@ -208,14 +220,20 @@ mod tests {
         // to MPI would put a timestamp in the record that no reader can
         // interpret.
         for value in ["20251345000000", "20250230000000", "20250505250000"] {
-            assert!(normalise(value).is_err(), "{value:?} should not parse");
+            assert!(
+                normalise("MSH-7.1", value).is_err(),
+                "{value:?} should not parse"
+            );
         }
     }
 
     #[test]
     fn a_leap_second_is_accepted() {
         // HL7 permits :60, and refusing one would drop a real message.
-        assert_eq!(normalise("20161231235960").unwrap(), "20161231235960");
+        assert_eq!(
+            normalise("MSH-7.1", "20161231235960").unwrap(),
+            "20161231235960"
+        );
     }
 
     #[test]

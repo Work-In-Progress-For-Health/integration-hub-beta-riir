@@ -68,21 +68,43 @@ fn every_message_transforms_exactly_as_the_python_did() {
 }
 
 #[test]
-fn every_audit_text_matches_the_pythons() {
-    // spec/09-transformers.md §3.5. The audit text is what tells an
-    // operator that the message MPI received is not the one PHW sent, so
-    // it is compared as carefully as the message.
-    for (name, input, _, expected) in cases() {
+fn every_audit_text_reports_what_the_python_reported_without_the_dates() {
+    // spec/09-transformers.md §3.5.2. The Python's text quotes the message
+    // time and the date of death, so this is a recorded deviation rather than
+    // a byte-for-byte match: the same transformations must be reported, for
+    // the same fields and with the same verdict, and no value may appear.
+    use ihb_transformer::Transformer;
+
+    for (name, input, _, theirs) in cases() {
         let message = ihb_validation::parse(&input).unwrap();
-        let (_, applied) = Phw::default().transform_reporting(&message).unwrap();
+        let mut phw = Phw::default();
+        phw.transform(&message).unwrap();
+        let ours = phw.processed_audit_text(&message);
 
-        let ours = applied.audit_text().unwrap_or_else(|| {
-            // The default of §1.5, which the corpus records when neither
-            // transformation ran.
-            use ihb_transformer::Transformer;
-            Phw::default().processed_audit_text(&message)
-        });
-
-        assert_eq!(ours, expected, "{name}");
+        let Some(details) = theirs.strip_prefix("HL7 transformations applied: ") else {
+            assert_eq!(ours, theirs, "{name}: §1.5's default is unchanged");
+            continue;
+        };
+        let expected: Vec<String> = details
+            .split("; ")
+            .map(|detail| {
+                let (what, values) = detail.split_once(" transformed from ").unwrap();
+                let (from, to) = values.split_once(" to ").unwrap();
+                let field = if what == "DateTime" {
+                    "MSH-7.1"
+                } else {
+                    "PID-29.1"
+                };
+                let verdict = if from == to { "unchanged" } else { "changed" };
+                assert!(!ours.contains(from), "{name}: the source value leaked");
+                assert!(!ours.contains(to), "{name}: the new value leaked");
+                format!("{what} transformed ({field} {verdict})")
+            })
+            .collect();
+        assert_eq!(
+            ours,
+            format!("HL7 transformations applied: {}", expected.join("; ")),
+            "{name}"
+        );
     }
 }

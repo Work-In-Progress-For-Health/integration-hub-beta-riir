@@ -295,7 +295,9 @@ Present only when the source has a `PID` segment.
 2. Otherwise parse it as `%Y-%m-%d %H:%M:%S` and re-format as
    `%Y%m%d%H%M%S`.
 3. If neither parses, the transform **fails** — this is the `ValueError`
-   the Python raises, and it surfaces as §1.6's transform error.
+   the Python raises, and it surfaces as §1.6's transform error. The text is
+   `time data in MSH-7.1 does not match format '%Y-%m-%d %H:%M:%S'`: it names
+   the field and not the value the Python quotes (§3.5.2).
 
 ### §3.5 Audit text
 
@@ -304,15 +306,26 @@ transformation ran, the processed audit text is
 `HL7 transformations applied: {details}` where `{details}` joins with
 `"; "`:
 
-- `DateTime transformed from {a} to {b}`
-- `Date of death transformed from {a} to {b}`
+- `DateTime transformed (MSH-7.1 {changed|unchanged})`
+- `Date of death transformed (PID-29.1 {changed|unchanged})`
 
-When neither ran, the default of §1.5 is used.
+`unchanged` means the rule ran and the value was already in the form MPI
+takes. When neither ran, the default of §1.5 is used.
 
 §3.5.1 The Python stores these on the transformer instance between
 `transform_message` and `get_processed_audit_text`. The Rust MUST return
 them from `transform` instead, so the runtime is not carrying per-message
 state on a shared object.
+
+§3.5.2 **The text names the field and never the value.** This is a
+**deviation**: the Python writes `transformed from {a} to {b}`, with both
+values. The text goes to the event log and the event store, and
+[`index.md`](index.md) §0.8 lets no field value reach either; `PID-29` is a
+patient's date of death, and it was written on every message that carried one,
+changed or not. The type that carries the outcome holds no value, so a later
+change of wording cannot bring one back. A saved search on `HL7
+transformations applied`, `DateTime transformed` or `Date of death
+transformed` still matches. Found by audit, 2026-12-22.
 
 ### §3.6 Date of death
 
@@ -752,6 +765,16 @@ Python's output.
 unset and clears `PID-8`'s copy, each failure of §5.10.3, the request URL and
 encoding of §5.10.4, the retry and status handling of §5.10.5 against a local
 listener, and `MessageType` on the way out.
+
+§6.6b **The audit text of §3.5 is not compared byte for byte**, because
+§3.5.2 deviates. The corpus keeps the Python's captured text; the test asserts
+that the same transformations are reported for the same fields with the same
+verdict, and that neither value appears.
+
+§6.6c Unit: §2.2.2e, §2.2.2f, §2.2.3 (including `IN1`/`IN2` order), §2.2.4 in
+each transformer that refuses, §5.3.2b and §5.6.2; and, per
+[`index.md`](index.md) §0.8.4, that no date reaches the text of §3.4, §3.5 or
+§5.6.
 
 §6.7 Integration: the runtime of §1, asserting that the outgoing message
 carries the incoming application properties unchanged (§1.3.1), and that a

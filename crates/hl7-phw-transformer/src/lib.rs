@@ -31,7 +31,9 @@
 pub mod datetime;
 
 use hl7_2::Message;
-use ihb_fields::{copy, copy_range, read, set};
+use ihb_fields::{
+    MULTIPLE_PATIENT_GROUPS, copy, copy_range, copy_segment, has_multiple_patient_groups, read, set,
+};
 use ihb_transformer::{TransformError, Transformer};
 
 use crate::datetime::{date_of_death, normalise};
@@ -42,16 +44,36 @@ use crate::datetime::{date_of_death, normalise};
 /// Also the order of the output's first three segments (see `skeleton`).
 const HANDLED: [&str; 3] = ["MSH", "EVN", "PID"];
 
-/// A timestamp that was rewritten, for the audit text of §3.5.
+/// What a timestamp's rule did to it, for the audit text of §3.5.
 ///
-/// Holds timestamps only (message time, date of death), never a name or
-/// identifier, so the audit text built from it is safe to log.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Rewritten {
-    /// The value as it arrived, kept verbatim for the audit text.
-    pub from: String,
-    /// The value as it was forwarded to MPI.
-    pub to: String,
+/// Deliberately **not** the values: this type is what the audit text is built
+/// from, and a date of death is patient data (`spec/index.md` §0.8). Holding
+/// only the outcome means no later wording can leak one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The value forwarded to MPI differs from the one that arrived.
+    Changed,
+    /// The rule ran and the value was already in the form MPI takes.
+    Unchanged,
+}
+
+impl Outcome {
+    /// The outcome of a rule that turned `from` into `to`.
+    fn of(from: &str, to: &str) -> Self {
+        if from == to {
+            Self::Unchanged
+        } else {
+            Self::Changed
+        }
+    }
+
+    /// The word used in the audit text (§3.5).
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Changed => "changed",
+            Self::Unchanged => "unchanged",
+        }
+    }
 }
 
 /// What §3.4 and §3.6 changed, if anything.
@@ -64,9 +86,9 @@ pub struct Rewritten {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Applied {
     /// `MSH-7.1`, per §3.4; `None` when it was absent in the source.
-    pub datetime: Option<Rewritten>,
+    pub datetime: Option<Outcome>,
     /// `PID-29.1`, per §3.6; `None` when the source was blank.
-    pub date_of_death: Option<Rewritten>,
+    pub date_of_death: Option<Outcome>,
 }
 
 impl Applied {
@@ -80,7 +102,8 @@ impl Applied {
     /// The audit text of §3.5, or `None` when neither ran.
     ///
     /// Details are joined by `"; "`, message time first, then date of death.
-    /// Operators match on this wording.
+    /// It names the field and whether it changed, never the value (§3.5.2):
+    /// the text goes to the event log.
     #[must_use]
     pub fn audit_text(&self) -> Option<String> {
         if !self.any() {
@@ -88,11 +111,17 @@ impl Applied {
         }
 
         let mut details = Vec::new();
-        if let Some(Rewritten { from, to }) = &self.datetime {
-            details.push(format!("DateTime transformed from {from} to {to}"));
+        if let Some(outcome) = self.datetime {
+            details.push(format!(
+                "DateTime transformed (MSH-7.1 {})",
+                outcome.as_str()
+            ));
         }
-        if let Some(Rewritten { from, to }) = &self.date_of_death {
-            details.push(format!("Date of death transformed from {from} to {to}"));
+        if let Some(outcome) = self.date_of_death {
+            details.push(format!(
+                "Date of death transformed (PID-29.1 {})",
+                outcome.as_str()
+            ));
         }
 
         Some(format!(
@@ -122,11 +151,11 @@ impl Applied {
 /// // §3.4 — the space-separated timestamp is normalised.
 /// assert_eq!(ihb_fields::read(&out, "MSH-7.1"), "20250505232332");
 ///
-/// // §3.5 — and the change is reported.
+/// // §3.5 — and the change is reported, without the timestamp.
 /// assert_eq!(
 ///     phw.processed_audit_text(&message),
 ///     "HL7 transformations applied: \
-///      DateTime transformed from 2025-05-05 23:23:32 to 20250505232332"
+///      DateTime transformed (MSH-7.1 changed)"
 /// );
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -150,12 +179,21 @@ impl Phw {
     ///
     /// # Errors
     ///
-    /// [`TransformError`] when `MSH-7.1` does not parse (§3.4 step 3), or a
-    /// field cannot be written.
+    /// [`TransformError`] when the message is about more than one patient
+    /// (§2.2.4), when `MSH-7.1` does not parse (§3.4 step 3), or when a field
+    /// cannot be written.
     pub fn transform_reporting(
         &self,
         message: &Message,
     ) -> Result<(Message, Applied), TransformError> {
+        // §2.2.4 — §3.3 maps *the* `PID`. A second would be dropped while its
+        // `MRG` was still forwarded.
+        if has_multiple_patient_groups(message) {
+            return Err(TransformError::Rejected(
+                MULTIPLE_PATIENT_GROUPS.to_string(),
+            ));
+        }
+
         // A skeleton to build into, carrying the segments §3 says the
         // output has, in the order it says. `hl7apy` builds a message by
         // adding segments as each mapper runs; `hl7-2` writes into a
@@ -179,12 +217,9 @@ impl Phw {
         // exclusion is kept so the two produce the same message.
         let source_datetime = read(message, "MSH-7.1");
         if !source_datetime.is_empty() {
-            let normalised = normalise(&source_datetime)?;
+            let normalised = normalise("MSH-7.1", &source_datetime)?;
             set(&mut out, "MSH-7.1", &normalised)?;
-            applied.datetime = Some(Rewritten {
-                from: source_datetime,
-                to: normalised,
-            });
+            applied.datetime = Some(Outcome::of(&source_datetime, &normalised));
         }
 
         copy_range(message, &mut out, "MSH", 8, 21)?;
@@ -196,9 +231,8 @@ impl Phw {
         let _ = copy(message, &mut out, "MSH-12[1]");
 
         // ---- §3.2 EVN ------------------------------------------------
-        if has_segment(message, "EVN") {
-            copy_segment(message, &mut out, "EVN")?;
-        }
+        // A no-op when the source has no `EVN`.
+        copy_segment(message, &mut out, "EVN", 1);
 
         // ---- §3.3 PID ------------------------------------------------
         if has_segment(message, "PID") {
@@ -212,10 +246,7 @@ impl Phw {
             if !source_death.trim().is_empty() {
                 let mapped = date_of_death(&source_death);
                 set(&mut out, "PID-29.1", &mapped)?;
-                applied.date_of_death = Some(Rewritten {
-                    from: source_death,
-                    to: mapped,
-                });
+                applied.date_of_death = Some(Outcome::of(&source_death, &mapped));
             }
 
             copy_range(message, &mut out, "PID", 30, 39)?;
@@ -298,28 +329,6 @@ fn has_segment(message: &Message, name: &str) -> bool {
     message.segments().any(|segment| segment.name == name)
 }
 
-/// How many fields a segment carries, or `0` when it is absent.
-fn field_count(message: &Message, name: &str) -> usize {
-    message
-        .segments()
-        .find(|segment| segment.name == name)
-        .map_or(0, |segment| segment.fields.len())
-}
-
-/// Copy a whole segment, field by field.
-///
-/// `ihb_fields::copy` addresses a field; a whole segment is every field it
-/// has. The count comes from the source, so a segment with three fields
-/// copies three and does not invent trailing empties — which is what
-/// `spec/09-transformers.md` §2.1's "only when the source value is
-/// non-empty" amounts to at segment scale.
-fn copy_segment(source: &Message, target: &mut Message, name: &str) -> Result<(), TransformError> {
-    for index in 1..=field_count(source, name) {
-        copy(source, target, &format!("{name}-{index}"))?;
-    }
-    Ok(())
-}
-
 /// Copy every segment this transformer does not map by name, in source
 /// order. Each occurrence of a repeating segment (e.g. `AL1`, `OBX`, `NK1`)
 /// is written to its corresponding occurrence in `target`.
@@ -335,23 +344,83 @@ fn copy_other_segments(source: &Message, target: &mut Message) {
             continue;
         };
         *count = occurrence;
-
-        let mut fields = segment.fields.clone();
-        while fields
-            .last()
-            .is_some_and(|field| field.repetitions.is_empty())
-        {
-            fields.pop();
-        }
-        if let Some(target_segment) = target.raw_mut().segment_at_mut(&segment.name, occurrence) {
-            target_segment.fields = fields;
-        }
+        copy_segment(source, target, &segment.name, occurrence);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn more_than_one_patient_is_refused_without_naming_either() {
+        // spec/09-transformers.md §2.2.4 — the second `PID` used to be dropped
+        // while both `MRG` segments were forwarded.
+        let er7 = "MSH|^~\\&|252|252|100|100|20250505232332||ADT^A40^ADT_A39|M1|P|2.5\r\
+                   EVN||20250505232332\r\
+                   PID|1||AAA111^^^252^PI||ALPHA^ANN\rMRG|OLDA^^^252^PI\r\
+                   PID|2||BBB222^^^252^PI||BRAVO^BOB\rMRG|OLDB^^^252^PI";
+        let error = Phw::default()
+            .transform_reporting(&ihb_validation::parse(er7).unwrap())
+            .unwrap_err();
+        assert_eq!(
+            error,
+            TransformError::Rejected("Multiple patient groups are not supported".to_string())
+        );
+
+        // One patient and one `MRG` is an ordinary merge.
+        let one = er7.split("\rPID|2").next().unwrap();
+        let (out, _) = Phw::default()
+            .transform_reporting(&ihb_validation::parse(one).unwrap())
+            .unwrap();
+        assert!(out.to_er7().contains("MRG|OLDA"), "{}", out.to_er7());
+    }
+
+    #[test]
+    fn neither_the_audit_text_nor_an_error_carries_a_date() {
+        // spec/09-transformers.md §3.5.2 and spec/index.md §0.8.4.
+        let good = "MSH|^~\\&|252|252|100|100|2025-05-05 23:23:32||ADT^A31^ADT_A05|M1|P|2.5\r\
+                    EVN||20250505232332\r\
+                    PID|1||P1||||||||||||||||||||||||||2024-02-03";
+        let mut phw = Phw::default();
+        let message = ihb_validation::parse(good).unwrap();
+        phw.transform(&message).unwrap();
+        assert_eq!(
+            phw.processed_audit_text(&message),
+            "HL7 transformations applied: DateTime transformed (MSH-7.1 changed); \
+             Date of death transformed (PID-29.1 unchanged)"
+        );
+
+        let bad = good.replace("2025-05-05 23:23:32", "05/05/2025");
+        let error = Phw::default()
+            .transform_reporting(&ihb_validation::parse(&bad).unwrap())
+            .unwrap_err();
+        assert!(error.to_string().contains("MSH-7.1"), "{error}");
+        assert!(!format!("{error} {error:?}").contains("05/05/2025"));
+    }
+
+    #[test]
+    fn a_sender_with_other_delimiters_keeps_its_field_boundaries() {
+        // spec/09-transformers.md §2.2.2f — `|` is data to this sender. Copied
+        // raw under our header it split `PID-5` in two and moved every later
+        // field along by one.
+        let er7 = "MSH$%~\\&$252$252$100$100$20250505232332$$ADT%A28%ADT_A05$M1$P$2.5\r\
+                   EVN$$20250505232332\r\
+                   PID$1$$P1%%%252%PI$$O|BRIEN%ANN&X$$19990101$F\r\
+                   AL1$1$DA$%A|B";
+        let (out, _) = Phw::default()
+            .transform_reporting(&ihb_validation::parse(er7).unwrap())
+            .unwrap();
+
+        // Read back from the wire, which is where the loss showed.
+        let wire = ihb_validation::parse(&out.to_er7()).unwrap();
+        assert_eq!(read(&wire, "PID-5.1"), "O|BRIEN");
+        assert_eq!(read(&wire, "PID-5.2.2"), "X");
+        assert_eq!(read(&wire, "PID-7"), "19990101");
+        assert_eq!(read(&wire, "PID-8"), "F");
+        assert_eq!(read(&wire, "PID-3.4"), "252");
+        assert_eq!(read(&wire, "AL1-3.2"), "A|B");
+    }
 
     #[test]
     fn repeating_non_handled_segments_keep_every_occurrence() {
@@ -376,11 +445,12 @@ mod tests {
                    PID|1||P1||||||||||||||||||||||||||\"\"";
         let message = ihb_validation::parse(er7).unwrap();
         let (out, applied) = Phw::default().transform_reporting(&message).unwrap();
-        assert_eq!(
-            applied.date_of_death.as_ref().map(|r| r.to.as_str()),
-            Some("\"\"")
+        assert_eq!(applied.date_of_death, Some(Outcome::Unchanged));
+        assert!(
+            ihb_fields::is_explicit_null(&out, "PID-29.1"),
+            "{}",
+            out.to_er7()
         );
-        assert!(out.to_er7().contains("|\"\""), "{}", out.to_er7());
     }
 
     #[test]
