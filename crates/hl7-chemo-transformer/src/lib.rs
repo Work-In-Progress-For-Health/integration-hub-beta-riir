@@ -38,7 +38,10 @@
 //! patient identifier routed into MPI is worse than a missing one.
 
 use hl7_2::Message;
-use ihb_fields::{copy, copy_range, read, set, trim_trailing_separators};
+use ihb_fields::{
+    MULTIPLE_PATIENT_GROUPS, copy, copy_range, copy_segment, has_multiple_patient_groups,
+    listed_segments, read, segment_count, set, trim_trailing_separators,
+};
 use ihb_transformer::{TransformError, Transformer};
 
 /// `msh3` to the prefix `PID-3[2].1` carries
@@ -100,38 +103,46 @@ impl Chemo {
     ///
     /// # Errors
     ///
-    /// [`TransformError::Parse`] if the skeleton cannot be parsed, or
+    /// [`TransformError::Rejected`] for a message about more than one patient
+    /// (§2.2.4), [`TransformError::Parse`] if the skeleton cannot be parsed, or
     /// [`TransformError`] when a mapped field cannot be written. A failure
     /// copying a [`NON_SPECIFIC`] segment is *not* an error (§4.6.1).
     /// Messages in the error carry paths, never field values.
     pub fn map(&self, message: &Message) -> Result<Message, TransformError> {
+        // §2.2.4 — §4.3 maps *the* `PID`; a second would be dropped.
+        if has_multiple_patient_groups(message) {
+            return Err(TransformError::Rejected(
+                MULTIPLE_PATIENT_GROUPS.to_string(),
+            ));
+        }
+
         let mut out = ihb_validation::parse(&skeleton(message))
             .map_err(|error| TransformError::Parse(error.to_string()))?;
 
         map_msh(message, &mut out)?;
 
-        if has(message, "EVN") {
-            copy_segment(message, &mut out, "EVN")?;
-        }
+        // A no-op when the source has no `EVN`.
+        copy_segment(message, &mut out, "EVN", 1);
         if has(message, "PID") {
             map_pid(message, &mut out)?;
         }
         if has(message, "PD1") {
             map_pd1(message, &mut out)?;
         }
-        if has(message, "NK1") {
-            map_nk1(message, &mut out)?;
+        // §2.2.3 — every next of kin, not the first alone.
+        for occurrence in 1..=segment_count(message, "NK1") {
+            map_nk1(message, &mut out, occurrence)?;
         }
 
         // §4.6 — verbatim, and a failure here must not fail the transform.
         for name in NON_SPECIFIC {
-            if !has(message, name) {
-                continue;
-            }
-            if let Err(error) = copy_segment(message, &mut out, name) {
-                // §4.6.1's exact wording; the required mapping has already
-                // completed and the message is still worth forwarding.
-                tracing::warn!("Error copying segment {name}: {error}");
+            // §2.2.3 — every occurrence.
+            for occurrence in 1..=segment_count(message, name) {
+                if !copy_segment(message, &mut out, name, occurrence) {
+                    // §4.6.1's exact wording; the required mapping has already
+                    // completed and the message is still worth forwarding.
+                    tracing::warn!("Error copying segment {name}: the output has no place for it");
+                }
             }
         }
 
@@ -266,16 +277,16 @@ fn map_pd1(source: &Message, target: &mut Message) -> Result<(), TransformError>
     Ok(())
 }
 
-/// §4.5 — `NK1`: name, relationship, address and phone components only.
-fn map_nk1(source: &Message, target: &mut Message) -> Result<(), TransformError> {
-    copy(source, target, "NK1-2.2")?;
-    copy(source, target, "NK1-2.7")?;
-    copy(source, target, "NK1-2.1.1")?;
-    copy(source, target, "NK1-3.1")?;
-    copy(source, target, "NK1-4.2")?;
-    copy(source, target, "NK1-4.7")?;
-    copy(source, target, "NK1-4.1.1")?;
-    copy(source, target, "NK1-5.1")?;
+/// §4.5 — one `NK1`: name, relationship, address and phone components only.
+/// `occurrence` is 1-based, the same in source and target (§2.2.3).
+fn map_nk1(
+    source: &Message,
+    target: &mut Message,
+    occurrence: usize,
+) -> Result<(), TransformError> {
+    for path in ["2.2", "2.7", "2.1.1", "3.1", "4.2", "4.7", "4.1.1", "5.1"] {
+        copy(source, target, &format!("NK1[{occurrence}]-{path}"))?;
+    }
     Ok(())
 }
 
@@ -300,25 +311,6 @@ fn has(message: &Message, name: &str) -> bool {
     message.segments().any(|segment| segment.name == name)
 }
 
-/// How many fields a segment carries.
-fn field_count(message: &Message, name: &str) -> usize {
-    message
-        .segments()
-        .find(|segment| segment.name == name)
-        .map_or(0, |segment| segment.fields.len())
-}
-
-/// Copy a whole segment, field by field (§4.6).
-///
-/// The count comes from the source, so no trailing empty fields are invented.
-/// Used for `EVN` and the [`NON_SPECIFIC`] segments, which §4 does not remap.
-fn copy_segment(source: &Message, target: &mut Message, name: &str) -> Result<(), TransformError> {
-    for index in 1..=field_count(source, name) {
-        copy(source, target, &format!("{name}-{index}"))?;
-    }
-    Ok(())
-}
-
 /// The output's segment layout as bare ER7 (`MSH|^~\&|` then `NAME|` per
 /// segment), in §4's order, containing only segments the source has.
 ///
@@ -326,16 +318,14 @@ fn copy_segment(source: &Message, target: &mut Message, name: &str) -> Result<()
 /// `hl7apy` added them as each mapper ran.
 fn skeleton(source: &Message) -> String {
     let mut names: Vec<&str> = vec!["MSH"];
-    for name in ["EVN", "PID", "PD1", "NK1"] {
+    for name in ["EVN", "PID", "PD1"] {
         if has(source, name) {
             names.push(name);
         }
     }
-    for name in NON_SPECIFIC {
-        if has(source, name) {
-            names.push(name);
-        }
-    }
+    // §2.2.3 — one place per occurrence.
+    names.extend(listed_segments(source, &["NK1"]));
+    names.extend(listed_segments(source, NON_SPECIFIC));
 
     names
         .into_iter()
@@ -465,6 +455,70 @@ mod tests {
 
         assert!(!out.to_er7().contains("\rPID"), "{}", out.to_er7());
         assert!(out.to_er7().contains("PV1||U"), "{}", out.to_er7());
+    }
+
+    #[test]
+    fn every_occurrence_of_a_repeating_segment_is_kept() {
+        // spec/09-transformers.md §2.2.3 — only the first of each used to
+        // reach MPI, with nothing logged.
+        let source = ihb_validation::parse(
+            "MSH|^~\\&|224|224|100|100|20250624161510||ADT^A28|M1|P|2.4\rPID|1\r\
+             NK1|1|ONE^ANN|MTH\rNK1|2|TWO^BOB|FTH\r\
+             OBX|1|ST|A||first\rOBX|2|ST|B||second\r\
+             AL1|1|DA|PEN\rAL1|2|FA|NUT\rDG1|1||X\rDG1|2||Y\r\
+             IN1|1|P1\rIN2|1|E1\rIN1|2|P2\rIN2|2|E2",
+        )
+        .unwrap();
+
+        let out = Chemo.map(&source).unwrap().to_er7();
+
+        let tail: Vec<&str> = out.split('\r').skip(2).collect();
+        assert_eq!(
+            tail,
+            [
+                "NK1||ONE^ANN|MTH",
+                "NK1||TWO^BOB|FTH",
+                "OBX|1|ST|A||first",
+                "OBX|2|ST|B||second",
+                "AL1|1|DA|PEN",
+                "AL1|2|FA|NUT",
+                "DG1|1||X",
+                "DG1|2||Y",
+                // An `IN2` stays behind the `IN1` it extends.
+                "IN1|1|P1",
+                "IN2|1|E1",
+                "IN1|2|P2",
+                "IN2|2|E2",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_component_keeps_its_subcomponents() {
+        // spec/09-transformers.md §2.2.2e.
+        let source = ihb_validation::parse(
+            "MSH|^~\\&|224|224|100|100|20250624161510||ADT^A28|M1|P|2.4\rPID|1||||SMITH^ANN&X",
+        )
+        .unwrap();
+
+        let out = Chemo.map(&source).unwrap().to_er7();
+
+        assert!(out.contains("SMITH^ANN&X"), "{out}");
+    }
+
+    #[test]
+    fn more_than_one_patient_is_refused() {
+        // spec/09-transformers.md §2.2.4.
+        let source = ihb_validation::parse(
+            "MSH|^~\\&|224|224|100|100|20250624161510||ADT^A40|M1|P|2.4\r\
+             PID|1|AAA111\rPID|2|BBB222",
+        )
+        .unwrap();
+
+        assert_eq!(
+            Chemo.map(&source).unwrap_err(),
+            TransformError::Rejected("Multiple patient groups are not supported".to_string())
+        );
     }
 
     #[test]

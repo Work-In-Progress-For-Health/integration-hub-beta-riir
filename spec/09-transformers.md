@@ -442,7 +442,8 @@ Skipped when the source has no `PD1`.
 
 ### §4.5 `NK1`
 
-Skipped when the source has no `NK1`.
+Skipped when the source has no `NK1`. Applied to **every** `NK1`, each onto
+its own segment (§2.2.3).
 
 | Destination | Source | Rule |
 | --- | --- | --- |
@@ -455,7 +456,7 @@ Skipped when the source has no `NK1`.
 
 ### §4.6 Non-specific segments
 
-Copied verbatim when present, in this order:
+Every occurrence is copied verbatim when present (§2.2.3), in this order:
 
 ```
 PV1  PV2  OBX  AL1  DG1  PR1  GT1  IN1  IN2  IN3
@@ -463,7 +464,9 @@ PV1  PV2  OBX  AL1  DG1  PR1  GT1  IN1  IN2  IN3
 
 §4.6.1 A failure copying one of these MUST be logged at warn as
 `Error copying segment {name}: {error}` and MUST NOT fail the transform —
-the required mapping has already completed.
+the required mapping has already completed. `{error}` is structural and
+carries no value; since §2.2.2a the copy itself has nothing that can fail
+except a missing place in the output.
 
 ---
 
