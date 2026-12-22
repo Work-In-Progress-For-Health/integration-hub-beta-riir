@@ -1113,6 +1113,7 @@ For `NHS_ID_UPDATE` the LIMS identifier is the `PID-3` repetition whose
 authority is **`328`** for an `A31`, and **`MSH-3.1`** for an `A40` (so one
 mapping serves several sending systems); the NHS number is the repetition with
 authority `NHS`. `MERGE` pairs `MRG-1` with the `PID-3` of the same authority.
+(§11.3.1 and §11.3.2 settle a repeating `MRG-1` and an unchanged identifier.)
 An authority is `CX.4.1` only (never the compacted `ID^AUTH` layout of
 `10` §7.8), authorities compare **exactly** (not case-insensitively), and an
 identifier is **never trimmed**, so a leading zero or a padded value arrives
@@ -1120,6 +1121,26 @@ unchanged. ER7 and HL7 v2 XML are both read; in XML `PID.3` is scoped to
 `<PID>`. Both `NHS_ID_UPDATE` and `MERGE` refuse messages with more than one
 `PID` or `MRG` segment. An `A40` with no `NHS` identifier is refused by
 `NHS_ID_UPDATE` and still merged.
+
+§11.3.1 **A repeating `MRG-1`.** Repetitions with no identifier are ignored.
+One that remains is the superseded identifier, whatever its authority. With
+several, it is the one whose authority is the sending LIMS, `MSH-3.1` (the
+rule `NHS_ID_UPDATE` already uses for an `A40`); when none is, or when several
+are and their identifiers differ, the message is refused with `Ambiguous old
+identifier`. This is a **deviation**: upstream takes the first repetition. An
+`MRG-1` of an NHS number followed by the LIMS number was published as a merge
+of the NHS number into itself, and the LIMS record it was sent to merge was
+left alone with nothing logged.
+
+§11.3.2 **A merge of an identifier into itself is refused** with `Old and new
+identifiers are the same`, compared after trimming, because SQL Server's
+`=` ignores trailing blanks. It asks the board to supersede the
+patient's only live identifier. Also a **deviation**.
+
+§11.3.3 **HL7's explicit null is a missing identifier.** `""` in `CX.1` or
+`CX.4.1`, of `PID-3` or `MRG-1`, in ER7 or in XML, counts as blank.
+It was published as an identifier whose text is two quote characters.
+§11.3.1 to §11.3.3 were found by audit, 2026-12-22.
 
 §11.4 **Logging.** Only the `MSH` is read for logging (`msh.rs`, the
 extractor of `10` §7.5): a `PID` never reaches a log line or an event.
@@ -1136,8 +1157,8 @@ without its body. The inbound message is completed only after the publish.
 §11.6 **Failures.** A message that cannot be mapped can never succeed on
 redelivery, so it is **dead-lettered** with reason **`MappingFailed`**, the
 description being one of `Empty message body`, `Malformed XML message`,
-`Unsupported trigger event: {MSH-9.2 or UNKNOWN}`, `Multiple patient groups are not supported`, `Missing old identifier`, `Missing old
-assigning authority`, `Missing new identifier`, `Missing sending LIMS
+`Unsupported trigger event: {MSH-9.2 or UNKNOWN}`, `Multiple patient groups are not supported`, `Missing old identifier`, `Ambiguous old identifier`,
+`Old and new identifiers are the same`, `Missing old assigning authority`, `Missing new identifier`, `Missing sending LIMS
 authority`, `Missing LIMS identifier`, `Missing NHS identifier` (none contains
 an identifier). A body that is not UTF-8 is dead-lettered as `InvalidEncoding`
 (upstream raises `UnicodeDecodeError` out of the handler). A **failed

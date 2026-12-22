@@ -136,13 +136,39 @@ impl TrrrRequest {
     }
 }
 
-/// One `PID-3` repetition: `CX.1` and `CX.4.1`.
+/// One `PID-3` or `MRG-1` repetition: `CX.1` and `CX.4.1`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Cx {
     /// `CX.1`, as received.
     value: String,
     /// `CX.4.1`, trimmed.
     authority: String,
+}
+
+/// Whether a value says nothing: blank, or HL7's explicit null
+/// (`spec/09-transformers.md` §11.3.3).
+///
+/// The null means "clear what you hold", which no TRRR procedure can be asked
+/// to do; as an identifier it is two quote characters.
+fn is_missing(value: &str) -> bool {
+    let value = value.trim();
+    value.is_empty() || value == "\"\""
+}
+
+impl Cx {
+    /// A repetition as read, or `None` when it carries no identifier. A null
+    /// authority becomes an absent one.
+    fn read(value: String, authority: String) -> Option<Self> {
+        if is_missing(&value) {
+            return None;
+        }
+        let authority = if is_missing(&authority) {
+            String::new()
+        } else {
+            authority
+        };
+        Some(Self { value, authority })
+    }
 }
 
 /// The fields the mapping needs, read from either format.
@@ -154,8 +180,8 @@ struct Parsed {
     trigger_event: String,
     /// Every `PID-3` repetition that has an identifier, in order.
     identifiers: Vec<Cx>,
-    /// `None` when there is no `MRG`; blank strings when `MRG-1` is blank.
-    old: Option<Cx>,
+    /// Every `MRG-1` repetition that has an identifier, in order.
+    old: Vec<Cx>,
     /// How many `PID` segments the message has.
     pid_segments: usize,
     /// How many `MRG` segments the message has.
@@ -179,8 +205,8 @@ fn refuse(description: impl Into<String>) -> Rejected {
 /// # Errors
 ///
 /// [`Rejected`] with reason [`MAPPING_FAILED`] for an empty or malformed body,
-/// an unsupported trigger, a second `PID` or `MRG` in a merge, or a missing
-/// identifier.
+/// an unsupported trigger, a second `PID` or `MRG`, a missing or ambiguous
+/// identifier, or a merge of an identifier into itself.
 ///
 /// # Examples
 ///
@@ -250,21 +276,43 @@ fn association(parsed: &Parsed, lims_authority: &str) -> Result<TrrrRequest, Rej
     })
 }
 
+/// The superseded identifier (`spec/09-transformers.md` §11.3.1).
+///
+/// One `MRG-1` repetition is taken as it is. Of several, only the sending
+/// LIMS's own can be told apart from the rest; anything else is refused,
+/// because the wrong choice supersedes a live identifier.
+fn superseded(parsed: &Parsed) -> Result<&Cx, Rejected> {
+    match parsed.old.as_slice() {
+        [] => Err(refuse("Missing old identifier")),
+        [only] => Ok(only),
+        several => {
+            let mut from_sender = several.iter().filter(|cx| {
+                !cx.authority.is_empty() && cx.authority == parsed.sending_application
+            });
+            from_sender
+                .next()
+                // The same identifier sent twice is not ambiguous.
+                .filter(|first| from_sender.all(|other| other.value == first.value))
+                .ok_or_else(|| refuse("Ambiguous old identifier"))
+        }
+    }
+}
+
 /// `MERGE`.
 fn merge(parsed: &Parsed) -> Result<TrrrRequest, Rejected> {
     if parsed.pid_segments > 1 || parsed.mrg_segments > 1 {
         return Err(refuse("Multiple patient groups are not supported"));
     }
-    let old = parsed
-        .old
-        .as_ref()
-        .filter(|old| !old.value.trim().is_empty())
-        .ok_or_else(|| refuse("Missing old identifier"))?;
+    let old = superseded(parsed)?;
     if old.authority.is_empty() {
         return Err(refuse("Missing old assigning authority"));
     }
     let new = first_for(&parsed.identifiers, &old.authority)
         .ok_or_else(|| refuse("Missing new identifier"))?;
+    // §11.3.2 — trimmed only to compare: both are published as received.
+    if old.value.trim() == new.trim() {
+        return Err(refuse("Old and new identifiers are the same"));
+    }
     Ok(TrrrRequest::Merge {
         old_identifier: old.value.clone(),
         old_authority: old.authority.clone(),
@@ -368,34 +416,24 @@ fn parse_er7(message: &str) -> Parsed {
                 let Some(value) = components.first().copied() else {
                     continue;
                 };
-                if value.trim().is_empty() {
-                    continue;
-                }
-                parsed.identifiers.push(Cx {
-                    value: value.to_string(),
-                    authority: er7_authority(&components, subcomp_sep),
-                });
+                parsed.identifiers.extend(Cx::read(
+                    value.to_string(),
+                    er7_authority(&components, subcomp_sep),
+                ));
             }
         } else if is_segment(segment, "MRG", field_sep) {
-            if parsed.old.is_some() {
-                continue;
-            }
             let fields: Vec<&str> = segment.split(field_sep).collect();
-            let mut old = Cx::default();
-            if let Some(mrg_1) = fields.get(1) {
-                // MRG-1 may repeat; the first repetition is the superseded one.
-                let components: Vec<&str> = mrg_1
-                    .split(rep_sep)
-                    .next()
-                    .unwrap_or("")
-                    .split(comp_sep)
-                    .collect();
-                if let Some(first) = components.first() {
-                    old.value = (*first).to_string();
-                }
-                old.authority = er7_authority(&components, subcomp_sep);
+            let Some(mrg_1) = fields.get(1) else { continue };
+            for repetition in mrg_1.split(rep_sep) {
+                let components: Vec<&str> = repetition.split(comp_sep).collect();
+                let Some(value) = components.first().copied() else {
+                    continue;
+                };
+                parsed.old.extend(Cx::read(
+                    value.to_string(),
+                    er7_authority(&components, subcomp_sep),
+                ));
             }
-            parsed.old = Some(old);
         }
     }
     parsed
@@ -449,6 +487,17 @@ fn hd1(node: Node<'_, '_>) -> String {
     String::new()
 }
 
+/// A `CX` element's identifier and authority, or `None` when it has no
+/// identifier.
+fn xml_cx(node: Node<'_, '_>) -> Option<Cx> {
+    Cx::read(
+        child(node, "CX.1")
+            .and_then(leading_text)
+            .unwrap_or_default(),
+        child(node, "CX.4").map_or_else(String::new, hd1),
+    )
+}
+
 /// Read HL7 v2 XML, with or without a namespace.
 fn parse_xml(message: &str) -> Result<Parsed, Rejected> {
     let document =
@@ -489,28 +538,17 @@ fn parse_xml(message: &str) -> Result<Parsed, Rejected> {
             .children()
             .filter(|n| n.is_element() && name(*n) == "PID.3")
         {
-            let value = child(pid_3, "CX.1")
-                .and_then(leading_text)
-                .unwrap_or_default();
-            if value.trim().is_empty() {
-                continue;
-            }
-            parsed.identifiers.push(Cx {
-                value,
-                authority: child(pid_3, "CX.4").map_or_else(String::new, hd1),
-            });
+            parsed.identifiers.extend(xml_cx(pid_3));
         }
     }
 
-    if let Some(mrg) = all("MRG").next() {
-        let mut old = Cx::default();
-        if let Some(mrg_1) = child(mrg, "MRG.1") {
-            old.value = child(mrg_1, "CX.1")
-                .and_then(leading_text)
-                .unwrap_or_default();
-            old.authority = child(mrg_1, "CX.4").map_or_else(String::new, hd1);
+    for mrg in all("MRG") {
+        for mrg_1 in mrg
+            .children()
+            .filter(|n| n.is_element() && name(*n) == "MRG.1")
+        {
+            parsed.old.extend(xml_cx(mrg_1));
         }
-        parsed.old = Some(old);
     }
     Ok(parsed)
 }
@@ -616,6 +654,123 @@ mod tests {
             "Missing old assigning authority"
         );
         assert_eq!(run("PID|1||1^^^X\rMRG|2^^^V"), "Missing new identifier");
+    }
+
+    /// An `A40` from `SENDER` with this `PID-3` and `MRG-1`, in both formats.
+    fn both_formats(pid_3: &[(&str, &str)], mrg_1: &[(&str, &str)]) -> [String; 2] {
+        let er7 = |cxs: &[(&str, &str)]| {
+            cxs.iter()
+                .map(|(id, authority)| format!("{id}^^^{authority}"))
+                .collect::<Vec<_>>()
+                .join("~")
+        };
+        let xml = |tag: &str, cxs: &[(&str, &str)]| {
+            cxs.iter()
+                .map(|(id, authority)| {
+                    format!("<{tag}><CX.1>{id}</CX.1><CX.4><HD.1>{authority}</HD.1></CX.4></{tag}>")
+                })
+                .collect::<Vec<_>>()
+                .concat()
+        };
+        [
+            format!(
+                "MSH|^~\\&|SENDER|SENDER|||2026||ADT^A40^ADT_A39|C|P|2.5\rPID|1||{}\rMRG|{}",
+                er7(pid_3),
+                er7(mrg_1)
+            ),
+            format!(
+                "<ADT_A39><MSH><MSH.3><HD.1>SENDER</HD.1></MSH.3><MSH.9><MSG.2>A40</MSG.2>\
+                 </MSH.9></MSH><PATIENT><PID>{}</PID><MRG>{}</MRG></PATIENT></ADT_A39>",
+                xml("PID.3", pid_3),
+                xml("MRG.1", mrg_1)
+            ),
+        ]
+    }
+
+    const NEW: &[(&str, &str)] = &[("0042", "SENDER"), ("9999999999", "NHS")];
+
+    #[test]
+    fn a_repeating_mrg_1_supersedes_the_sending_lims_identifier() {
+        // spec/09-transformers.md §11.3.1 — the first repetition used to win,
+        // which published the NHS number as both old and new.
+        for body in both_formats(NEW, &[("9999999999", "NHS"), ("0007", "SENDER")]) {
+            let TrrrRequest::Merge {
+                old_identifier,
+                old_authority,
+                new_identifier,
+                ..
+            } = map(&body, Mapping::Merge).unwrap()
+            else {
+                panic!("expected a merge");
+            };
+            assert_eq!(old_identifier, "0007", "{body}");
+            assert_eq!(old_authority, "SENDER");
+            assert_eq!(new_identifier, "0042");
+        }
+        // The same one twice says one thing.
+        for body in both_formats(NEW, &[("0007", "SENDER"), ("0007", "SENDER")]) {
+            assert!(map(&body, Mapping::Merge).is_ok(), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_repeating_mrg_1_that_does_not_settle_it_is_refused() {
+        // §11.3.1.
+        for mrg_1 in [
+            [("0007", "SENDER"), ("0008", "SENDER")],
+            [("0007", "V1"), ("0008", "V2")],
+            [("0007", ""), ("0008", "")],
+        ] {
+            for body in both_formats(NEW, &mrg_1) {
+                assert_eq!(reason(&body, Mapping::Merge), "Ambiguous old identifier");
+            }
+        }
+    }
+
+    #[test]
+    fn a_merge_of_an_identifier_into_itself_is_refused() {
+        // §11.3.2 — trimmed to compare, as SQL Server's `=` ignores padding.
+        for old in ["0042", "0042 "] {
+            for body in both_formats(NEW, &[(old, "SENDER")]) {
+                assert_eq!(
+                    reason(&body, Mapping::Merge),
+                    "Old and new identifiers are the same",
+                    "{body}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_explicit_null_is_a_missing_identifier() {
+        // §11.3.3 — it was published as two quote characters.
+        let null = "\"\"";
+        for body in both_formats(NEW, &[(null, "SENDER")]) {
+            assert_eq!(reason(&body, Mapping::Merge), "Missing old identifier");
+        }
+        for body in both_formats(NEW, &[("0007", null)]) {
+            assert_eq!(
+                reason(&body, Mapping::Merge),
+                "Missing old assigning authority"
+            );
+        }
+        for body in both_formats(&[(null, "SENDER"), (null, "NHS")], &[("0007", "SENDER")]) {
+            assert_eq!(reason(&body, Mapping::Merge), "Missing new identifier");
+            assert_eq!(
+                reason(&body, Mapping::NhsIdUpdate),
+                "Missing LIMS identifier"
+            );
+        }
+        for body in both_formats(&[("0042", "SENDER"), (null, "NHS")], &[("0007", "SENDER")]) {
+            assert_eq!(
+                reason(&body, Mapping::NhsIdUpdate),
+                "Missing NHS identifier"
+            );
+        }
+        // A null beside a real one is ignored, not ambiguous.
+        for body in both_formats(NEW, &[(null, "NHS"), ("0007", "SENDER")]) {
+            assert!(map(&body, Mapping::Merge).is_ok(), "{body}");
+        }
     }
 
     #[test]
