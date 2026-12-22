@@ -39,6 +39,104 @@ impl Disposition {
     }
 }
 
+/// Text that names a failure no retry will cure: the credential is refused,
+/// or the entity does not exist or is disabled (`spec/03-message-bus.md`
+/// §5.3.2).
+///
+/// Two spellings of each. The Python SDK's exception names are what the
+/// specification was written from; the AMQP conditions are what
+/// `azservicebus` renders, and matching only the first set meant a deleted
+/// queue was retried for ever.
+const PERMANENT: [&str; 14] = [
+    "unauthorized",
+    "unauthorised",
+    "authenticationerror",
+    "authorizationerror",
+    "authentication failed",
+    "forbidden",
+    "messagingentitynotfound",
+    "entity not found",
+    "amqperror(notfound)",
+    "amqp:not-found",
+    "messagingentitydisabled",
+    "entity-disabled",
+    "entity is disabled",
+    "entity disabled",
+];
+
+/// Text that names a link, session or connection that is gone, so nothing
+/// more can be done on it (`spec/03-message-bus.md` §3.2.2).
+///
+/// The first six are the Python SDK's wording. The rest are what
+/// `fe2o3-amqp` renders, in both its `Debug` form (which `SendError` and
+/// `RecvError` embed) and its `Display` form (which an attach error uses).
+const STALE: [&str; 26] = [
+    "create_receiver_link",
+    "client_ready",
+    "link is closed",
+    "connection is closed",
+    "session is closed",
+    "detached",
+    "illegalsessionstate",
+    "illegal session state",
+    "session has dropped",
+    "illegalstate",
+    "illegal local state",
+    "remoteclosed",
+    "remote closed",
+    "closedbyremote",
+    "closed by remote",
+    "expectimmediatedetach",
+    "immediately detach",
+    "immediate detach",
+    "connectionforced",
+    "connection:forced",
+    "detach-forced",
+    "scope is disposed",
+    "scopedisposed",
+    "client is disposed",
+    "connection reset",
+    "broken pipe",
+];
+
+/// Conditions the broker reports by closing the link, where the connection
+/// itself is sound: another receiver holds the session, this receiver's lock
+/// ran out, or no session had work before the wait ended. Rebuilding for
+/// these would drop every other link in the process for nothing
+/// (`spec/03-message-bus.md` §5.1.5, §8.1.3).
+const CONNECTION_IS_SOUND: [&str; 4] = [
+    "session-cannot-be-locked",
+    "sessioncannotbelocked",
+    "session-lock-lost",
+    "com.microsoft:timeout",
+];
+
+/// Whether `lowered` contains any of `needles`.
+fn names_any(lowered: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| lowered.contains(needle))
+}
+
+/// Whether `error` names a failure that retrying will not cure
+/// (`spec/03-message-bus.md` §5.3.2).
+///
+/// # Examples
+///
+/// ```
+/// use ihb_bus::retry::is_permanent;
+///
+/// assert!(is_permanent("AmqpError(NotFound)"));
+/// assert!(!is_permanent("operation timed out"));
+/// ```
+#[must_use]
+pub fn is_permanent(error: &str) -> bool {
+    let lowered = error.to_ascii_lowercase();
+    names_any(&lowered, &PERMANENT)
+        // Both halves: "could not be found" alone is also what a resolver
+        // says about a host, which does come back.
+        || (lowered.contains("messaging entity")
+            && (lowered.contains("could not be found") || lowered.contains("currently disabled")))
+}
+
 /// Classify a failure from its rendered text.
 ///
 /// Text rather than a typed error, deliberately: `azservicebus` surfaces
@@ -78,34 +176,25 @@ pub fn classify(error: &str) -> Disposition {
     // Authorisation and entity-not-found are configuration, not weather.
     // Retrying cannot fix a queue that does not exist, and the retries hide
     // the real problem behind a timeout.
-    if lowered.contains("unauthorized")
-        || lowered.contains("unauthorised")
-        || lowered.contains("messagingentitynotfound")
-        || lowered.contains("entity not found")
-    {
+    if is_permanent(error) {
         return Disposition::Fatal;
+    }
+
+    // Before the stale-link check, because the broker reports these by
+    // closing the link: the text says both. A session held by another
+    // receiver is not an error in any real sense — the emulator does not
+    // release a session lock the instant `dispose` returns, so this happens
+    // on every reconnect. spec/03-message-bus.md §8.1.3.
+    if names_any(&lowered, &CONNECTION_IS_SOUND) {
+        return Disposition::Retry;
     }
 
     // A link or session that has gone stale underneath us. The Python found
     // these surfacing as an AttributeError deep inside the AMQP transport;
     // the shape differs here but the remedy is the same — rebuild, then
     // retry. spec/03-message-bus.md §3.2.2, §5.3.
-    if lowered.contains("create_receiver_link")
-        || lowered.contains("client_ready")
-        || lowered.contains("link is closed")
-        || lowered.contains("connection is closed")
-        || lowered.contains("session is closed")
-        || lowered.contains("detached")
-    {
+    if names_any(&lowered, &STALE) {
         return Disposition::Rebuild;
-    }
-
-    // A session held by another receiver. Not an error in any real sense —
-    // the emulator does not release a session lock the instant `dispose`
-    // returns, so this happens on every reconnect.
-    // spec/03-message-bus.md §8.1.3.
-    if lowered.contains("session-cannot-be-locked") || lowered.contains("sessioncannotbelocked") {
-        return Disposition::Retry;
     }
 
     // Everything else: assume it is weather. A send that cannot succeed will
@@ -169,6 +258,67 @@ mod tests {
         ] {
             assert_eq!(classify(error), Disposition::Rebuild, "{error}");
             assert!(classify(error).is_retryable(), "{error}");
+        }
+    }
+
+    /// What `fe2o3-amqp` 0.14 and Service Bus actually say when a link,
+    /// session or connection goes away under a sender or a receiver. The
+    /// first four were observed by closing a real connection under a sender.
+    const RENDERED_STALE: [&str; 9] = [
+        "Local error: ExpectImmediateDetach",
+        "Local error: IllegalSessionState",
+        "Local error: IllegalState",
+        "Local error: RemoteClosed",
+        "Local error: RemoteClosedWithError(Error { condition: ConnectionError(ConnectionForced), \
+         description: Some(\"The connection was inactive for more than the allowed 60000 \
+         milliseconds\"), info: None })",
+        "Link is detached DetachedByRemote",
+        "Session has dropped",
+        "Illegal session state. Session might have stopped.",
+        "The connection scope is disposed",
+    ];
+
+    #[test]
+    fn a_dead_link_as_the_amqp_library_words_it_is_rebuilt() {
+        // spec/03-message-bus.md §3.2.2a — every one of these was classified
+        // as a plain retry, on the link that had just died.
+        for error in RENDERED_STALE {
+            assert_eq!(classify(error), Disposition::Rebuild, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_missing_or_disabled_entity_as_service_bus_words_it_is_permanent() {
+        // spec/03-message-bus.md §5.3.2
+        for error in [
+            "Remote peer closed with error Error { condition: AmqpError(NotFound), description: \
+             Some(\"The messaging entity 'sb://ns/q' could not be found.\"), info: None }",
+            "Local error: RemoteClosedWithError(Error { condition: \
+             Custom(Symbol(\"com.microsoft:entity-disabled\")), description: None, info: None })",
+            "The messaging entity 'sb://ns/q' is currently disabled.",
+        ] {
+            assert!(is_permanent(error), "{error}");
+            assert_eq!(classify(error), Disposition::Fatal, "{error}");
+        }
+        // A resolver's wording for a host, which may well come back.
+        assert!(!is_permanent("the host name could not be found"));
+    }
+
+    #[test]
+    fn a_link_closed_over_a_session_does_not_cost_the_connection() {
+        // spec/03-message-bus.md §5.1.5, §8.1.3 — the broker closes the link
+        // to say these, so the text also matches a stale link. Only the
+        // receiver needs reopening.
+        for condition in [
+            "com.microsoft:session-cannot-be-locked",
+            "com.microsoft:session-lock-lost",
+            "com.microsoft:timeout",
+        ] {
+            let error = format!(
+                "Local error: RemoteClosedWithError(Error {{ condition: \
+                 Custom(Symbol(\"{condition}\")), description: None, info: None }})"
+            );
+            assert_eq!(classify(&error), Disposition::Retry, "{error}");
         }
     }
 

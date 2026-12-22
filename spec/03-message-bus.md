@@ -32,6 +32,22 @@ exposes this as a recreate hook used by §5.3's stale-link recovery; a
 failure to close the old connection MUST be logged at warn and MUST NOT
 prevent the rebuild.
 
+§1.4a **A rebuild takes every link in the process with it, so every sender
+MUST notice.** A receive loop rebuilds the connection when its own link dies,
+and the egress and message-store senders were opened on the connection it has
+just closed. A `LiveSender` therefore remembers which connection its link
+belongs to and opens a new link before the next send when that connection has
+been replaced. Before this, the first send after a rebuild failed, and as §3.2.2a
+records it was then retried on the same dead link until its attempts ran out,
+for every message, until the container was restarted.
+
+§1.4b A rebuild that cannot reconnect leaves the client with no connection.
+That state is reported as a **closed connection**, which §3.2.2 answers with
+another rebuild; it MUST NOT be reported as the deliberate close of §5.1.6,
+which nothing may undo. Reopening the link does not rebuild when the failure is
+permanent (§5.3.2): a new connection does not create a missing queue, and it
+would drop every other link for nothing.
+
 ---
 
 ## §2 Clients
@@ -90,6 +106,20 @@ an empty map.
 | Other Service Bus error | Retry, remembering the error |
 | Stale AMQP link | Recreate the sender, then retry |
 | Anything else | Propagate |
+
+§3.2.2a **The stale-link row is matched on what the AMQP library says, not
+only on what the Python SDK said.** Closing a real connection under a
+`LiveSender` (2026-12-22) produced `Local error: ExpectImmediateDetach` and
+`Local error: IllegalSessionState`; neither was recognised, so both were retried
+on the link that had just died. `retry::classify` now also recognises the other
+link, session and connection endings `fe2o3-amqp` renders (`IllegalState`,
+`RemoteClosed`, `ConnectionForced`, a disposed scope), in both their `Debug`
+and `Display` wording. Three conditions are carved out **first**, because the
+broker reports them by closing the link while the connection is sound:
+`session-cannot-be-locked`, `session-lock-lost` and `com.microsoft:timeout`.
+Tests: `a_dead_link_as_the_amqp_library_words_it_is_rebuilt`,
+`a_link_closed_over_a_session_does_not_cost_the_connection`
+(`crates/ihb-bus/src/retry.rs`).
 
 §3.2.3 If all attempts are exhausted, the last remembered error is returned.
 
@@ -341,7 +371,13 @@ leaves it. At **3** the loop logs at error, stops the health check and exits
 with failure (`05-health-check.md` §3.6); below 3 it backs off per §5.4 as
 usual. From upstream `#472` (`FATAL_ERROR_THRESHOLD = 3`). Shutdown already
 interrupts a backoff sleep (`Watcher::sleep`), which is the rest of that
-change's worker-lifecycle half. Tests:
+change's worker-lifecycle half. The entity conditions are recognised as
+Service Bus words them on the wire (`AmqpError(NotFound)`,
+`com.microsoft:entity-disabled`, "The messaging entity … could not be found")
+as well as by the Python exception names, and from a failed **open** as well as a
+failed receive: until 2026-12-22 only the Python names matched, so a deleted
+queue was retried for ever behind a green health check. Tests:
+`a_missing_or_disabled_entity_as_service_bus_words_it_is_permanent`,
 `a_permanent_failure_is_recognised`,
 `three_permanent_failures_in_a_row_trip_the_tracker_and_a_success_clears_it`
 (`crates/ihb-bus/src/error.rs`).

@@ -422,6 +422,38 @@ async fn a_batch_send_delivers_every_message() {
 }
 
 #[tokio::test]
+async fn a_sender_still_sends_after_the_connection_is_rebuilt() {
+    // spec/03-message-bus.md §1.4a — a receive loop rebuilds the connection
+    // when its own link dies, and the egress sender was opened on the one it
+    // has just closed.
+    let _turn = PLAIN_QUEUE_LOCK.lock().await;
+    let bus = bus().await;
+    let sender = bus.sender(PLAIN_QUEUE).await.unwrap();
+
+    bus.rebuild().await.unwrap();
+
+    let id = message_id("REBUILT");
+    sender
+        .send(Outgoing::new("after-a-rebuild").with_message_id(id.clone()))
+        .await
+        .unwrap();
+
+    let receiver = bus.queue_receiver(PLAIN_QUEUE).await.unwrap();
+    let mut seen = false;
+    for _ in 0..5 {
+        for message in receiver.receive(25).await.unwrap() {
+            seen |= message.message_id.as_deref() == Some(id.as_str());
+            receiver.settle(&message, Outcome::Accepted).await.unwrap();
+        }
+        if seen {
+            break;
+        }
+    }
+    assert!(seen, "the message sent after the rebuild arrived");
+    receiver.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn an_empty_queue_returns_nothing_rather_than_failing() {
     // spec/03-message-bus.md §5.1.2 — an empty result is not an error, and a
     // receive loop depends on that being quiet.

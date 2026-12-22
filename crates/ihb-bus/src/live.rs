@@ -54,8 +54,8 @@
 // rather than an inconvenience.
 #![allow(clippy::large_futures)]
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use azservicebus::core::BasicRetryPolicy;
@@ -91,14 +91,26 @@ pub const MAX_WAIT: Duration = Duration::from_secs(60);
 /// can acquire the mutex well before a 60-second session lock expires.
 pub const SESSION_RECEIVE_WAIT: Duration = Duration::from_secs(15);
 
+/// One AMQP connection, and a token that lives exactly as long as it does.
+struct Connection {
+    /// The client that owns the connection.
+    client: ServiceBusClient<BasicRetryPolicy>,
+    /// Dropped with the connection. A sender keeps a [`Weak`] to it, so it
+    /// can tell that the connection it was opened on has been replaced
+    /// without taking the client's lock, which a session accept may hold for
+    /// a minute (`spec/03-message-bus.md` §1.4a).
+    alive: Arc<()>,
+}
+
 /// Internal shared state behind [`LiveBus`] and [`LiveSender`].
 struct BusInner {
     /// Endpoint configuration used to connect and rebuild after stale links.
     endpoint: Endpoint,
     /// Optional per-attempt timeout configured at connect time.
     try_timeout: Option<Duration>,
-    /// The underlying client (`None` after [`LiveBus::close`]).
-    client: Mutex<Option<ServiceBusClient<BasicRetryPolicy>>>,
+    /// The current connection: `None` after [`LiveBus::close`], and after a
+    /// rebuild whose reconnection failed.
+    client: Mutex<Option<Connection>>,
     /// Permanently set once [`LiveBus::close`] begins (`spec/03-message-bus.md` §5.1.6).
     closed: AtomicBool,
     /// What it connected to, for logs and error messages.
@@ -146,30 +158,45 @@ impl BusInner {
         })
     }
 
-    /// Error returned if a factory is called after [`LiveBus::close`].
+    /// Error returned if a factory is called when there is no connection.
+    ///
+    /// The two causes need different answers. After [`LiveBus::close`]
+    /// nothing may reopen it (§5.1.6). After a rebuild that could not
+    /// reconnect the remedy is to rebuild again, so the reason is worded for
+    /// [`BusError::needs_rebuild`] to recognise.
     fn closed_error(&self) -> BusError {
+        let reason = if self.closed.load(Ordering::SeqCst) {
+            "the Service Bus client has been closed"
+        } else {
+            "the Service Bus connection is closed: the last attempt to rebuild it failed"
+        };
         BusError::Connect {
             namespace: self.namespace.clone(),
-            reason: "the Service Bus client has been closed".to_string(),
+            reason: reason.to_string(),
         }
     }
 
     /// Create a sender for `entity` on the current client.
-    async fn create_sender(&self, entity: &str) -> Result<ServiceBusSender, BusError> {
+    async fn create_sender(&self, entity: &str) -> Result<SenderLink, BusError> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(self.closed_error());
         }
         let mut guard = self.client.lock().await;
-        let client = guard.as_mut().ok_or_else(|| self.closed_error())?;
-        let sender = client
+        let connection = guard.as_mut().ok_or_else(|| self.closed_error())?;
+        let sender = connection
+            .client
             .create_sender(entity, ServiceBusSenderOptions::default())
             .await
             .map_err(|error| BusError::Connect {
                 namespace: self.namespace.clone(),
                 reason: error.to_string(),
             })?;
+        let link = SenderLink {
+            sender,
+            connection: Arc::downgrade(&connection.alive),
+        };
         drop(guard);
-        Ok(sender)
+        Ok(link)
     }
 
     /// Dispose the old client (logging any error at warn) and reconnect (`spec/03-message-bus.md` §1.4).
@@ -182,7 +209,7 @@ impl BusInner {
             return Err(self.closed_error());
         }
         if let Some(old) = guard.take()
-            && let Err(error) = old.dispose().await
+            && let Err(error) = old.client.dispose().await
         {
             tracing::warn!(
                 namespace = %self.namespace,
@@ -193,7 +220,10 @@ impl BusInner {
 
         let client =
             Self::connect_client(&self.endpoint, self.try_timeout, &self.namespace).await?;
-        *guard = Some(client);
+        *guard = Some(Connection {
+            client,
+            alive: Arc::new(()),
+        });
         drop(guard);
         tracing::info!(namespace = %self.namespace, "rebuilt Service Bus connection");
         Ok(())
@@ -266,7 +296,10 @@ impl LiveBus {
             inner: Arc::new(BusInner {
                 endpoint: endpoint.clone(),
                 try_timeout,
-                client: Mutex::new(Some(client)),
+                client: Mutex::new(Some(Connection {
+                    client,
+                    alive: Arc::new(()),
+                })),
                 closed: AtomicBool::new(false),
                 namespace,
             }),
@@ -314,7 +347,10 @@ impl LiveBus {
             return Err(self.inner.closed_error());
         }
         let mut guard = self.inner.client.lock().await;
-        let client = guard.as_mut().ok_or_else(|| self.inner.closed_error())?;
+        let client = &mut guard
+            .as_mut()
+            .ok_or_else(|| self.inner.closed_error())?
+            .client;
         let receiver = client
             .create_receiver_for_queue(queue, ServiceBusReceiverOptions::default())
             .await
@@ -344,7 +380,10 @@ impl LiveBus {
             return Err(self.inner.closed_error());
         }
         let mut guard = self.inner.client.lock().await;
-        let client = guard.as_mut().ok_or_else(|| self.inner.closed_error())?;
+        let client = &mut guard
+            .as_mut()
+            .ok_or_else(|| self.inner.closed_error())?
+            .client;
         let receiver = client
             .accept_session_for_queue(queue, session, ServiceBusSessionReceiverOptions::default())
             .await
@@ -377,10 +416,14 @@ impl LiveBus {
         let Some(client) = self.inner.client.lock().await.take() else {
             return Ok(());
         };
-        client.dispose().await.map_err(|error| BusError::Connect {
-            namespace: self.inner.namespace.clone(),
-            reason: error.to_string(),
-        })
+        client
+            .client
+            .dispose()
+            .await
+            .map_err(|error| BusError::Connect {
+                namespace: self.inner.namespace.clone(),
+                reason: error.to_string(),
+            })
     }
 
     /// A receiver for whichever session of a queue is free next.
@@ -396,7 +439,10 @@ impl LiveBus {
     /// queue is the normal case rather than a fault.
     pub async fn next_session_receiver(&self, queue: &str) -> Result<LiveReceiver, BusError> {
         let mut guard = self.inner.client.lock().await;
-        let client = guard.as_mut().ok_or_else(|| self.inner.closed_error())?;
+        let client = &mut guard
+            .as_mut()
+            .ok_or_else(|| self.inner.closed_error())?
+            .client;
         let receiver = client
             .accept_next_session_for_queue(queue, ServiceBusSessionReceiverOptions::default())
             .await
@@ -425,7 +471,10 @@ impl LiveBus {
         let entity = format!("{topic}/{subscription}");
 
         let mut guard = self.inner.client.lock().await;
-        let client = guard.as_mut().ok_or_else(|| self.inner.closed_error())?;
+        let client = &mut guard
+            .as_mut()
+            .ok_or_else(|| self.inner.closed_error())?
+            .client;
         let receiver = client
             .accept_next_session_for_subscription(
                 topic,
@@ -458,7 +507,10 @@ impl LiveBus {
         let entity = format!("{topic}/{subscription}");
 
         let mut guard = self.inner.client.lock().await;
-        let client = guard.as_mut().ok_or_else(|| self.inner.closed_error())?;
+        let client = &mut guard
+            .as_mut()
+            .ok_or_else(|| self.inner.closed_error())?
+            .client;
         let receiver = client
             .create_receiver_for_subscription(
                 topic,
@@ -491,7 +543,10 @@ impl LiveBus {
         let entity = format!("{topic}/{subscription}");
 
         let mut guard = self.inner.client.lock().await;
-        let client = guard.as_mut().ok_or_else(|| self.inner.closed_error())?;
+        let client = &mut guard
+            .as_mut()
+            .ok_or_else(|| self.inner.closed_error())?
+            .client;
         let receiver = client
             .accept_session_for_subscription(
                 topic,
@@ -510,12 +565,31 @@ impl LiveBus {
     }
 }
 
+/// A sender link, and the connection it was opened on.
+struct SenderLink {
+    /// The link.
+    sender: ServiceBusSender,
+    /// Dead once [`BusInner::rebuild`] has replaced that connection.
+    connection: Weak<()>,
+}
+
+impl SenderLink {
+    /// Whether the connection under this link has been replaced or closed.
+    fn is_orphaned(&self) -> bool {
+        self.connection.strong_count() == 0
+    }
+}
+
 /// Sends to one queue or topic.
+///
+/// A receive loop that rebuilds the connection (`spec/03-message-bus.md`
+/// §1.4) takes every sender's link away with it. The next send notices and
+/// opens a new one (§1.4a), so an owner never has to be told.
 pub struct LiveSender {
     /// Shared bus client, used to recreate a stale sender or connection.
     bus: Arc<BusInner>,
     /// The link (`None` briefly while rebuilding after a stale-link error).
-    sender: Mutex<Option<ServiceBusSender>>,
+    sender: Mutex<Option<SenderLink>>,
     /// The queue or topic, for errors and logs.
     entity: String,
 }
@@ -533,19 +607,52 @@ impl LiveSender {
     async fn recreate_sender(&self) -> Result<(), BusError> {
         let mut guard = self.sender.lock().await;
         if let Some(old) = guard.take()
-            && let Err(error) = old.dispose().await
+            // Closing a link whose connection has gone can only fail.
+            && !old.is_orphaned()
+            && let Err(error) = old.sender.dispose().await
         {
             tracing::warn!(entity = %self.entity, %error, "stale sender did not close cleanly");
         }
-        let sender = if let Ok(sender) = self.bus.create_sender(&self.entity).await {
-            sender
-        } else {
-            self.bus.rebuild().await?;
-            self.bus.create_sender(&self.entity).await?
+        let link = match self.bus.create_sender(&self.entity).await {
+            Ok(link) => link,
+            // A new connection does not create a missing entity or grant a
+            // permission, and it would drop every other link in the process.
+            Err(error) if error.is_permanent() => return Err(error),
+            Err(_) => {
+                self.bus.rebuild().await?;
+                self.bus.create_sender(&self.entity).await?
+            }
         };
-        *guard = Some(sender);
+        *guard = Some(link);
         drop(guard);
         Ok(())
+    }
+
+    /// Whether there is no usable link: none yet, or its connection has been
+    /// rebuilt underneath it (`spec/03-message-bus.md` §1.4a).
+    async fn needs_link(&self) -> bool {
+        self.sender
+            .lock()
+            .await
+            .as_ref()
+            .is_none_or(SenderLink::is_orphaned)
+    }
+
+    /// One attempt to send, opening a link first when there is none.
+    async fn send_once(&self, outgoing: ServiceBusMessage) -> Result<(), String> {
+        if self.needs_link().await {
+            self.recreate_sender()
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        match self.sender.lock().await.as_mut() {
+            Some(link) => link
+                .sender
+                .send_message(outgoing)
+                .await
+                .map_err(|error| error.to_string()),
+            None => Err("the Service Bus sender is unavailable".to_string()),
+        }
     }
 
     /// Send one message, retrying per its classification.
@@ -569,37 +676,7 @@ impl LiveSender {
             attempts = attempt;
             let outgoing = to_service_bus(&message, &self.entity)?;
 
-            let send_result = {
-                let mut guard = self.sender.lock().await;
-                if guard.is_none() {
-                    drop(guard);
-                    match self.recreate_sender().await {
-                        Ok(()) => {
-                            let mut refreshed = self.sender.lock().await;
-                            match refreshed.as_mut() {
-                                Some(sender) => sender
-                                    .send_message(outgoing)
-                                    .await
-                                    .map_err(|e| e.to_string()),
-                                None => {
-                                    Err("the Service Bus sender could not be recreated".to_string())
-                                }
-                            }
-                        }
-                        Err(error) => Err(error.to_string()),
-                    }
-                } else {
-                    match guard.as_mut() {
-                        Some(sender) => sender
-                            .send_message(outgoing)
-                            .await
-                            .map_err(|e| e.to_string()),
-                        None => Err("the Service Bus sender is unavailable".to_string()),
-                    }
-                }
-            };
-
-            match send_result {
+            match self.send_once(outgoing).await {
                 Ok(()) => {
                     tracing::debug!(entity = %self.entity, "message sent");
                     return Ok(());
@@ -659,7 +736,7 @@ impl LiveSender {
             return Ok(0);
         }
 
-        if self.sender.lock().await.is_none()
+        if self.needs_link().await
             && let Err(error) = self.recreate_sender().await
         {
             return Err(BatchSendError {
@@ -668,15 +745,18 @@ impl LiveSender {
             });
         }
         let mut sender_guard = self.sender.lock().await;
-        let sender = sender_guard.as_mut().ok_or_else(|| BatchSendError {
-            confirmed: 0,
-            error: BusError::Send {
-                destination: self.entity.clone(),
-                attempts: 1,
-                reason: "the Service Bus sender is unavailable".to_string(),
-                disposition: Disposition::Rebuild,
-            },
-        })?;
+        let sender = sender_guard
+            .as_mut()
+            .map(|link| &mut link.sender)
+            .ok_or_else(|| BatchSendError {
+                confirmed: 0,
+                error: BusError::Send {
+                    destination: self.entity.clone(),
+                    attempts: 1,
+                    reason: "the Service Bus sender is unavailable".to_string(),
+                    disposition: Disposition::Rebuild,
+                },
+            })?;
         let mut sent = 0;
         let mut batch = sender
             .create_message_batch(azservicebus::CreateMessageBatchOptions::default())

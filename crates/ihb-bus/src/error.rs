@@ -149,19 +149,51 @@ impl BusError {
     /// ```
     #[must_use]
     pub fn is_session_lost(&self) -> bool {
-        let Self::Receive { reason, .. } = self else {
+        // A settlement fails for this reason too, and there the remedy is the
+        // same: this receiver is finished (§5.2.4).
+        let (Self::Receive { reason, .. } | Self::Disposition { reason, .. }) = self else {
             return false;
         };
         let reason = reason.to_ascii_lowercase();
         reason.contains("session has dropped")
             || reason.contains("illegalsessionstate")
             || reason.contains("sessionlocklost")
+            || reason.contains("session-lock-lost")
             || reason.contains("session lock was lost")
+            || reason.contains("session lock has expired")
     }
 
-    /// Whether a receive failed for a reason that retrying will not cure:
-    /// authentication, authorisation, an entity that does not exist, or one
-    /// that is disabled (`spec/03-message-bus.md` §5.3.2).
+    /// Whether another receiver holds the session this one asked for.
+    ///
+    /// Not a fault: a session lock outlives the receiver that held it, so
+    /// this happens on every reconnect (`spec/03-message-bus.md` §8.1.3),
+    /// and for as long as another replica owns the flow (§5.3).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ihb_bus::error::BusError;
+    ///
+    /// let held = BusError::Receive {
+    ///     entity: "q".into(),
+    ///     reason: "com.microsoft:session-cannot-be-locked".into(),
+    /// };
+    /// assert!(held.is_session_held());
+    /// assert!(!held.is_session_lost());
+    /// ```
+    #[must_use]
+    pub fn is_session_held(&self) -> bool {
+        let Self::Receive { reason, .. } = self else {
+            return false;
+        };
+        let reason = reason.to_ascii_lowercase();
+        reason.contains("session-cannot-be-locked") || reason.contains("sessioncannotbelocked")
+    }
+
+    /// Whether a receive, or opening the receiver, failed for a reason that
+    /// retrying will not cure: authentication, authorisation, an entity that
+    /// does not exist, or one that is disabled (`spec/03-message-bus.md`
+    /// §5.3.2).
     ///
     /// Matched on the text, for the reason [`BusError::is_session_lost`] is.
     ///
@@ -178,25 +210,16 @@ impl BusError {
     /// ```
     #[must_use]
     pub fn is_permanent(&self) -> bool {
-        let Self::Receive { reason, .. } = self else {
-            return false;
-        };
-        let reason = reason.to_ascii_lowercase();
-        [
-            "unauthorized",
-            "unauthorised",
-            "authenticationerror",
-            "authorizationerror",
-            "authentication failed",
-            "forbidden",
-            "messagingentitynotfound",
-            "entity not found",
-            "messagingentitydisabled",
-            "entity is disabled",
-            "entity disabled",
-        ]
-        .iter()
-        .any(|needle| reason.contains(needle))
+        // `Connect` too: it is what opening a plain queue receiver returns.
+        match self {
+            Self::Receive { reason, .. } | Self::Connect { reason, .. } => {
+                crate::retry::is_permanent(reason)
+            }
+            Self::NotConfigured
+            | Self::Send { .. }
+            | Self::MessageTooLarge { .. }
+            | Self::Disposition { .. } => false,
+        }
     }
 
     /// Whether the failure indicates a stale or closed AMQP link/connection that
@@ -205,10 +228,12 @@ impl BusError {
     pub fn needs_rebuild(&self) -> bool {
         match self {
             Self::Send { disposition, .. } => *disposition == Disposition::Rebuild,
-            Self::Receive { reason, .. } | Self::Disposition { reason, .. } => {
+            Self::Receive { reason, .. }
+            | Self::Disposition { reason, .. }
+            | Self::Connect { reason, .. } => {
                 crate::retry::classify(reason) == Disposition::Rebuild
             }
-            Self::NotConfigured | Self::Connect { .. } | Self::MessageTooLarge { .. } => false,
+            Self::NotConfigured | Self::MessageTooLarge { .. } => false,
         }
     }
 }
@@ -283,6 +308,52 @@ mod tests {
         };
         assert!(!timeout.is_permanent());
         assert!(!BusError::NotConfigured.is_permanent());
+    }
+
+    #[test]
+    fn a_missing_entity_is_permanent_when_opening_a_receiver_too() {
+        // spec/03-message-bus.md §5.3.2 — a plain queue receiver reports a
+        // failed open as `Connect`, a session receiver as `Receive`.
+        let reason = "Remote peer closed with error Error { condition: AmqpError(NotFound), \
+                      description: None, info: None }";
+        assert!(
+            BusError::Connect {
+                namespace: "n".into(),
+                reason: reason.into(),
+            }
+            .is_permanent()
+        );
+        assert!(
+            BusError::Receive {
+                entity: "q".into(),
+                reason: reason.into(),
+            }
+            .is_permanent()
+        );
+    }
+
+    #[test]
+    fn a_lock_lost_as_service_bus_words_it_is_a_lost_session_and_not_a_rebuild() {
+        // spec/03-message-bus.md §5.1.5 — the condition is hyphenated on the
+        // wire, which the predicate did not recognise.
+        let reason = "Local error: RemoteClosedWithError(Error { condition: \
+                      Custom(Symbol(\"com.microsoft:session-lock-lost\")), description: None, \
+                      info: None })";
+        let errors = [
+            BusError::Receive {
+                entity: "q".into(),
+                reason: reason.into(),
+            },
+            BusError::Disposition {
+                action: "complete",
+                entity: "q".into(),
+                reason: reason.into(),
+            },
+        ];
+        for error in errors {
+            assert!(error.is_session_lost(), "{error}");
+            assert!(!error.needs_rebuild(), "{error}");
+        }
     }
 
     #[test]
