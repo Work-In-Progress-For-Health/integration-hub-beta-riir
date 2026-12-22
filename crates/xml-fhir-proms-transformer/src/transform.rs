@@ -20,7 +20,8 @@ use crate::resources;
 
 /// Why a payload did not become a bundle.
 ///
-/// Both outcomes abandon the message per
+/// No variant carries text from the payload (§2.3.1, §2.5.6, §6.6.1): this is
+/// logged. Every outcome abandons the message per
 /// [`09-transformers.md`](../../../spec/09-transformers.md) §1.6 — a
 /// payload this service cannot read is not one it should acknowledge.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -31,6 +32,9 @@ pub enum TransformError {
     /// The `eventCode` named no bundle (§2.3).
     #[error(transparent)]
     Routing(#[from] RoutingError),
+    /// A booked appointment's time could not be read (§6.6.1).
+    #[error(transparent)]
+    Appointment(#[from] resources::UnreadableAppointment),
 }
 
 /// Turn a WPAS payload into a FHIR R4B message Bundle (§1.2).
@@ -41,7 +45,8 @@ pub enum TransformError {
 ///
 /// # Errors
 ///
-/// [`TransformError`] for a payload that cannot be read or routed.
+/// [`TransformError`] for a payload that cannot be read or routed, or a booked
+/// appointment whose supplied time cannot be read.
 pub fn transform(
     payload: &str,
     uuids: &dyn UuidFactory,
@@ -100,7 +105,7 @@ pub fn transform(
         );
         builder.put(
             Slot::Clinical,
-            resources::clinical(&message, message_type, &identities, &present),
+            resources::clinical(&message, message_type, &identities, &present)?,
         );
         builder.put_maybe(Slot::Referrer, referrer);
         if consultant.is_some() {
@@ -141,7 +146,7 @@ pub fn transform(
         );
         builder.put(
             Slot::Clinical,
-            resources::clinical(&message, message_type, &identities, &present),
+            resources::clinical(&message, message_type, &identities, &present)?,
         );
         builder.put_maybe(Slot::Practitioner, practitioner);
         builder.put_maybe(Slot::Organization, organization);
@@ -199,6 +204,89 @@ mod tests {
 
         let unroutable = run("<PromsEventRequest><eventCode>NOPE</eventCode></PromsEventRequest>");
         assert!(matches!(unroutable, Err(TransformError::Routing(_))));
+    }
+
+    /// An appointment event with these two fields.
+    fn appointment(code: &str, date: &str, time: &str) -> String {
+        format!(
+            "<PromsEventRequest><eventCode>{code}</eventCode><nhsNumber>9434765994</nhsNumber>\
+             <appointmentDate>{date}</appointmentDate><appointmentTime>{time}</appointmentTime>\
+             </PromsEventRequest>"
+        )
+    }
+
+    #[test]
+    fn a_booked_appointment_with_an_unreadable_time_fails() {
+        // spec/16-proms-transformer.md §6.6.1 — it used to be sent as `booked`
+        // with no start and no end.
+        for code in ["PREOP-AS", "PREOP", "PREOP-AR"] {
+            for (date, time) in [
+                ("2026-10-07", "half past 9"),
+                ("07 October", "09:30"),
+                ("", "09:30"),
+                ("someday", ""),
+            ] {
+                let error = run(&appointment(code, date, time)).unwrap_err();
+                assert!(matches!(error, TransformError::Appointment(_)), "{error}");
+                let text = format!("{error} {error:?}");
+                assert!(text.contains("appointmentTime"), "{text}");
+                for value in ["half past 9", "October", "09:30", "someday"] {
+                    assert!(!text.contains(value), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_appointment_time_the_python_reads_is_sent() {
+        // §6.1.1a and §6.6.
+        for time in ["9:30", "0930", "09:30:00.000", "09:30"] {
+            let bundle = run(&appointment("PREOP-AS", "2026-10-07", time)).unwrap();
+            let resource = &bundle["entry"][2]["resource"];
+            assert_eq!(resource["status"], "booked");
+            assert_eq!(resource["start"], "2026-10-07T09:30:00Z", "{time}");
+            assert_eq!(resource["end"], resource["start"]);
+        }
+    }
+
+    #[test]
+    fn a_cancellation_a_procedure_and_an_unsupplied_time_are_still_sent() {
+        // §6.6.2.
+        for (code, date, time, element) in [
+            ("CANCELLED", "2026-10-07", "half past 9", "start"),
+            (
+                "SURGERY-PROC",
+                "2026-10-07",
+                "half past 9",
+                "performedDateTime",
+            ),
+            ("PREOP-AS", "", "", "start"),
+        ] {
+            let bundle = run(&appointment(code, date, time)).unwrap();
+            assert!(
+                bundle["entry"][2]["resource"].get(element).is_none(),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_error_quotes_the_payload() {
+        // §2.3.1, §2.5.6 and spec/index.md §0.8.4 — these texts reach the log
+        // and the event store. Each payload used to surface a marker.
+        for payload in [
+            "<R><notes>seen by <MARKER</notes></R>",
+            "<R><notes>seen by <MARKER> today</notes></R>",
+            "<R><notes>Smith &MARKER; Sons</notes></R>",
+            "<R MARKER='1' MARKER='2'/>",
+            "<MARKER:R/>",
+            "<R><eventCode>MARKER</eventCode></R>",
+            "<MARKER/>",
+        ] {
+            let error = run(payload).unwrap_err();
+            let text = format!("{error} {error:?}");
+            assert!(!text.to_uppercase().contains("MARKER"), "{payload}: {text}");
+        }
     }
 
     fn types_of(bundle: &serde_json::Value) -> Vec<&str> {

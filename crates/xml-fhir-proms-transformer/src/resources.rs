@@ -42,6 +42,26 @@ fn put(object: &mut Map<String, Value>, key: &str, value: Option<Value>) {
     }
 }
 
+/// Say that a supplied value could not be read, by the name of its WPAS field
+/// (§6.1.1). Never the value: it is a date from a patient's record
+/// (`spec/index.md` §0.8).
+fn warn_unreadable(field: &str) {
+    tracing::warn!(
+        field,
+        "a WPAS date or time could not be read; the element is omitted"
+    );
+}
+
+/// `raw` as a FHIR date for the element `field` fills. A blank one is absent
+/// without comment; an unreadable one is absent with a warning (§6.1.1).
+fn date_or_warn(raw: &str, field: &str) -> Option<Value> {
+    let date = to_fhir_date(raw);
+    if date.is_none() && !raw.trim().is_empty() {
+        warn_unreadable(field);
+    }
+    date.map(|d| json!(d))
+}
+
 /// A `Reference` to another entry (§4.3), or `None` when that slot has no
 /// identity in this bundle shape. Callers also test the slot is *present*,
 /// so a reference never points at an omitted entry.
@@ -344,7 +364,10 @@ pub fn patient(
     put(
         &mut patient,
         "birthDate",
-        to_fhir_date(message.get_or_empty(&["dob", "BIRTHDATE", "birthDate"])).map(|d| json!(d)),
+        date_or_warn(
+            message.get_or_empty(&["dob", "BIRTHDATE", "birthDate"]),
+            "dob",
+        ),
     );
 
     put(
@@ -462,7 +485,16 @@ enum Deceased {
 fn deceased(message: &PromsMessage) -> Option<Deceased> {
     let raw = message.get(&["DOD", "dod", "DEATHDATE", "deathDate"])?;
 
-    Some(to_fhir_datetime(raw).map_or(Deceased::Unknown, Deceased::At))
+    Some(to_fhir_datetime(raw).map_or_else(
+        || {
+            tracing::warn!(
+                field = "DOD",
+                "a WPAS date could not be read; deceasedBoolean is sent instead"
+            );
+            Deceased::Unknown
+        },
+        Deceased::At,
+    ))
 }
 
 /// One `Patient.telecom` source: WPAS aliases, `system`, optional `use`.
@@ -609,7 +641,10 @@ pub fn service_request(message: &PromsMessage, identities: &Identities, present:
     put(
         &mut request,
         "occurrenceDateTime",
-        to_fhir_date(message.get_or_empty(&["eventDate", "event_date"])).map(|d| json!(d)),
+        date_or_warn(
+            message.get_or_empty(&["eventDate", "event_date"]),
+            "eventDate",
+        ),
     );
 
     if present.contains(&Slot::Referrer) {
@@ -659,7 +694,13 @@ pub fn procedure(message: &PromsMessage, identities: &Identities) -> Value {
     put(
         &mut procedure,
         "performedDateTime",
-        appointment_datetime(message).map(|d| json!(d)),
+        // §6.6.2 — the procedure happened whether or not its time is legible.
+        appointment_datetime(message)
+            .unwrap_or_else(|UnreadableAppointment| {
+                warn_unreadable("appointmentDate, appointmentTime");
+                None
+            })
+            .map(|d| json!(d)),
     );
 
     Value::Object(procedure)
@@ -685,13 +726,28 @@ fn patient_participant_status(message: &PromsMessage) -> &'static str {
 /// §6.6's `Appointment`: scheduled, rescheduled or cancelled, selected by
 /// `message_type.appointment_status`. `present` gates the practitioner
 /// participant, as for [`service_request`].
-#[must_use]
+///
+/// # Errors
+///
+/// [`UnreadableAppointment`] for a `booked` one whose supplied date or time
+/// cannot be read (§6.6.1).
 pub fn appointment(
     message: &PromsMessage,
     message_type: &MessageType,
     identities: &Identities,
     present: &[Slot],
-) -> Value {
+) -> Result<Value, UnreadableAppointment> {
+    let status = message_type.appointment_status.unwrap_or(BOOKED);
+    let start = match appointment_datetime(message) {
+        Ok(start) => start,
+        // §6.6.1 — a booking nobody can place is not sent as a booking.
+        Err(unreadable) if status == BOOKED => return Err(unreadable),
+        Err(UnreadableAppointment) => {
+            warn_unreadable("appointmentDate, appointmentTime"); // §6.6.2
+            None
+        }
+    };
+
     let mut participants = vec![json!({
         "actor": reference(identities, Slot::Patient, "Patient"),
         "status": patient_participant_status(message),
@@ -711,10 +767,7 @@ pub fn appointment(
         json!(identities.get(Slot::Clinical).unwrap_or_default()),
     );
     appointment.insert("meta".to_string(), profile_meta(fhir::APPOINTMENT_PROFILE));
-    appointment.insert(
-        "status".to_string(),
-        json!(message_type.appointment_status.unwrap_or("booked")),
-    );
+    appointment.insert("status".to_string(), json!(status));
     appointment.insert("participant".to_string(), json!(participants));
 
     // Upstream #346: `activityNotekey` identifies the appointment.
@@ -736,12 +789,12 @@ pub fn appointment(
 
     // §6.6 and §9.5 — WPAS supplies no duration, so `end` equals `start`.
     // A zero-length appointment is what a downstream calendar receives.
-    if let Some(start) = appointment_datetime(message) {
+    if let Some(start) = start {
         appointment.insert("start".to_string(), json!(start));
         appointment.insert("end".to_string(), json!(start));
     }
 
-    Value::Object(appointment)
+    Ok(Value::Object(appointment))
 }
 
 /// §6.7's `Encounter`: the class and status come from
@@ -1066,8 +1119,23 @@ fn system_id_of(message: &PromsMessage) -> String {
         .to_string()
 }
 
+/// The `Appointment.status` that claims a time (§6.6.1).
+const BOOKED: &str = "booked";
+
+/// A supplied `appointmentDate` or `appointmentTime` that cannot be read
+/// (§6.6.1). Names the fields and holds no value (`spec/index.md` §0.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the appointment is booked but its time cannot be read: \
+     appointmentDate and appointmentTime are not a date and time"
+)]
+pub struct UnreadableAppointment;
+
 /// `appointmentDate` and `appointmentTime`, concatenated (§6.5, §6.6).
-fn appointment_datetime(message: &PromsMessage) -> Option<String> {
+///
+/// `Ok(None)` when neither was supplied, which is not the same as supplied and
+/// unreadable: §6.6.1 turns on the difference.
+fn appointment_datetime(message: &PromsMessage) -> Result<Option<String>, UnreadableAppointment> {
     let date = message.get_or_empty(&["appointmentDate", "appointment_date"]);
     let at = message.get_or_empty(&["appointmentTime", "appointment_time"]);
 
@@ -1075,25 +1143,30 @@ fn appointment_datetime(message: &PromsMessage) -> Option<String> {
     let combined = combined.trim();
 
     if combined.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     to_fhir_datetime(combined)
+        .map(Some)
+        .ok_or(UnreadableAppointment)
 }
 
 /// The clinical resource for a bundle (§2.2): dispatches on
 /// `message_type.clinical` to the one builder that bundle shape uses.
-#[must_use]
+///
+/// # Errors
+///
+/// As [`appointment`]; the other three cannot fail.
 pub fn clinical(
     message: &PromsMessage,
     message_type: &MessageType,
     identities: &Identities,
     present: &[Slot],
-) -> Value {
-    match message_type.clinical {
+) -> Result<Value, UnreadableAppointment> {
+    Ok(match message_type.clinical {
         Clinical::ServiceRequest => service_request(message, identities, present),
         Clinical::Procedure => procedure(message, identities),
-        Clinical::Appointment => appointment(message, message_type, identities, present),
+        Clinical::Appointment => appointment(message, message_type, identities, present)?,
         Clinical::Encounter => encounter(message, message_type, identities),
-    }
+    })
 }

@@ -293,7 +293,36 @@ bundle** rather than emitted empty (§3.2).
 
 §6.1.1 `to_fhir_date` accepts an ISO datetime as well as a date, and falls
 back to a list of common NHS representations. Unparseable leaves the element
-unset with a warning.
+unset with a warning, which names the source field and never the value.
+A value with an offset keeps the date written in it:
+`1980-05-01T00:00:00+01:00` is `1980-05-01`, although it is still April in UTC.
+
+§6.1.1a **What is read.** Any date form, alone or followed by any time form
+after one `T` or whitespace:
+
+| Date | Time | Offset, optional |
+| --- | --- | --- |
+| `YYYY-MM-DD` | `HH:MM` | `Z` |
+| `YYYYMMDD` | `HH:MM:SS` | `+HH:MM`, `-HH:MM` |
+| `DD/MM/YYYY` | `HHMM`, `HHMMSS`, `HH` | `+HHMM`, `-HHMM` |
+| `DD-MM-YYYY` | seconds may carry a fraction, which is dropped | `+HH`, `-HH` |
+
+and `YYYYMMDDHHMMSS`. Where a separator divides the parts, a one-digit day,
+month, hour or minute is read (`1/5/1980`, `9:30`), as the Python's `strptime`
+does. The first version of this service required two digits and no offset or
+fraction, so `1/5/1980` lost a birth date and `9:30` an appointment time that
+the Python had been sending, and neither left a warning. Found by audit,
+2026-12-22, by running both over the same values.
+
+§6.1.1b **What is deliberately not read, though the Python reads it.** In a
+run-together value a missing digit is ambiguous: the Python's `strptime` takes
+`2026111` for 1 November and `202608220915` for 09:01:05. Those are refused
+rather than guessed (§6.0.1). ISO week dates (`2026-W34-6`), a separator other
+than `T` or whitespace (`2026-08-22_09:15`), and a fraction of a minute are not
+read either; no WPAS payload has been seen with one. The other way about, this
+service reads some combinations the Python does not (`22-08-2026 09:15`), and
+each has one possible meaning. Over 25,160 generated values the two never read
+one value as two different moments (2026-12-22).
 
 §6.1.2 `to_fhir_datetime` returns a **timezone-aware** value: WPAS carries
 no offset, so **UTC is assumed**. A date-only value becomes midnight UTC.
@@ -394,6 +423,19 @@ now carries it.
 | `serviceType` | `main_specialty_name`, `mainSpecialtyName`, `specialty_name` | `display` only, no code |
 | `start` | `appointmentDate` + `appointmentTime` | §6.1.2 |
 | `end` | — | **Set equal to `start`** — WPAS supplies no duration; §9.5 |
+
+§6.6.1 **A `booked` appointment whose supplied date or time cannot be read
+fails the transform.** The Python, and this service at first, sent it as
+`booked` with neither `start` nor `end`: an appointment the patient is told
+about and nobody can place, which FHIR also forbids (`app-3` allows a missing
+time only for `proposed`, `cancelled` and `waitlist`). The text names the two
+source fields and not their values. This is a **deviation**.
+
+§6.6.2 A `cancelled` appointment, and §6.5's `performedDateTime`, omit the
+element with the warning of §6.1.1 instead: a cancellation is still worth
+sending. A booked appointment that supplies **neither** field is still sent
+without a time, as the Python sends it; whether it should be is for the Hub
+team.
 
 ### §6.7 `Encounter` (`INPATIENT`, `PREREAD`, `PREOP-VIS`, `SURGERY-DN`)
 
@@ -545,6 +587,10 @@ bundle, and no reference dangles.
 
 §8.5 Unit: §5.2's unknown source leaving fields absent, and §7.2's
 unresolved code leaving the coding absent.
+
+§8.5a Unit: every row of §6.1.1a and both refusals of §6.1.1b; §6.6.1 and
+§6.6.2; and that no text from the payload appears in any error of §2.3, §2.5.6
+or §6.6.1 ([`index.md`](index.md) §0.8.4).
 
 §8.6 Every produced bundle validates against the FHIR R4B `Bundle` profile.
 

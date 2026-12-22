@@ -11,34 +11,7 @@
 //! "confirm with the spec owner"; that confirmation does not appear to
 //! have happened.
 
-use time::format_description::BorrowedFormatItem;
-use time::macros::format_description;
-use time::{Date, OffsetDateTime, PrimitiveDateTime, UtcOffset};
-
-/// Date-only formats, tried in order (§6.1.1).
-///
-/// The WPAS date format is not stated in the wiki mapping, so the common
-/// NHS and ISO representations are all accepted.
-const DATE_ONLY: [&[BorrowedFormatItem<'_>]; 4] = [
-    format_description!("[year]-[month]-[day]"),
-    format_description!("[year][month][day]"),
-    format_description!("[day]/[month]/[year]"),
-    format_description!("[day]-[month]-[year]"),
-];
-
-/// Date-and-time formats, tried in order (§6.1.2).
-///
-/// The first format that parses wins. No zone is parsed: a value is taken as
-/// UTC (see `render`).
-const DATE_TIME: [&[BorrowedFormatItem<'_>]; 7] = [
-    format_description!("[year]-[month]-[day]T[hour]:[minute]:[second]"),
-    format_description!("[year]-[month]-[day] [hour]:[minute]:[second]"),
-    format_description!("[year]-[month]-[day]T[hour]:[minute]"),
-    format_description!("[year]-[month]-[day] [hour]:[minute]"),
-    format_description!("[year][month][day][hour][minute][second]"),
-    format_description!("[day]/[month]/[year] [hour]:[minute]:[second]"),
-    format_description!("[day]/[month]/[year] [hour]:[minute]"),
-];
+use time::{Date, Month, OffsetDateTime, Time, UtcOffset};
 
 /// Title prefixes seen in the WPAS consultant name field (§6.1.3).
 const NAME_PREFIXES: [&str; 14] = [
@@ -58,10 +31,160 @@ const NAME_PREFIXES: [&str; 14] = [
     "DAME",
 ];
 
+/// A WPAS date, with the time and offset when it carried them (§6.1.1a).
+struct Moment {
+    /// The date as written, before any offset is applied.
+    date: Date,
+    /// Midnight when only a date was supplied (§6.1.2).
+    clock: Time,
+    /// UTC when none was supplied (§6.1.2 and §9.3).
+    offset: UtcOffset,
+}
+
+impl Moment {
+    /// Read any form §6.1.1a lists.
+    ///
+    /// By hand rather than with a list of format descriptions, because the
+    /// forms multiply (four dates by six times by four offsets) and the first
+    /// version's list of seven left out ones the Python had been reading.
+    fn read(raw: &str) -> Option<Self> {
+        let value = raw.trim();
+
+        // `YYYYMMDDHHMMSS`: all fourteen or nothing. The Python reads twelve
+        // digits as 09:01:05 where the sender meant 09:15 (§6.1.1b).
+        if value.len() == 14 && all_digits(value) {
+            return Some(Self {
+                date: read_date(value.get(..8)?)?,
+                clock: read_clock(value.get(8..)?)?,
+                offset: UtcOffset::UTC,
+            });
+        }
+
+        let Some((date, rest)) =
+            value.split_once(|c: char| matches!(c, 'T' | 't') || c.is_whitespace())
+        else {
+            return Some(Self {
+                date: read_date(value)?,
+                clock: Time::MIDNIGHT,
+                offset: UtcOffset::UTC,
+            });
+        };
+        let rest = rest.trim_start();
+        let (clock, offset) = if let Some(clock) = rest.strip_suffix('Z') {
+            (clock, UtcOffset::UTC)
+        } else if let Some((clock, ahead)) = rest.split_once('+') {
+            (clock, read_offset(ahead)?)
+        } else if let Some((clock, behind)) = rest.split_once('-') {
+            let seconds = read_offset(behind)?.whole_seconds().checked_neg()?;
+            (clock, UtcOffset::from_whole_seconds(seconds).ok()?)
+        } else {
+            (rest, UtcOffset::UTC)
+        };
+
+        Some(Self {
+            date: read_date(date)?,
+            // `09:30 +01:00`: a space before the offset is allowed.
+            clock: read_clock(clock.trim_end())?,
+            offset,
+        })
+    }
+}
+
+/// Whether every character is an ASCII digit, and there is at least one.
+fn all_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// One or two digits: a day, a month, an hour, a minute or a second.
+fn short_number(text: &str) -> Option<u8> {
+    (text.len() <= 2 && all_digits(text))
+        .then(|| text.parse().ok())
+        .flatten()
+}
+
+/// The date column of §6.1.1a.
+fn read_date(text: &str) -> Option<Date> {
+    let (year, month, day) = if text.len() == 8 && all_digits(text) {
+        (text.get(..4)?, text.get(4..6)?, text.get(6..)?)
+    } else {
+        let slashed = text.contains('/');
+        let mut parts = text.split(if slashed { '/' } else { '-' });
+        let (first, month, last) = (parts.next()?, parts.next()?, parts.next()?);
+        if parts.next().is_some() {
+            return None;
+        }
+        // The four-digit part is the year, so no order is ever guessed.
+        // `YYYY/MM/DD` is not a form either implementation reads.
+        if first.len() == 4 && !slashed {
+            (first, month, last)
+        } else {
+            (last, month, first)
+        }
+    };
+
+    if year.len() != 4 || !all_digits(year) {
+        return None;
+    }
+    let year = year.parse().ok().filter(|year| *year > 0)?;
+    let month = Month::try_from(short_number(month)?).ok()?;
+    Date::from_calendar_date(year, month, short_number(day)?).ok()
+}
+
+/// The time column of §6.1.1a. A fraction needs seconds in front of it, and is
+/// dropped: `render` writes whole seconds.
+fn read_clock(text: &str) -> Option<Time> {
+    let (text, fraction) = text
+        .split_once(['.', ','])
+        .map_or((text, None), |(whole, fraction)| (whole, Some(fraction)));
+
+    let (hour, minute, second) = if text.contains(':') {
+        let mut parts = text.split(':');
+        let found = (parts.next()?, parts.next()?, parts.next());
+        if parts.next().is_some() {
+            return None;
+        }
+        found
+    } else {
+        // Whole pairs only, for the reason §6.1.1b gives.
+        match text.len() {
+            2 => (text, "00", None),
+            4 => (text.get(..2)?, text.get(2..)?, None),
+            6 => (text.get(..2)?, text.get(2..4)?, text.get(4..)),
+            _ => return None,
+        }
+    };
+    if fraction.is_some_and(|digits| second.is_none() || !all_digits(digits)) {
+        return None;
+    }
+
+    Time::from_hms(
+        short_number(hour)?,
+        short_number(minute)?,
+        short_number(second.unwrap_or("00"))?,
+    )
+    .ok()
+}
+
+/// The size of an offset, after its sign: `HH`, `HHMM` or `HH:MM`.
+fn read_offset(text: &str) -> Option<UtcOffset> {
+    // The same shapes as a time of day, and the same limits on each part.
+    let (hours, minutes, seconds) = read_clock(text)?.as_hms();
+    UtcOffset::from_hms(
+        hours.try_into().ok()?,
+        minutes.try_into().ok()?,
+        seconds.try_into().ok()?,
+    )
+    .ok()
+}
+
 /// Parse a WPAS date/time (§6.1.2).
 ///
 /// Returns a **UTC** value: WPAS carries no offset, and a naive datetime is
-/// not a FHIR `dateTime`. A date-only value becomes midnight UTC.
+/// not a FHIR `dateTime`. A date-only value becomes midnight UTC, and one that
+/// does carry an offset is converted.
+///
+/// `None` for a blank value and for one that cannot be read; the caller, which
+/// knows the field, is the one to say so.
 ///
 /// # Examples
 ///
@@ -70,6 +193,10 @@ const NAME_PREFIXES: [&str; 14] = [
 ///
 /// assert_eq!(
 ///     to_fhir_datetime("2026-08-22T09:15:00").as_deref(),
+///     Some("2026-08-22T09:15:00Z")
+/// );
+/// assert_eq!(
+///     to_fhir_datetime("22/8/2026 9:15").as_deref(),
 ///     Some("2026-08-22T09:15:00Z")
 /// );
 ///
@@ -84,32 +211,22 @@ const NAME_PREFIXES: [&str; 14] = [
 /// ```
 #[must_use]
 pub fn to_fhir_datetime(raw: &str) -> Option<String> {
-    let value = raw.trim();
-    if value.is_empty() {
-        return None;
-    }
-
-    // An ISO value carrying its own offset is taken as it stands.
-    if let Ok(parsed) = OffsetDateTime::parse(
-        &value.replace('Z', "+00:00"),
-        &time::format_description::well_known::Rfc3339,
-    ) {
-        return Some(render(parsed.to_offset(UtcOffset::UTC)));
-    }
-
-    for format in DATE_TIME {
-        if let Ok(parsed) = PrimitiveDateTime::parse(value, format) {
-            return Some(render(parsed.assume_utc()));
-        }
-    }
-
-    // §6.1.2 — a date-only value is a valid dateTime at midnight.
-    to_fhir_date(value).map(|date| format!("{date}T00:00:00Z"))
+    let moment = Moment::read(raw)?;
+    moment
+        .date
+        .with_time(moment.clock)
+        .assume_offset(moment.offset)
+        // The last hours of year 9999, and the first of year 1, have no UTC
+        // equivalent a FHIR `dateTime` can carry.
+        .checked_to_offset(UtcOffset::UTC)
+        .filter(|at| at.year() > 0)
+        .map(render)
 }
 
 /// Parse a WPAS date (§6.1.1).
 ///
-/// Accepts an ISO datetime as well, taking its date part.
+/// Accepts an ISO datetime as well, taking its date part **as written**: a
+/// birth date does not move because its midnight was sent with an offset.
 ///
 /// # Examples
 ///
@@ -119,28 +236,14 @@ pub fn to_fhir_datetime(raw: &str) -> Option<String> {
 /// assert_eq!(to_fhir_date("2026-08-22").as_deref(), Some("2026-08-22"));
 /// assert_eq!(to_fhir_date("22/08/2026").as_deref(), Some("2026-08-22"));
 /// assert_eq!(to_fhir_date("20260822").as_deref(), Some("2026-08-22"));
+/// assert_eq!(
+///     to_fhir_date("2026-08-22T00:00:00+01:00").as_deref(),
+///     Some("2026-08-22")
+/// );
 /// ```
 #[must_use]
 pub fn to_fhir_date(raw: &str) -> Option<String> {
-    let value = raw.trim();
-    if value.is_empty() {
-        return None;
-    }
-
-    // §6.1.1 — an ISO datetime may be supplied where only a date is needed.
-    for format in DATE_TIME {
-        if let Ok(parsed) = PrimitiveDateTime::parse(value, format) {
-            return Some(iso_date(parsed.date()));
-        }
-    }
-
-    for format in DATE_ONLY {
-        if let Ok(parsed) = Date::parse(value, format) {
-            return Some(iso_date(parsed));
-        }
-    }
-
-    None
+    Moment::read(raw).map(|moment| iso_date(moment.date))
 }
 
 /// A date as FHIR spells it: zero-padded `YYYY-MM-DD`.
@@ -321,6 +424,88 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn the_forms_the_python_reads_are_read_to_the_same_moment() {
+        // spec/16-proms-transformer.md §6.1.1a. The expected values are the
+        // Python's own (`mapping_utils.py`, Python 3.13), not a reading of it.
+        for (raw, expected) in [
+            ("2026-10-07 9:30", "2026-10-07T09:30:00Z"),
+            ("2026-10-07 0930", "2026-10-07T09:30:00Z"),
+            ("2026-10-07 093015", "2026-10-07T09:30:15Z"),
+            ("2026-10-07 09:30:00.000", "2026-10-07T09:30:00Z"),
+            ("2026-10-07  09:30", "2026-10-07T09:30:00Z"),
+            ("20261007T0930", "2026-10-07T09:30:00Z"),
+            ("20261007 09:30", "2026-10-07T09:30:00Z"),
+            ("7/10/2026 9:30", "2026-10-07T09:30:00Z"),
+            ("2026-1-7 9:5", "2026-01-07T09:05:00Z"),
+            ("2026-10-07t09:30:00 +00:00", "2026-10-07T09:30:00Z"),
+            ("1980-05-01T00:00:00Z", "1980-05-01T00:00:00Z"),
+            ("1980-05-01 00:00:00.0", "1980-05-01T00:00:00Z"),
+            ("1/5/1980", "1980-05-01T00:00:00Z"),
+            ("1-5-1980", "1980-05-01T00:00:00Z"),
+        ] {
+            assert_eq!(to_fhir_datetime(raw).as_deref(), Some(expected), "{raw}");
+            assert_eq!(
+                to_fhir_date(raw).as_deref(),
+                expected.split('T').next(),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_date_with_an_offset_keeps_the_day_that_was_written() {
+        // §6.1.1 — a birth date must not move to the day before.
+        for raw in [
+            "1980-05-01T00:00:00+01:00",
+            "1980-05-01T00:00+0100",
+            "1980-05-01T23:30:00-05",
+        ] {
+            assert_eq!(to_fhir_date(raw).as_deref(), Some("1980-05-01"), "{raw}");
+        }
+        assert_eq!(
+            to_fhir_datetime("1980-05-01T00:00:00+01:00").as_deref(),
+            Some("1980-04-30T23:00:00Z")
+        );
+        assert_eq!(
+            to_fhir_datetime("1980-05-01T23:30:00-05").as_deref(),
+            Some("1980-05-02T04:30:00Z")
+        );
+    }
+
+    #[test]
+    fn an_ambiguous_or_impossible_value_is_not_guessed_at() {
+        // §6.1.1b, then values neither implementation reads. The last two are
+        // the ends of the calendar, where a conversion could overflow.
+        for raw in [
+            "2026111",
+            "202608220915",
+            "2026-W34-6",
+            "2026-10-07 930",
+            "2026-10-07 25:00",
+            "2026-10-07 24:00",
+            "2026-10-07 09:60",
+            "2026-10-07 09:30 pm",
+            "2026-10-07 09:30.5",
+            "2026-10-07_09:30",
+            "2026-10-07 09:30:00.",
+            "2026-10-07T",
+            "2026-10-07T00:00:00 09:30",
+            "2026/10/07",
+            "7/10/26",
+            "09:30",
+            "0000-01-01",
+            "+026-10-07",
+            "2026-10-07T09:30:00+",
+            "2026-10-07T09:30:00+99:00",
+        ] {
+            assert_eq!(to_fhir_datetime(raw), None, "{raw}");
+            assert_eq!(to_fhir_date(raw), None, "{raw}");
+        }
+        assert_eq!(to_fhir_datetime("9999-12-31T23:59:00-01:00"), None);
+        assert_eq!(to_fhir_datetime("0001-01-01T00:00:00+01:00"), None);
     }
 
     #[test]
