@@ -89,6 +89,8 @@ any value `hyper` admits. See
 | Malformed XML | 400 | `Client` | `Malformed SOAP XML request.` |
 | Root is not `Envelope` | 400 | `Client` | `SOAP Envelope element is missing.` |
 | No `Body` | 400 | `Client` | `SOAP Body element is missing.` |
+| Content after the envelope (§3.7) | 400 | `Client` | `Malformed SOAP XML request.` |
+| Several `Body` children | 400 | `Client` | `SOAP Envelope must contain a single Body element.` |
 | Body has zero or several element children | 400 | `Client` | `SOAP Body must contain exactly one business payload element.` |
 | Structure not allowed | 400 | `Client.Validation` | `Unsupported HL7 message structure '{s}'. Allowed values: {sorted, comma-space}` |
 | No schema for the group and structure | 500 | `Server.Configuration` | `SOAP schema mapping is not configured.` |
@@ -100,10 +102,9 @@ any value `hyper` admits. See
 §3.1a **Checked arithmetic** (`rust-checked-arithmetic`): the crate denies
 `arithmetic_side_effects`, `as_conversions`, `indexing_slicing`, `string_slice`,
 `integer_division` and `unreachable`. `payload::extract` locates the payload
-with `str::get` and `checked_*`, and an empty local name matches nothing (it
-would otherwise never advance). Nothing in this crate substitutes a value for
-invalid input: a payload that cannot be located is `None`, and `hl7-2-soap`
-refuses the message.
+with `str::get` and `checked_*`. Nothing in this crate substitutes a value for
+invalid input: a payload that cannot be located is `None`, and the message is
+refused.
 
 §3.2 Element matching is on **local name only**. The same envelope arrives
 as `soapenv:`, `soap:`, `SOAP-ENV:` or unprefixed depending on the sending
@@ -120,6 +121,26 @@ the response.
 §3.5 XML parsing MUST be hardened against entity expansion and external
 entity resolution. The Python uses `defusedxml`; the Rust reader MUST NOT
 resolve external entities and MUST bound entity expansion.
+
+§3.6 **The element that is checked is the element that is stored and
+forwarded.** The payload is the single element child of the `Body` that is
+itself a child of the root `Envelope`. Steps 4 to 9 read that element, and the
+text used by steps 10, 12 and 13 MUST be that element's own text. It MUST NOT
+be found by searching for its name: until 2026-12 the text was the *first*
+element of that name anywhere in the request, so a header entry with the same
+name was forwarded in place of the payload whose authority had been checked.
+The located text is parsed again and compared with the checked element; if they
+differ the request is refused with the catch-all 500 and nothing is sent.
+Tests: `an_element_of_the_same_name_elsewhere_is_never_taken_for_the_payload`
+(`src/payload.rs`), `only_the_body_payload_is_stored_and_forwarded`
+(`tests/endpoint.rs`).
+
+§3.7 **Nothing but comments, processing instructions and white space may follow
+the envelope.** Anything else is `Malformed SOAP XML request.` The envelope
+reader stops at the end of the first element, so a second envelope in one
+request was dropped while the sender was answered 200: a message lost and
+acknowledged. Python's `defusedxml` refuses such a document too. Test:
+`content_after_the_envelope_is_refused` (`tests/endpoint.rs`).
 
 ---
 

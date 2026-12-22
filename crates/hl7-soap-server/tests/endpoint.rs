@@ -646,3 +646,66 @@ async fn completed_connections_are_reaped_while_accepting() {
     assert_eq!(server.bus.all_sent(EGRESS).len(), 15);
     server.stop().await;
 }
+
+#[tokio::test]
+async fn only_the_body_payload_is_stored_and_forwarded() {
+    // `spec/08-hl7-soap-server.md` §3.6 — a header entry with the payload's
+    // name comes first in the document and has been checked by nobody.
+    let server = start(&[]).await;
+    let start_of_payload = LIMS.find("<ns0:ADT_A05").unwrap();
+    let end_of_payload = LIMS.find("</ns0:ADT_A05>").unwrap() + "</ns0:ADT_A05>".len();
+    let payload = &LIMS[start_of_payload..end_of_payload];
+    let decoy = payload.replace("6778031837018553261z82215", "DECOY");
+    assert_ne!(decoy, payload);
+    let request = format!(
+        "<S:Envelope xmlns:S=\"http://schemas.xmlsoap.org/soap/envelope/\">\
+         <S:Header>{decoy}</S:Header><S:Body>{payload}</S:Body></S:Envelope>"
+    );
+
+    let answer = post(server.address, &request).await;
+
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert!(
+        answer.body.contains("6778031837018553261z82215"),
+        "{}",
+        answer.body
+    );
+    let sent = server.bus.all_sent(EGRESS);
+    assert_eq!(sent.len(), 1);
+    assert!(!sent[0].text().unwrap().contains("DECOY"));
+    let stored = server.bus.all_sent(STORE);
+    let event = stored[0].text().unwrap();
+    let (_, xml_payload) = event.split_once("\"XmlPayload\"").expect("it is stored");
+    assert!(xml_payload.contains("6778031837018553261z82215"));
+    assert!(!xml_payload.contains("DECOY"), "{xml_payload}");
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn content_after_the_envelope_is_refused() {
+    // `spec/08-hl7-soap-server.md` §3.7 — the second message would be lost
+    // while the sender was told it had been taken.
+    let server = start(&[]).await;
+    let second = LIMS
+        .find("<SOAP-ENV:Envelope")
+        .map(|at| &LIMS[at..])
+        .unwrap();
+
+    for trailing in [second, "text", "<x/>"] {
+        let answer = post(server.address, &format!("{LIMS}{trailing}")).await;
+        assert_eq!(answer.status, 400);
+        assert!(
+            answer.body.contains("Malformed SOAP XML request."),
+            "{}",
+            answer.body
+        );
+    }
+    assert_eq!(server.bus.all_sent(EGRESS), [] as [ihb_bus::Incoming; 0]);
+
+    // A comment and white space are not content.
+    let answer = post(server.address, &format!("{LIMS}<!-- end -->\n")).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+
+    server.stop().await;
+}

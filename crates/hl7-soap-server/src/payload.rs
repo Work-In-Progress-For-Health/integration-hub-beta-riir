@@ -25,11 +25,36 @@
 //! the whole SOAP request as `RawPayload` beside this, so the full context
 //! is never actually lost.
 
-/// The raw XML of the first element with this local name.
+//!
+//! # The payload is found by position, not by name
+//!
+//! The element that is authorised must be the element that is forwarded
+//! (`spec/08-hl7-soap-server.md` §3.6). An element's *name* does not
+//! identify it: a header entry, or an element nested in another, can carry
+//! the same name as the payload and come first. So this walks to the same
+//! place `Envelope::payload` reads, the one element child of the `Body`
+//! that is itself a child of the root, and the caller checks that what was
+//! sliced parses back to the very element it authorised.
+
+use hl7_2_soap::xml::Element;
+
+/// How many elements are open around the `Body`: the `Envelope`.
+const BODY_DEPTH: usize = 1;
+
+/// How many elements are open around the payload: `Envelope` and `Body`.
+const PAYLOAD_DEPTH: usize = 2;
+
+/// The raw XML of the element the envelope's `Body` carries, provided it is
+/// `authorised`.
 ///
-/// Returns the slice from its opening `<` to the end of its closing tag,
-/// including both. Handles any namespace prefix, self-closing elements, and
-/// elements nested inside others of the same name.
+/// Returns the slice from the payload's opening `<` to the end of its
+/// closing tag, including both. Handles any namespace prefix, self-closing
+/// elements, and elements nested inside others of the same name.
+///
+/// `authorised` is the element the caller read its checks from. The slice is
+/// parsed again and compared with it, so `None` means either that no payload
+/// was found or that the two readings disagree, and in both cases there is
+/// nothing safe to forward (`spec/08-hl7-soap-server.md` §3.6).
 ///
 /// # Examples
 ///
@@ -42,65 +67,69 @@
 ///     r#"<ns0:MSH><ns0:MSH.10>M1</ns0:MSH.10></ns0:MSH>"#,
 ///     r#"</ns0:ADT_A05></SOAP-ENV:Body></SOAP-ENV:Envelope>"#,
 /// );
+/// let envelope = hl7_2_soap::envelope::parse(request)?;
 ///
-/// let payload = extract(request, "ADT_A05").expect("the payload is there");
+/// let payload = extract(request, envelope.payload()?).expect("the payload is there");
 ///
 /// assert!(payload.starts_with(r#"<ns0:ADT_A05 xmlns:ns0="urn:hl7-org:v2xml">"#));
 /// assert!(payload.ends_with("</ns0:ADT_A05>"));
 /// assert!(!payload.contains("Envelope"), "and nothing outside it");
-/// ```
-///
-/// An unprefixed payload works the same way:
-///
-/// ```
-/// use hl7_soap_server::payload::extract;
-///
-/// let request = "<Envelope><Body><ADT_A39><MSH/></ADT_A39></Body></Envelope>";
-///
-/// assert_eq!(extract(request, "ADT_A39"), Some("<ADT_A39><MSH/></ADT_A39>"));
+/// # Ok::<(), hl7_2_soap::fault::Fault>(())
 /// ```
 #[must_use]
-pub fn extract<'a>(request: &'a str, local_name: &str) -> Option<&'a str> {
-    let (start, qualified) = find_open_tag(request, local_name, 0)?;
+pub fn extract<'a>(request: &'a str, authorised: &Element) -> Option<&'a str> {
+    body_child(request).filter(|slice| {
+        hl7_2_soap::xml::parse_single(slice).is_ok_and(|element| element == *authorised)
+    })
+}
 
-    // A self-closing payload — `<ADT_A05/>` — has no closing tag to find.
-    let open_end = tag_end(request, start)?;
-    let open_tag = request.get(start..open_end)?;
-    if open_tag.trim_end_matches('>').ends_with('/') {
-        return Some(open_tag);
-    }
+/// The first element child of the first `Body` child of the root element.
+fn body_child(request: &str) -> Option<&str> {
+    let mut cursor = 0;
+    let mut depth = 0_usize;
+    let mut in_body = false;
+    let mut payload_start = None;
 
-    let close_prefix = format!("</{qualified}");
-    let mut depth = 1_usize;
-    let mut cursor = open_end;
+    loop {
+        let start = next_markup_tag(request, cursor)?;
+        let end = tag_end(request, start)?;
+        cursor = end;
+        let tag = request.get(start..end)?;
 
-    while depth > 0 {
-        let lt = next_markup_tag(request, cursor)?;
-        let tail = request.get(lt..)?;
-        if tail.starts_with("</") {
-            let close_end = tag_end(request, lt)?;
-            let tag_text = request.get(lt..close_end)?.trim_end_matches('>').trim();
-            if tag_text == close_prefix {
-                depth = depth.checked_sub(1)?;
+        // A declaration opens nothing.
+        if tag.starts_with("<!") {
+            continue;
+        }
+        if tag.starts_with("</") {
+            depth = depth.checked_sub(1)?;
+            match payload_start {
+                Some(from) if depth == PAYLOAD_DEPTH => return request.get(from..end),
+                None if depth == BODY_DEPTH => in_body = false,
+                _ => {}
             }
-            cursor = close_end;
-        } else {
-            let end = tag_end(request, lt)?;
-            if let Some((tag_q, self_closing)) = parse_open_tag(request, lt, end)
-                && tag_q == qualified
-                && !self_closing
-            {
-                depth = depth.checked_add(1)?;
+            continue;
+        }
+
+        let (local, self_closing) = parse_open_tag(tag)?;
+        if payload_start.is_none() && in_body && depth == PAYLOAD_DEPTH {
+            // A self-closing payload, `<ADT_A05/>`, has no closing tag to find.
+            if self_closing {
+                return Some(tag);
             }
-            cursor = end;
+            payload_start = Some(start);
+        }
+        if !self_closing {
+            if depth == BODY_DEPTH {
+                in_body = local == "Body";
+            }
+            depth = depth.checked_add(1)?;
         }
     }
-
-    request.get(start..cursor)
 }
 
 /// Advance to the next `'<'` at or after `from` that is not inside an XML
-/// comment (`<!--...-->`) or CDATA section (`<![CDATA[...]]>`).
+/// comment (`<!--...-->`), a CDATA section (`<![CDATA[...]]>`) or a processing
+/// instruction (`<?...?>`).
 fn next_markup_tag(request: &str, mut from: usize) -> Option<usize> {
     while let Some(rel) = request.get(from..)?.find('<') {
         let at = from.checked_add(rel)?;
@@ -113,6 +142,10 @@ fn next_markup_tag(request: &str, mut from: usize) -> Option<usize> {
             let after_open = at.checked_add(9)?;
             let close_rel = request.get(after_open..)?.find("]]>")?;
             from = after_open.checked_add(close_rel)?.checked_add(3)?;
+        } else if tail.starts_with("<?") {
+            let after_open = at.checked_add(2)?;
+            let close_rel = request.get(after_open..)?.find("?>")?;
+            from = after_open.checked_add(close_rel)?.checked_add(2)?;
         } else {
             return Some(at);
         }
@@ -120,47 +153,15 @@ fn next_markup_tag(request: &str, mut from: usize) -> Option<usize> {
     None
 }
 
-/// Extract `(qualified_name, self_closing)` from an opening tag spanning `start..end`.
-fn parse_open_tag(request: &str, start: usize, end: usize) -> Option<(&str, bool)> {
-    let raw = request.get(start.checked_add(1)?..end)?;
-    if raw.starts_with(['/', '?', '!']) {
-        return None;
-    }
-    let body = raw.trim_end_matches('>');
+/// The local name of an opening tag, and whether it closes itself.
+fn parse_open_tag(tag: &str) -> Option<(&str, bool)> {
+    let body = tag.strip_prefix('<')?.strip_suffix('>')?;
     let self_closing = body.ends_with('/');
     let name_end = body
         .find(|c: char| c == '/' || c.is_whitespace())
         .unwrap_or(body.len());
-    let qualified = body.get(..name_end)?;
-    if qualified.is_empty() || qualified.matches(':').count() > 1 {
-        return None;
-    }
-    Some((qualified, self_closing))
-}
-
-/// Find the first opening tag whose local name equals `local_name`, in one
-/// forward pass skipping comments, CDATA sections, and attributes.
-fn find_open_tag<'a>(request: &'a str, local_name: &str, from: usize) -> Option<(usize, &'a str)> {
-    if local_name.is_empty() {
-        return None;
-    }
-    let mut cursor = from;
-    while let Some(lt) = next_markup_tag(request, cursor) {
-        let Some(end) = tag_end(request, lt) else {
-            cursor = lt.checked_add(1)?;
-            continue;
-        };
-        if let Some((qualified, _)) = parse_open_tag(request, lt, end) {
-            let local = qualified
-                .split_once(':')
-                .map_or(qualified, |(_, suffix)| suffix);
-            if local == local_name {
-                return Some((lt, qualified));
-            }
-        }
-        cursor = end;
-    }
-    None
+    let qualified = body.get(..name_end).filter(|name| !name.is_empty())?;
+    Some((hl7_2_soap::xml::local_name(qualified), self_closing))
 }
 
 /// One past the `>` that ends the tag beginning at `start`, ignoring `>` inside quotes.
@@ -182,6 +183,12 @@ fn tag_end(request: &str, start: usize) -> Option<usize> {
 mod tests {
     use super::*;
 
+    /// What the server does: authorise the parsed payload, then slice it.
+    fn payload_of(request: &str) -> Option<&str> {
+        let envelope = hl7_2_soap::envelope::parse(request).ok()?;
+        extract(request, envelope.payload().ok()?)
+    }
+
     /// The real LIMS request.
     const LIMS: &str = include_str!("../../../local/sample_messages/lims-to-mpi.sample.xml");
 
@@ -190,7 +197,7 @@ mod tests {
         // spec/08-hl7-soap-server.md §3 step 12 — this is what is stored as
         // `XmlPayload`, so it is checked against the actual sample rather
         // than a synthetic envelope.
-        let payload = extract(LIMS, "ADT_A05").expect("the sample carries an ADT_A05");
+        let payload = payload_of(LIMS).expect("the sample carries an ADT_A05");
 
         assert!(payload.starts_with("<ns0:ADT_A05 "), "{}", &payload[..40]);
         assert!(payload.ends_with("</ns0:ADT_A05>"));
@@ -205,7 +212,7 @@ mod tests {
     fn the_extracted_payload_still_converts() {
         // The point of extracting it. If this passes, the SOAP flow works
         // end to end at the conversion boundary.
-        let payload = extract(LIMS, "ADT_A05").unwrap();
+        let payload = payload_of(LIMS).unwrap();
         let er7 = ihb_validation::xml_to_er7(payload).expect("the real payload converts");
 
         assert!(er7.starts_with("MSH|^~\\&"), "{er7}");
@@ -225,7 +232,7 @@ mod tests {
             );
 
             assert_eq!(
-                extract(&request, "ADT_A05"),
+                payload_of(&request),
                 Some("<ADT_A05><MSH><MSH.10>M1</MSH.10></MSH></ADT_A05>"),
                 "prefix {prefix:?}"
             );
@@ -240,7 +247,7 @@ mod tests {
                        <p:MSH/></p:ADT_A05></S:Body></S:Envelope>";
 
         assert_eq!(
-            extract(request, "ADT_A05"),
+            payload_of(request),
             Some("<p:ADT_A05 xmlns:p=\"urn:hl7-org:v2xml\"><p:MSH/></p:ADT_A05>")
         );
     }
@@ -248,28 +255,41 @@ mod tests {
     #[test]
     fn a_self_closing_payload_has_no_closing_tag_to_find() {
         assert_eq!(
-            extract("<Envelope><Body><ADT_A05/></Body></Envelope>", "ADT_A05"),
+            payload_of("<Envelope><Body><ADT_A05/></Body></Envelope>"),
             Some("<ADT_A05/>")
         );
         assert_eq!(
-            extract(
-                "<Envelope><Body><ns0:ADT_A05 /></Body></Envelope>",
-                "ADT_A05"
-            ),
+            payload_of("<Envelope><Body><ns0:ADT_A05 /></Body></Envelope>"),
             Some("<ns0:ADT_A05 />")
         );
     }
 
     #[test]
-    fn a_name_that_is_a_prefix_of_another_is_not_matched() {
-        // `MSH` must not match inside `MSH.10`, and `ADT_A05` must not
-        // match inside `ADT_A05X`. Getting this wrong slices the payload at
-        // the wrong place and stores a fragment.
-        let request = "<Body><ADT_A05X><MSH.10>M1</MSH.10></ADT_A05X></Body>";
-        assert_eq!(extract(request, "ADT_A05"), None);
+    fn an_element_of_the_same_name_elsewhere_is_never_taken_for_the_payload() {
+        // `spec/08-hl7-soap-server.md` §3.6 — the payload is the child of the
+        // Body, wherever else its name appears. Searching by name returned the
+        // first of these, which nothing had authorised.
+        let payload = "<ADT_A05><MSH><MSH.10>REAL</MSH.10></MSH></ADT_A05>";
+        let decoy = "<ADT_A05><MSH><MSH.10>DECOY</MSH.10></MSH></ADT_A05>";
+        for request in [
+            format!("<Envelope><Header>{decoy}</Header><Body>{payload}</Body></Envelope>"),
+            format!("<Envelope>{decoy}<Body>{payload}</Body></Envelope>"),
+            format!(
+                "<Envelope><Header><Body>{decoy}</Body></Header><Body>{payload}</Body></Envelope>"
+            ),
+            format!("<Envelope><Header/><Body>{payload}</Body>{decoy}</Envelope>"),
+            format!("<?p <Body>{decoy}?><Envelope><Body><?p '{decoy}?>{payload}</Body></Envelope>"),
+        ] {
+            assert_eq!(payload_of(&request), Some(payload), "{request}");
+        }
+    }
 
-        let nested = "<Body><X><MSH.10>M1</MSH.10><MSH>h</MSH></X></Body>";
-        assert_eq!(extract(nested, "MSH"), Some("<MSH>h</MSH>"));
+    #[test]
+    fn a_slice_that_is_not_the_authorised_element_is_refused() {
+        // `spec/08-hl7-soap-server.md` §3.6 — the comparison, on its own.
+        let request = "<Envelope><Body><ADT_A05><MSH/></ADT_A05></Body></Envelope>";
+        let other = hl7_2_soap::xml::parse_single("<ADT_A05><PID/></ADT_A05>").unwrap();
+        assert_eq!(extract(request, &other), None);
     }
 
     #[test]
@@ -277,15 +297,20 @@ mod tests {
         // Not a shape HL7 produces, but the depth counting is the part of
         // this that is easy to get wrong, and a wrong answer here would
         // truncate a payload silently.
-        let request = "<Body><A><A>inner</A>outer</A></Body>";
-        assert_eq!(extract(request, "A"), Some("<A><A>inner</A>outer</A>"));
+        let request = "<Envelope><Body><A><A>inner</A>outer</A></Body></Envelope>";
+        assert_eq!(payload_of(request), Some("<A><A>inner</A>outer</A>"));
     }
 
     #[test]
     fn a_missing_payload_is_none_rather_than_a_panic() {
-        assert_eq!(extract("<Envelope><Body/></Envelope>", "ADT_A05"), None);
-        assert_eq!(extract("", "ADT_A05"), None);
-        assert_eq!(extract("<ADT_A05>never closed", "ADT_A05"), None);
+        for request in [
+            "<Envelope><Body/></Envelope>",
+            "<Envelope><Body></Body><ADT_A05/></Envelope>",
+            "",
+            "<Envelope><Body><ADT_A05>never closed",
+        ] {
+            assert_eq!(body_child(request), None, "{request}");
+        }
     }
 
     #[test]
@@ -304,13 +329,15 @@ mod tests {
             "< ADT_A05 >",
             "<ADT_A05/></ADT_A05>",
         ] {
-            let _ = extract(input, "ADT_A05");
+            let _ = body_child(input);
+            let _ = body_child(&format!("<Envelope><Body>{input}</Body></Envelope>"));
         }
 
         // And with multi-byte characters around the boundaries, which is
         // the shape that broke `ihb_telemetry::redact`.
         for input in ["<ADT_A05>🏥</ADT_A05>", "🏥<ADT_A05/>🏥", "<ADT_A05>é"] {
-            let _ = extract(input, "ADT_A05");
+            let _ = body_child(input);
+            let _ = body_child(&format!("<Envelope><Body>{input}</Body></Envelope>"));
         }
     }
 
@@ -323,7 +350,7 @@ mod tests {
             r#"</Body></Envelope>"#,
         );
         assert_eq!(
-            extract(with_quoted_angles, "ADT_A05"),
+            payload_of(with_quoted_angles),
             Some(r#"<ns0:ADT_A05 attr="a/>" other='x>y'><ns0:MSH/></ns0:ADT_A05>"#)
         );
 
@@ -334,7 +361,7 @@ mod tests {
             "</Body></Envelope>",
         );
         assert_eq!(
-            extract(with_comments, "ADT_A05"),
+            payload_of(with_comments),
             Some("<ADT_A05><!-- </ADT_A05> --><MSH/></ADT_A05>")
         );
     }
@@ -345,7 +372,7 @@ mod tests {
         let request =
             format!("<Envelope><Body>{comments}<ADT_A05><MSH/></ADT_A05></Body></Envelope>");
         let start = std::time::Instant::now();
-        let extracted = extract(&request, "ADT_A05");
+        let extracted = payload_of(&request);
         assert_eq!(extracted, Some("<ADT_A05><MSH/></ADT_A05>"));
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }

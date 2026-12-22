@@ -171,6 +171,12 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Processor<E, S, M> {
         // `hl7-2-soap` matches on local name only (§3.2) and produces the
         // §3.1 faults for a malformed document, a missing Envelope, a
         // missing Body, and a Body that does not hold exactly one element.
+        //
+        // That parser stops at the end of the first element, so anything
+        // after it (a second envelope, say) would be dropped while the sender
+        // was told all was well. §3.7 refuses it instead.
+        hl7_2_soap::xml::parse_single(request)
+            .map_err(|_| Fault::client("Malformed SOAP XML request."))?;
         let envelope: Envelope = hl7_2_soap::envelope::parse(request)?;
         let payload = envelope.payload()?;
 
@@ -200,8 +206,10 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Processor<E, S, M> {
         }
 
         // The payload as it arrived, sliced from the request rather than
-        // re-rendered from the parsed tree; see `crate::payload`.
-        let payload_xml = crate::payload::extract(request, &structure)
+        // re-rendered from the parsed tree; see `crate::payload`. It is
+        // compared with `payload`, so what is stored and forwarded below is
+        // the element every check in this function reads (§3.6).
+        let payload_xml = crate::payload::extract(request, payload)
             .ok_or_else(|| {
                 // `hl7-2-soap` parsed it, so this can only mean the two
                 // disagree about where the element is — which is a defect
