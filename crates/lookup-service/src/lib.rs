@@ -61,6 +61,7 @@
         clippy::lossy_float_literal
     )
 )]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 #![allow(clippy::significant_drop_tightening)]
 // `option_if_let_else` would rewrite `if let Some(..) .. else ..` blocks that
 // build large structs into `map_or_else` closures, which reads worse where

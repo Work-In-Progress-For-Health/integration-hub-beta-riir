@@ -23,12 +23,17 @@
 //! Upstream refreshes on every unknown id, so anyone able to send a token can
 //! make the service fetch from Microsoft once per request; the interval
 //! bounds that (deviation, `§12.2`).
+//!
+//! The lock is **never held across a fetch** (`§12.2b`). It was, and three
+//! tokens with invented key ids made every good token wait for a slow key
+//! host. One caller refreshes; the rest are answered from what is held, or
+//! told to come back.
 
 use crate::form::split_at_needle;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -39,22 +44,55 @@ use tokio_rustls::rustls::{ClientConfig, ClientConnection, StreamOwned};
 
 use crate::security::{KeysError, SigningKeys, rsa_public_key_der};
 
-/// Upstream `JWKS_TIMEOUT_SECONDS`.
+/// Upstream `JWKS_TIMEOUT_SECONDS`: one deadline for the whole exchange
+/// (`§12.2b`), not one per read.
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a fetched set is trusted (`PyJWKClient`'s default lifespan).
 pub const CACHE_LIFESPAN: Duration = Duration::from_secs(300);
-/// The shortest gap between two fetches.
+/// The shortest gap between two fetches while the held set is fresh.
 pub const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+/// The gap after a failed fetch when no fresh set is held (`§12.2b`). Shorter
+/// than [`MIN_REFRESH_INTERVAL`] because every caller is being refused
+/// meanwhile, and not zero because that is one fetch per token.
+pub const FAILURE_BACKOFF: Duration = Duration::from_secs(5);
 /// The largest key document read. Entra's is about 15 KiB.
 const MAX_DOCUMENT_BYTES: usize = 1024 * 1024;
 
-/// What has been fetched.
+/// What has been fetched, and what is being.
 #[derive(Default)]
 struct Cache {
     /// kid to DER `RSAPublicKey`.
     keys: HashMap<String, Vec<u8>>,
     /// When the set was last fetched successfully.
     fetched_at: Option<Instant>,
+    /// When the last fetch ended, and whether it succeeded.
+    attempted: Option<(Instant, bool)>,
+    /// Whether a caller is fetching now.
+    refreshing: bool,
+}
+
+/// How long things last, gathered so that a test can shorten them.
+#[derive(Debug, Clone, Copy)]
+struct Timings {
+    /// [`FETCH_TIMEOUT`].
+    fetch: Duration,
+    /// [`CACHE_LIFESPAN`].
+    lifespan: Duration,
+    /// [`MIN_REFRESH_INTERVAL`].
+    interval: Duration,
+    /// [`FAILURE_BACKOFF`].
+    backoff: Duration,
+}
+
+impl Default for Timings {
+    fn default() -> Self {
+        Self {
+            fetch: FETCH_TIMEOUT,
+            lifespan: CACHE_LIFESPAN,
+            interval: MIN_REFRESH_INTERVAL,
+            backoff: FAILURE_BACKOFF,
+        }
+    }
 }
 
 /// The production [`SigningKeys`]: a tenant's published key set.
@@ -64,8 +102,78 @@ pub struct JwksKeys {
     /// Built on first use, so constructing the service never touches the
     /// trust store.
     tls: OnceLock<Result<Arc<ClientConfig>, ()>>,
-    /// The cache.
+    /// The cache. Held only to look or to store, never across a fetch.
     cache: Mutex<Cache>,
+    /// Signalled when a refresh ends.
+    refreshed: Condvar,
+    /// The policy's durations.
+    timings: Timings,
+}
+
+/// The one refresh in progress. Dropping it records the outcome and wakes
+/// the waiters, so a fetch that panicked is a failed attempt rather than one
+/// that never ends.
+struct Refresh<'a> {
+    /// Whose refresh.
+    owner: &'a JwksKeys,
+    /// The new set, once there is one.
+    fetched: Option<HashMap<String, Vec<u8>>>,
+}
+
+impl Drop for Refresh<'_> {
+    fn drop(&mut self) {
+        let mut cache = self.owner.cache();
+        let now = Instant::now();
+        cache.attempted = Some((now, self.fetched.is_some()));
+        if let Some(keys) = self.fetched.take() {
+            cache.keys = keys;
+            cache.fetched_at = Some(now);
+        }
+        cache.refreshing = false;
+        drop(cache);
+        self.owner.refreshed.notify_all();
+    }
+}
+
+/// A socket on which every operation draws on one shared deadline
+/// (`§12.2b`).
+struct Timed {
+    /// The socket.
+    stream: TcpStream,
+    /// When the exchange began.
+    started: Instant,
+    /// How long all of it may take.
+    allowed: Duration,
+}
+
+impl Timed {
+    /// What is left, or `TimedOut`.
+    fn remaining(&self) -> std::io::Result<Option<Duration>> {
+        self.allowed
+            .checked_sub(self.started.elapsed())
+            // A zero timeout is refused by the socket, and means the same.
+            .filter(|left| !left.is_zero())
+            .map(Some)
+            .ok_or_else(|| std::io::ErrorKind::TimedOut.into())
+    }
+}
+
+impl Read for Timed {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(self.remaining()?)?;
+        self.stream.read(buffer)
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(self.remaining()?)?;
+        self.stream.write(buffer)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
 }
 
 impl std::fmt::Debug for JwksKeys {
@@ -137,7 +245,17 @@ impl JwksKeys {
             url,
             tls: OnceLock::new(),
             cache: Mutex::new(Cache::default()),
+            refreshed: Condvar::new(),
+            timings: Timings::default(),
         }
+    }
+
+    /// The cache. A poisoned lock means a holder panicked; the cache is plain
+    /// data that is replaced whole, so carry on with what is in it.
+    fn cache(&self) -> MutexGuard<'_, Cache> {
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Fetch and parse the set.
@@ -158,12 +276,13 @@ impl JwksKeys {
             .map_err(|_| "the key host could not be resolved")?
             .next()
             .ok_or("the key host has no address")?;
-        let stream = TcpStream::connect_timeout(&address, FETCH_TIMEOUT)
-            .map_err(|_| "could not connect to the key host")?;
-        stream
-            .set_read_timeout(Some(FETCH_TIMEOUT))
-            .and_then(|()| stream.set_write_timeout(Some(FETCH_TIMEOUT)))
-            .map_err(|_| "could not set a deadline")?;
+        let started = Instant::now();
+        let stream = Timed {
+            stream: TcpStream::connect_timeout(&address, self.timings.fetch)
+                .map_err(|_| "could not connect to the key host")?,
+            started,
+            allowed: self.timings.fetch,
+        };
         let request = format!(
             "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAccept: application/json\r\n\
              Connection: close\r\n\r\n"
@@ -302,36 +421,68 @@ fn parse_keys(body: &[u8]) -> Result<HashMap<String, Vec<u8>>, KeysError> {
 }
 
 impl SigningKeys for JwksKeys {
+    /// `spec/20-lookup-service.md` §12.2 and §12.2b.
     fn signing_key(&self, kid: &str) -> Result<Vec<u8>, KeysError> {
-        // A poisoned lock means a fetch panicked; the cache is plain data,
-        // so carry on with what is in it.
-        let mut cache = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let fresh = cache
-            .fetched_at
-            .is_some_and(|at| at.elapsed() < CACHE_LIFESPAN);
-        if fresh && let Some(key) = cache.keys.get(kid) {
-            return Ok(key.clone());
+        let mut cache = self.cache();
+        loop {
+            let fresh = cache
+                .fetched_at
+                .is_some_and(|at| at.elapsed() < self.timings.lifespan);
+            if fresh && let Some(key) = cache.keys.get(kid) {
+                return Ok(key.clone());
+            }
+
+            // Someone is already asking. With a fresh set only unknown key
+            // ids get here, and queueing those would let them use up the
+            // threads that verify good tokens. With none, nobody can be
+            // answered until the fetch ends, and it has a deadline.
+            if cache.refreshing {
+                if fresh {
+                    return Err(KeysError::Unavailable);
+                }
+                cache = self
+                    .refreshed
+                    .wait(cache)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                continue;
+            }
+
+            let gap = if fresh {
+                self.timings.interval
+            } else {
+                self.timings.backoff
+            };
+            if let Some((at, succeeded)) = cache.attempted
+                && at.elapsed() < gap
+            {
+                // After a failure the key may exist and not have been
+                // fetched, so "no such key" would be a guess.
+                return Err(if succeeded {
+                    KeysError::Unknown
+                } else {
+                    KeysError::Unavailable
+                });
+            }
+
+            cache.refreshing = true;
+            drop(cache);
+            let mut refresh = Refresh {
+                owner: self,
+                fetched: None,
+            };
+            let fetched = self.fetch()?;
+            let key = fetched.get(kid).cloned().ok_or(KeysError::Unknown);
+            refresh.fetched = Some(fetched);
+            return key;
         }
-        // Not cached, or stale. Refresh unless we fetched a moment ago.
-        let recently = cache
-            .fetched_at
-            .is_some_and(|at| at.elapsed() < MIN_REFRESH_INTERVAL);
-        if recently {
-            return cache.keys.get(kid).cloned().ok_or(KeysError::Unknown);
-        }
-        // Stamp only a success: a failed fetch must be retried by the next
-        // token (and answer 503), not hidden behind the rate limit as a 401.
-        cache.keys = self.fetch()?;
-        cache.fetched_at = Some(Instant::now());
-        cache.keys.get(kid).cloned().ok_or(KeysError::Unknown)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     fn answer(head_extra: &str, body: &[u8]) -> Vec<u8> {
@@ -476,5 +627,164 @@ mod tests {
         ] {
             assert_eq!(parse_key_url(bad), Err("the port is invalid"), "{bad}");
         }
+    }
+
+    /// What the stub key host does with a connection.
+    #[derive(Clone, Copy)]
+    enum Answer {
+        /// A set holding `k1`.
+        Keys,
+        /// A `500`.
+        Fails,
+        /// Accepts and says nothing.
+        Stalls,
+        /// One byte at a time, each well inside any per-read timeout.
+        Trickles,
+    }
+
+    /// A key host answering `script` in turn and its last entry thereafter.
+    fn host(script: &'static [Answer]) -> (String, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/keys", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&hits);
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let mut socket = socket.unwrap();
+                let turn = counter.fetch_add(1, Ordering::SeqCst);
+                let _ = socket.read(&mut [0_u8; 2048]);
+                match script.get(turn).unwrap_or_else(|| script.last().unwrap()) {
+                    Answer::Keys => {
+                        let body = document(r#"{"kty":"RSA","kid":"k1","n":"gAE","e":"AQAB"}"#);
+                        let _ = socket.write_all(&answer("", &body));
+                    }
+                    Answer::Fails => {
+                        let _ = socket.write_all(b"HTTP/1.1 500 X\r\n\r\n");
+                    }
+                    // Held open until the client gives up on it.
+                    Answer::Stalls => {
+                        std::thread::spawn(move || socket.read(&mut [0_u8; 1]));
+                    }
+                    Answer::Trickles => {
+                        std::thread::spawn(move || {
+                            while socket.write_all(b"H").is_ok() {
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                        });
+                    }
+                }
+            }
+        });
+        (url, hits)
+    }
+
+    /// Keys at `url`, with these durations in milliseconds.
+    fn keys_at(url: String, fetch: u64, lifespan: u64, interval: u64, backoff: u64) -> JwksKeys {
+        JwksKeys {
+            timings: Timings {
+                fetch: Duration::from_millis(fetch),
+                lifespan: Duration::from_millis(lifespan),
+                interval: Duration::from_millis(interval),
+                backoff: Duration::from_millis(backoff),
+            },
+            ..JwksKeys::at(url)
+        }
+    }
+
+    /// `spec/20-lookup-service.md` §12.2b(3): tokens with invented key ids
+    /// against a failing host cause one fetch, not one each.
+    #[test]
+    fn a_failing_key_host_is_asked_once_per_backoff() {
+        let (url, hits) = host(&[Answer::Fails, Answer::Keys]);
+        let keys = keys_at(url, 5_000, 300_000, 30_000, 300);
+
+        for i in 0..20 {
+            assert_eq!(
+                keys.signing_key(&format!("invented-{i}")),
+                Err(KeysError::Unavailable)
+            );
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let asked = Instant::now();
+        while keys.signing_key("k1").is_err() {
+            assert!(asked.elapsed() < Duration::from_secs(10), "no recovery");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
+
+    /// `§12.2b`(1) and (2): a stalled refresh delays neither a cached key nor
+    /// another unknown one.
+    #[test]
+    fn a_cached_key_does_not_wait_for_a_refresh() {
+        let (url, hits) = host(&[Answer::Keys, Answer::Stalls]);
+        let keys = Arc::new(keys_at(url, 3_000, 300_000, 0, 0));
+        assert!(keys.signing_key("k1").is_ok());
+
+        let refresher = {
+            let keys = Arc::clone(&keys);
+            std::thread::spawn(move || keys.signing_key("invented"))
+        };
+        while hits.load(Ordering::SeqCst) < 2 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let asked = Instant::now();
+        assert!(keys.signing_key("k1").is_ok());
+        assert_eq!(
+            keys.signing_key("also-invented"),
+            Err(KeysError::Unavailable)
+        );
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        assert!(!refresher.is_finished(), "the refresh was still running");
+
+        assert_eq!(refresher.join().unwrap(), Err(KeysError::Unavailable));
+        assert_eq!(hits.load(Ordering::SeqCst), 2, "one refresh at a time");
+        assert!(keys.signing_key("k1").is_ok(), "a failure keeps the set");
+    }
+
+    /// `§12.2b`(2): at a cold start everyone shares the first fetch.
+    #[test]
+    fn callers_with_no_key_set_share_one_fetch() {
+        let (url, hits) = host(&[Answer::Keys]);
+        let keys = Arc::new(keys_at(url, 5_000, 300_000, 30_000, 5_000));
+
+        let callers: Vec<_> = (0..8)
+            .map(|_| {
+                let keys = Arc::clone(&keys);
+                std::thread::spawn(move || keys.signing_key("k1"))
+            })
+            .collect();
+        for caller in callers {
+            assert!(caller.join().unwrap().is_ok());
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
+    /// `§12.2b`(4): bytes that keep arriving do not extend the deadline.
+    #[test]
+    fn a_trickling_answer_meets_the_overall_deadline() {
+        let (url, _) = host(&[Answer::Trickles]);
+        let keys = keys_at(url, 300, 300_000, 30_000, 5_000);
+
+        let asked = Instant::now();
+        assert_eq!(keys.signing_key("k1"), Err(KeysError::Unavailable));
+        assert!(asked.elapsed() < Duration::from_secs(3));
+    }
+
+    /// `§12.2b`: a set past its lifespan is not used because the host is down.
+    #[test]
+    fn an_expired_set_is_not_served_after_a_failure() {
+        let (url, _) = host(&[Answer::Keys, Answer::Fails]);
+        let keys = keys_at(url, 5_000, 100, 0, 0);
+
+        assert!(keys.signing_key("k1").is_ok());
+        let asked = Instant::now();
+        while keys.signing_key("k1").is_ok() {
+            assert!(asked.elapsed() < Duration::from_secs(10), "never expired");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(keys.signing_key("k1"), Err(KeysError::Unavailable));
     }
 }

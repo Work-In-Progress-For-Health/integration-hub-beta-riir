@@ -451,7 +451,8 @@ verifier against a key whose private half the test holds (a valid token;
 expired; wrong audience, issuer, algorithm and signature; unknown key id;
 missing claims; the v1 issuer; an audience list; clock skew), the key cache
 (a hit, a refresh on an unknown id, the refresh interval, a failed fetch
-answering `503`), Easy Auth parsing, the role matrix per route, CSRF, the
+answering `503` and its back-off, a cached key served during a stalled
+refresh, the overall deadline: §12.2b), Easy Auth parsing, the role matrix per route, CSRF, the
 challenge header, the page banner and token, and the absence of `http://`
 from every page (§10.6).
 
@@ -497,6 +498,35 @@ else `unknown`. Every refusal is `401` with `WWW-Authenticate: Bearer`:
 `Token has expired` for an expired one, `Invalid token` for the rest. If the
 key set cannot be fetched the answer is `503 backend_unavailable` (the caller
 did nothing wrong). A valid token without a reader role is `403`.
+
+§12.2b **A refresh never makes a cached key wait, and there is one at a
+time.** The key cache answers before any token is verified, so its behaviour
+is reachable by anyone who can send a request.
+
+1. A `kid` in a set younger than 300 s is answered from the cache **at once**,
+   whether or not a refresh is running.
+2. One refresh runs at a time. While one runs and the held set is still
+   fresh, a token naming a `kid` that is not in it is answered `503` at once
+   rather than queued: the answer is not yet known, and queued tokens would
+   use up the threads that verify good ones. While no fresh set is held, no
+   token can be verified, so callers wait for the refresh in progress.
+3. **A failed fetch is stamped too.** With a fresh set held the next attempt is
+   no sooner than 30 s, the interval of §12.2; with none it is 5 s, because
+   every caller is being refused and recovery matters more. Until then the
+   answer is `503`, never `401`: a `kid` may be missing only because the
+   refresh failed.
+4. The connection, the request and the whole answer share **one** 5 s deadline
+   (upstream `JWKS_TIMEOUT_SECONDS`). A per-read timeout let a host that sent
+   one byte every few seconds hold a fetch open without limit. The name lookup
+   is the operating system's and is not covered.
+
+Found by audit on 2026-12-22. The cache held its lock across the fetch and
+stamped only a success. Against a failing key host, 20 tokens with invented
+`kid`s caused 20 fetches, where §12.2 allows one; and with a stalled host and
+three such tokens in flight, a token whose key **was** cached and fresh waited
+14.8 s, against 17.5 µs alone. The earlier rule, "a failure is retried by the
+next token", is replaced by 3. The set held at the time of a failure is not
+used beyond its 300 s: a key Entra has withdrawn must stop working.
 
 §12.2a **A malformed RSA key in the signing-key document is an error.** An RSA
 key whose `kid`, `n` or `e` is missing or not base64url makes the whole fetch

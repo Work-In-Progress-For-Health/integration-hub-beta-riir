@@ -1272,8 +1272,11 @@ mod jwks {
         );
     }
 
+    /// §12.2b(3): a failure is `Unavailable` and is not retried by the very
+    /// next token. The recovery after the back-off is tested in `jwks.rs`,
+    /// where the back-off can be shortened.
     #[test]
-    fn an_unreachable_or_failing_key_host_is_unavailable_and_retried() {
+    fn an_unreachable_or_failing_key_host_is_unavailable_and_backed_off() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/keys", listener.local_addr().unwrap());
         drop(listener);
@@ -1286,10 +1289,8 @@ mod jwks {
         ]);
         let keys = JwksKeys::at(url);
         assert_eq!(keys.signing_key("k1"), Err(KeysError::Unavailable));
-        // A failure is not stamped as a fetch, so the next token retries
-        // straight away and succeeds.
-        assert!(keys.signing_key("k1").is_ok());
-        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(keys.signing_key("k1"), Err(KeysError::Unavailable));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 
     #[test]
