@@ -34,6 +34,17 @@ a deliberate correction, and it is listed here rather than in
 [`plan.md` §9](../plan.md#9-deliberate-deviations-from-the-python) because
 it is a change in what an operator sees and needs the Hub team's agreement.
 
+§1.3.1 **An exception's message is message content.** The same rule applies to
+`outerMessage` wherever it is shown or served: `/exceptions`, the overview and
+`/api/status`. It is text an upstream system or a parser wrote, and it can
+quote the field it could not read. It is not a recognisable ER7 message, so
+[`04-observability.md`](04-observability.md) §2.4 masks it **whole**. The type,
+the service, the time and the operation id remain, and the page says what was
+done. `DASHBOARD_REDACT_MESSAGES=false` shows it, as it does a payload.
+Found by audit on 2026-12-22: redaction was on and the exception text was
+shown beside it unredacted. The masking is done where exceptions enter the
+application, so a page added later cannot forget it.
+
 ---
 
 ## §2 Routes

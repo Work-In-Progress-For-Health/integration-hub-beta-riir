@@ -587,7 +587,12 @@ async fn exception_text_is_escaped_rather_than_injected() {
         }
     }
 
-    let app = app_with(Hostile);
+    // With redaction off, which is the only way the text is shown at all
+    // (§1.3.1).
+    let config = Config::from_pairs([("DASHBOARD_REDACT_MESSAGES", "false")]).unwrap();
+    let app = App {
+        state: Arc::new(AppState::new(Hostile, config)),
+    };
 
     for route in ["/", "/exceptions"] {
         let (_, body) = app.get(route).await;
@@ -618,6 +623,31 @@ async fn a_message_links_to_its_trace() {
         body.contains(r#"<a href="/trace/op-1">3f6d</a>"#),
         "{body}"
     );
+}
+
+#[tokio::test]
+async fn an_exception_message_is_shown_only_with_redaction_off() {
+    // `spec/15-dashboard.md` §1.3.1 — everywhere it is shown or served. An
+    // exception can quote the field it could not read.
+    const MARKER: &str = "7f3c9a";
+    let routes = ["/", "/exceptions", "/api/status", "/api/refresh"];
+
+    let app = app_with(Live);
+    for route in routes {
+        let (_, body) = app.get(route).await;
+        assert!(!body.contains(MARKER), "{route}: the message was shown");
+        assert!(body.contains("ValueError"), "{route}: the type is kept");
+        assert!(body.contains("***"), "{route}");
+    }
+
+    let config = Config::from_pairs([("DASHBOARD_REDACT_MESSAGES", "false")]).unwrap();
+    let app = App {
+        state: Arc::new(AppState::new(Live, config)),
+    };
+    for route in routes {
+        let (_, body) = app.get(route).await;
+        assert!(body.contains(MARKER), "{route}");
+    }
 }
 
 #[tokio::test]

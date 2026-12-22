@@ -222,7 +222,7 @@ impl<O: Observatory, S: AlarmStore> AppState<O, S> {
         let (depths, containers, exceptions, retry_delays) = tokio::join!(
             self.azure.queue_depths(&queues),
             self.azure.containers(),
-            self.azure.exceptions(1),
+            self.exceptions(1),
             self.azure.retry_delays(1),
         );
 
@@ -235,6 +235,18 @@ impl<O: Observatory, S: AlarmStore> AppState<O, S> {
             self.azure.is_configured(),
             now(),
         )
+    }
+
+    /// Exceptions as they may be shown (§1.3.1).
+    ///
+    /// The one way a handler gets them, so none can show the original.
+    async fn exceptions(&self, hours: u32) -> Vec<crate::observe::Exception> {
+        self.azure
+            .exceptions(hours)
+            .await
+            .into_iter()
+            .map(|exception| exception.rendered(self.config.redact))
+            .collect()
     }
 
     /// The queues to ask about.
@@ -508,6 +520,8 @@ async fn api_throughput<O: Observatory, S: AlarmStore>(
 struct OverviewPage {
     /// The payload the page renders.
     status: Status,
+    /// Whether redaction is on, so the page can say so.
+    redacted: bool,
 }
 
 /// The flow table (§2.1).
@@ -528,6 +542,8 @@ struct ExceptionsPage {
     configured: bool,
     /// How far back this looked.
     hours: u32,
+    /// Whether redaction is on, so the page can say so.
+    redacted: bool,
 }
 
 /// The queue depths (§2.1).
@@ -792,7 +808,10 @@ async fn overview<O: Observatory, S: AlarmStore>(
 ) -> Response {
     let status = state.status.get_or_refresh(|| state.build_status()).await;
 
-    page(&OverviewPage { status })
+    page(&OverviewPage {
+        status,
+        redacted: state.config.redact,
+    })
 }
 
 /// Handler: the flows page.
@@ -811,12 +830,13 @@ const EXCEPTION_HOURS: u32 = 24;
 async fn exceptions_page<O: Observatory, S: AlarmStore>(
     State(state): State<Arc<AppState<O, S>>>,
 ) -> Response {
-    let exceptions = state.azure.exceptions(EXCEPTION_HOURS).await;
+    let exceptions = state.exceptions(EXCEPTION_HOURS).await;
 
     page(&ExceptionsPage {
         exceptions,
         configured: state.azure.is_configured(),
         hours: EXCEPTION_HOURS,
+        redacted: state.config.redact,
     })
 }
 

@@ -51,6 +51,44 @@ pub struct Exception {
     pub operation_id: String,
 }
 
+impl Exception {
+    /// The exception as it may be shown (§1.3.1).
+    ///
+    /// Masked whole when redaction is on: the message is free text that can
+    /// quote the field it is about, and there is no telling which part.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dashboard::observe::Exception;
+    ///
+    /// let exception = Exception {
+    ///     timestamp: String::new(),
+    ///     kind: "ValueError".to_string(),
+    ///     outer_message: "not a date: SURNAME".to_string(),
+    ///     severity_level: None,
+    ///     app_name: "phw-hl7-server".to_string(),
+    ///     operation_id: "op-1".to_string(),
+    /// };
+    ///
+    /// let shown = exception.clone().rendered(true);
+    /// assert_eq!(shown.outer_message, "***");
+    /// assert_eq!(shown.kind, "ValueError", "still something to act on");
+    ///
+    /// assert_eq!(exception.clone().rendered(false), exception);
+    /// ```
+    #[must_use]
+    pub fn rendered(self, redact: bool) -> Self {
+        if !redact {
+            return self;
+        }
+        Self {
+            outer_message: ihb_telemetry::redact::redact_hl7(&self.outer_message),
+            ..self
+        }
+    }
+}
+
 /// One container's state (§3.2's container row).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Container {

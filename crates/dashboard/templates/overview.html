@@ -82,6 +82,10 @@
     {% if status.azure_configured %}None in the last hour.{% else %}Unknown — Azure is not configured.{% endif %}
   </p>
   {% else %}
+  {% if redacted %}
+  {# §1.3.1 -- said here, or `***` reads as the exception's own text. #}
+  <p class="empty">Exception messages are <strong>redacted</strong>, because their text can quote a message.</p>
+  {% endif %}
   <table>
     <thead><tr><th>When</th><th>Service</th><th>Type</th><th>Message</th></tr></thead>
     <tbody>
