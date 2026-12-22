@@ -825,7 +825,9 @@ message passes through byte for byte.
 (`A40`) uses `ADT_A39`, which nests `PID` in a `PATIENT` group; the Python's
 `.pid` shortcut silently returned an empty proxy for it, and every field read
 as empty. Reading the flat message cannot make that mistake. A message with
-no `PID` is returned unchanged with a warning; it is not an error.
+no `PID` is returned unchanged with a warning; it is not an error. A message
+in §8.1's scope with more than one patient is refused before WRDS is called
+(§2.2.4): forwarding the second `PID` untranslated is what §8.6 forbids.
 
 §8.4 **Empty rules.** A source field that is empty, or is the HL7 explicit
 null (`""`), is left exactly as it is and takes no part in the lookup. A

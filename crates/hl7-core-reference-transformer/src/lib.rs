@@ -155,7 +155,8 @@ impl<R: Rows> CoreReference<R> {
     /// # Errors
     ///
     /// [`TransformError::Parse`] if the message cannot be re-parsed flat;
-    /// [`TransformError::Rejected`] when the WRDS lookup fails (§8.6). The
+    /// [`TransformError::Rejected`] for an in-scope message about more than one
+    /// patient (§2.2.4), and when the WRDS lookup fails (§8.6). The
     /// text names the failure class, never a field value.
     fn map(&self, message: &Message) -> Result<Message, TransformError> {
         // §8.3 — flat, so `PID` is found whatever structure carried it. The
@@ -168,6 +169,14 @@ impl<R: Rows> CoreReference<R> {
         tracing::info!(trigger = trigger.trim(), "processing a message");
         if !SUPPORTED_TRIGGERS.contains(&trigger.trim()) {
             return Ok(message.clone()); // §8.1 — not ours; untouched.
+        }
+
+        // §2.2.4 — `set` below reaches the first `PID` only, so a second
+        // patient would be forwarded with codes meant to be translated (§8.6).
+        if ihb_fields::has_multiple_patient_groups(&flat) {
+            return Err(TransformError::Rejected(
+                ihb_fields::MULTIPLE_PATIENT_GROUPS.to_string(),
+            ));
         }
 
         if !flat.segments().any(|segment| segment.name == "PID") {
@@ -376,6 +385,31 @@ mod tests {
                 "349".to_string(),
                 "100".to_string()
             )]
+        );
+    }
+
+    #[test]
+    fn more_than_one_patient_is_refused_before_any_lookup() {
+        // §2.2.4 — the second `PID` used to go out untranslated.
+        let fake = Fake::with(rows());
+        let two = |trigger: &str| {
+            format!(
+                "{}MRG|OLDA\rPID|2||222^^^^NH|||||1\rMRG|OLDB\r",
+                message(trigger, &[(1, "1"), (3, "111^^^^NH"), (8, "1")])
+            )
+        };
+
+        assert_eq!(
+            run(&fake, &two("ADT^A40^ADT_A39")).unwrap_err(),
+            TransformError::Rejected("Multiple patient groups are not supported".to_string())
+        );
+        assert!(fake.calls.lock().unwrap().is_empty());
+
+        // §8.1 — a trigger that is not ours still passes through untouched.
+        let other = two("ADT^A01");
+        assert_eq!(
+            run(&fake, &other).unwrap().to_er7(),
+            ihb_validation::parse(&other).unwrap().to_er7()
         );
     }
 
