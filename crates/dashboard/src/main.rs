@@ -70,17 +70,6 @@ async fn run() -> ExitCode {
         &ihb_telemetry::otel::Config::from_env_standalone("dashboard", "INFO"),
     );
 
-    if config.session_key.is_none() {
-        // `spec/02-configuration.md` §9.2.3. Said out loud, because the
-        // consequence — everyone signed out on restart — is otherwise a
-        // mystery, and because the alternative the Python chose is a
-        // hardcoded key in a public repository.
-        tracing::info!(
-            "FLASK_SECRET_KEY is not set, so a session key was generated for this \
-             process. Sessions will not survive a restart. Set the variable to keep them."
-        );
-    }
-
     if !config.redact {
         // §1.3 — allowed, and worth a line in the log so it is never a
         // surprise that patient data is on the screen.

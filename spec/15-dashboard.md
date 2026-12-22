@@ -597,8 +597,18 @@ originals, `reqwest` for the Azure REST calls.
 §7.2 The DHCW brand applies, as
 [`14-buswatch.md`](14-buswatch.md) §7.2.
 
-§7.3 `FLASK_SECRET_KEY` keeps its name and signs the session cookie, so a
-deployment's existing secret keeps working.
+§7.3 `FLASK_SECRET_KEY` keeps its name and is reserved for signing a session
+cookie, so a deployment's existing secret will keep working. **Nothing is
+signed today.** This port has no session: the one cookie it sets is the
+language preference (§6.2), which is not a secret. No key is generated when
+the variable is absent, and the log does not say that one was. It did until
+2026-12-22, along with a warning that sessions would not survive a restart;
+both statements were untrue, and an operator reading them would have set a
+secret to fix nothing.
+
+§7.3a **A `HOST` that is not an IP address is a startup failure**, as in
+[`14-buswatch.md`](14-buswatch.md) §2.4 and for its reason: `HOST=0.0.0.O` bound
+loopback and reported that it was listening. `localhost` means `127.0.0.1`.
 
 §7.4 **Checked arithmetic** (`rust-checked-arithmetic`; the crate denies
 `arithmetic_side_effects`, `as_conversions`, `indexing_slicing`,

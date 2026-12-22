@@ -10,9 +10,11 @@
 //! required setting here — none — and the presence of a value is what
 //! selects a behaviour rather than what avoids a crash.
 //!
-//! The two places that behaviour *is* refused are both cases where
-//! proceeding would be worse than stopping:
+//! The places that behaviour *is* refused are all cases where proceeding
+//! would be worse than stopping:
 //!
+//! - A `HOST` that is not an address (§7.3a). Loopback instead is a
+//!   dashboard nobody else can reach, whose log says it is listening.
 //! - `COSMOS_DISABLE_SSL_VERIFY` with a non-local endpoint (§5.6.1). That
 //!   combination disables certificate verification against a real service.
 //! - A threshold that is not a number. A dashboard that read
@@ -262,11 +264,11 @@ pub struct Config {
     /// `FLASK_SECRET_KEY`, kept under its Python name so a deployment's
     /// existing secret keeps working (§9.2).
     ///
-    /// `None` means **generate one at startup**, not "use a default".
-    /// See `spec/02-configuration.md` §9.2.3: the Python's default is the
-    /// literal `dev-secret-key-change-in-production`, which is in a public
-    /// repository, so every deployment that forgot the variable is signing
-    /// sessions with a key anyone can read.
+    /// **Nothing is signed with it yet** (`spec/15-dashboard.md` §7.3): this
+    /// port has no session. When it has one, `None` must mean "generate
+    /// one", never a default. The Python's default is the literal
+    /// `dev-secret-key-change-in-production`, which is in a public
+    /// repository.
     pub session_key: Option<Secret>,
     /// Whether message content is redacted before display (§1.3).
     ///
@@ -314,6 +316,15 @@ impl Config {
     pub fn read(reader: &mut Reader) -> Result<Self, ConfigErrors> {
         let host = reader.string_or("HOST", "127.0.0.1");
         let port = reader.integer_or("PORT", 8000_u16);
+        // `spec/15-dashboard.md` §7.3a — reported, not replaced. The address
+        // returned here is never used: `finish` refuses.
+        let host = match host.as_str() {
+            "localhost" => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            text => text.parse().unwrap_or_else(|_| {
+                reader.invalid("HOST", "an IP address", text.to_string());
+                IpAddr::V4(Ipv4Addr::LOCALHOST)
+            }),
+        };
 
         let tenant_id = reader.optional_string("AZURE_TENANT_ID");
         let client_id = reader.optional_string("AZURE_CLIENT_ID");
@@ -365,11 +376,7 @@ impl Config {
         }
 
         let config = Self {
-            listen: SocketAddr::new(
-                host.parse::<IpAddr>()
-                    .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-                port,
-            ),
+            listen: SocketAddr::new(host, port),
             auth,
             azure: AzureTargets {
                 subscription_id: reader.optional_string("AZURE_SUBSCRIPTION_ID"),
@@ -535,10 +542,28 @@ mod tests {
     }
 
     #[test]
+    fn a_host_that_is_not_an_address_is_refused() {
+        // spec/15-dashboard.md §7.3a.
+        let errors = with(&[("HOST", "0.0.0.O")]).unwrap_err();
+        assert!(errors.to_string().contains("HOST"), "{errors}");
+
+        for (host, listen) in [
+            ("0.0.0.0", "0.0.0.0:8000"),
+            ("localhost", "127.0.0.1:8000"),
+            ("  ", "127.0.0.1:8000"),
+        ] {
+            assert_eq!(
+                with(&[("HOST", host)]).unwrap().listen.to_string(),
+                listen,
+                "{host:?}"
+            );
+        }
+    }
+
+    #[test]
     fn an_absent_session_key_is_absent_rather_than_a_default() {
         // §9.2.3 — the Python's default is a literal in a public
-        // repository. `None` here means "generate one", which the binary
-        // does; it must never mean "use a known string".
+        // repository. `None` must never come to mean "use a known string".
         let config = with(&[]).unwrap();
 
         assert!(config.session_key.is_none());
