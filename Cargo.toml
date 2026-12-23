@@ -193,10 +193,11 @@ tcp-health-check = "0.1"
 graceful-worker = "0.1"
 
 # The deny-by-default HL7 redaction of spec/04-observability.md §2,
-# extracted from this workspace and published. Its `routing_metadata`
-# policy is exactly §2.6's ten MSH fields, and reproduces the Python
-# capture in ihb-telemetry/tests/corpus byte for byte.
-hl7-2-redact = "0.1"
+# extracted from this workspace and published. `ihb-telemetry` adds MSH-10
+# to its `routing_metadata` policy, which makes §2.6's ten fields, and the
+# result reproduces the Python capture in ihb-telemetry/tests/corpus byte for
+# byte. Not 0.1: it kept any text standing where a segment name goes (§2.7a).
+hl7-2-redact = "0.2"
 
 # The Cosmos DB master-key signature of spec/15-dashboard.md §5.7 and the
 # KQL injection defence of §4.4, both extracted from this workspace and

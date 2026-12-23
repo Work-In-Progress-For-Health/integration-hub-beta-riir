@@ -119,6 +119,15 @@ server reads whatever arrives on a socket, so a five-byte frame must not be
 able to stop one. A header with fewer than four characters is masked whole
 per §2.4.
 
+§2.5b **A header with unusable delimiters is not a header, and the message is
+masked whole.** The separator cannot be a letter, a digit, white space or a
+control character, and `MSH-2` must be one to five punctuation characters. Read
+as a separator, a space after `MSH` left the `PID` segment in one piece, and it
+was logged. The Python has refused such a header since `#536` (`9411113`,
+2026-12-23). It also wants four or five *different* encoding characters and an
+ASCII separator, and masks a payload that starts with `BHS` or `FHS`; here those
+are read as headers and only §2.6's fields survive.
+
 §2.6 **MSH allow-list.** In the `MSH` segment, these HL7 field numbers are
 retained verbatim; every other populated field is masked:
 
@@ -136,6 +145,37 @@ structural: it is the separator itself and is reconstructed on join.
 
 §2.7 In every other segment, the segment identifier is retained and all
 fields are masked.
+
+§2.7a **Text that stands where a segment identifier goes, and is not one, is
+masked.** A line break inside a free-text field turns the rest of the text into a
+"segment" whose identifier is the text, so a note continuing with a name, a date
+of birth and an NHS number was logged in full (reproduced 2026-12-22 with
+synthetic data in both implementations). Fixed in the Python by `#536` and here by
+`hl7-2-redact` 0.2. The two differ in what counts as an identifier, and neither
+keeps free text:
+
+| Line | Python | Here |
+| --- | --- | --- |
+| `LEE\|x`, `ZPD\|x`: the right shape, not a name HL7 defines | `LEE\|***` | `***\|***` |
+| `NTE`: a defined name with no separator | `***` | `NTE` |
+| `Some text\|x` | `***` | `***\|***` |
+
+No sample message has a `Z` segment. If a real flow does, name it with
+`Policy::keep_segment_name`.
+
+§2.7b **Only a batch has later headers.** In a message that starts with `MSH`, a
+later `MSH` line may be a line of a note, so all its fields are masked. After
+`BHS` or `FHS`, a later `MSH` with the same encoding characters keeps §2.6's
+fields. **Deviation from the Python**, which keeps them for any later `MSH` with
+usable encoding characters.
+
+§2.7c Compared with the Python at `9411113` on 60,000 generated messages
+(2026-12-23): §2.5b, §2.7a and §2.7b are the only differences, and no planted name
+or number survived below the header in either. Tests:
+`text_in_the_place_of_a_segment_name_is_masked`,
+`a_header_with_unusable_delimiters_is_masked_whole`,
+`only_a_batch_keeps_the_routing_of_a_later_header`
+(`crates/ihb-telemetry/src/redact.rs`).
 
 §2.8 **An empty field stays empty.** Only a populated field becomes `***`.
 This preserves field positions so a reader can see the shape of a message

@@ -1449,3 +1449,6 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       Python looks up `3`; this port looked up `03` and would have
       dead-lettered the message. Fixed (spec/09 §5.10.1a). See
       [`docs/upstream/hl7apy-fidelity-not-installed.md`](docs/upstream/hl7apy-fidelity-not-installed.md).
+- [x] **W10** (SEC-3) Log redaction kept free text that stood where a segment
+      name goes. The Hub fixed the Python in `#536`; fixed here with
+      `hl7-2-redact` 0.2, and compared with theirs (spec/04 §2.5b, §2.7a–c).

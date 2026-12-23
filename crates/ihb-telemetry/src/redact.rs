@@ -64,10 +64,14 @@ pub const MASK: &str = hl7_2_redact::DEFAULT_MASK;
 ///
 /// `MSH-8` (security) is deliberately absent.
 ///
+/// `hl7-2-redact` leaves `MSH-10` out of its own list, because some senders
+/// build it from a patient's number. §2.13 records that PHW does, and why the
+/// field stays until the Hub team decides.
+///
 /// Built once rather than per call: this is on the logging path of every
 /// message the estate carries, and `benches/redaction.rs` measures it.
 static POLICY: std::sync::LazyLock<hl7_2_redact::Policy> =
-    std::sync::LazyLock::new(hl7_2_redact::Policy::routing_metadata);
+    std::sync::LazyLock::new(|| hl7_2_redact::Policy::routing_metadata().accept("MSH", [10]));
 
 /// Return a copy of a payload that is safe to log.
 ///
@@ -82,6 +86,8 @@ static POLICY: std::sync::LazyLock<hl7_2_redact::Policy> =
 ///   of it is shown (§2.4).
 /// - **The field separator is read from the message**, not assumed to be
 ///   `|` (§2.5).
+/// - **Text where a segment name should be is masked like any other.** A line
+///   break inside a free-text field puts the rest of the note there (§2.7a).
 ///
 /// Both `\r` and `\n` are accepted as segment terminators on input; the
 /// result always uses `\r`.
@@ -115,6 +121,17 @@ static POLICY: std::sync::LazyLock<hl7_2_redact::Policy> =
 /// assert_eq!(
 ///     redact_hl7("MSH|^~\\&|A\rPID|1||X"),
 ///     "MSH|^~\\&|A\rPID|***||***"
+/// );
+/// ```
+///
+/// A note that carried its own line break does not leak its second line:
+///
+/// ```
+/// use ihb_telemetry::redact::redact_hl7;
+///
+/// assert_eq!(
+///     redact_hl7("MSH|^~\\&|A\rNTE|1||first line\rSURNAME, Forename"),
+///     "MSH|^~\\&|A\rNTE|***||***\r***"
 /// );
 /// ```
 #[must_use]
@@ -295,12 +312,60 @@ mod tests {
     }
 
     #[test]
-    fn several_msh_segments_are_each_treated_as_a_header() {
-        // A batch that reached the logger unsplit. Each MSH keeps its
-        // allow-list rather than the second being masked as a body segment.
-        let redacted = redact_hl7("MSH|^~\\&|A|B|C|D|E|SEC\rMSH|^~\\&|A|B|C|D|E|SEC");
-        let segments: Vec<&str> = redacted.split('\r').collect();
-        assert_eq!(segments[0], segments[1]);
-        assert!(segments[1].ends_with("|***"));
+    fn text_in_the_place_of_a_segment_name_is_masked() {
+        // spec/04-observability.md §2.7a — a line break inside a free-text
+        // field makes the rest of the text look like a segment of its own.
+        for stray in [
+            "NEEDLESURNAME, Forename DOB 01/02/1990 NHS 4444444444",
+            "Needle",
+            "NEEDLE",
+            "LEE",
+            "nte",
+            "PID ",
+            "444",
+            "\u{c9}VE",
+        ] {
+            let expected = "MSH|^~\\&|A\rNTE|***||***\r***\rPV1||***";
+            for terminator in ["\r", "\n", "\r\n"] {
+                let input = format!("MSH|^~\\&|A\rNTE|1||note{terminator}{stray}\rPV1||N");
+                assert_eq!(redact_hl7(&input), expected, "{stray:?}");
+            }
+        }
+        // With a separator further along, the rest is fields as usual.
+        assert_eq!(
+            redact_hl7("MSH|^~\\&|A\rNEEDLE NEEDLE|x||y"),
+            "MSH|^~\\&|A\r***|***||***"
+        );
+    }
+
+    #[test]
+    fn a_header_with_unusable_delimiters_is_masked_whole() {
+        // spec/04-observability.md §2.5b — read as a separator, the space left
+        // every segment without one whole, patient and all.
+        for header in [
+            "MSH |^~\\&|A",
+            "MSHA|^~\\&|A",
+            "MSH1|^~\\&|A",
+            "MSH\t|^~\\&",
+            "MSH|1234|A",
+            "MSH|",
+        ] {
+            let input = format!("{header}\rPID|1||NEEDLE0612||NEEDLE^NEEDLE");
+            assert_eq!(redact_hl7(&input), MASK, "{header:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_batch_keeps_the_routing_of_a_later_header() {
+        // spec/04-observability.md §2.7b — in a single message, a second MSH
+        // may be a line of a note, so nothing in it is taken for routing.
+        assert_eq!(
+            redact_hl7("MSH|^~\\&|A\rNTE|1||note\nMSH|^~\\&|NEEDLE"),
+            "MSH|^~\\&|A\rNTE|***||***\rMSH|***|***"
+        );
+        assert_eq!(
+            redact_hl7("BHS|^~\\&|A\rMSH|^~\\&|B|C|D|E|F|SEC"),
+            "BHS|***|***\rMSH|^~\\&|B|C|D|E|F|***"
+        );
     }
 }

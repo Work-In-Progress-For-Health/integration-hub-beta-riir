@@ -1350,9 +1350,9 @@ dependencies = [
 
 [[package]]
 name = "hl7-2-redact"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e186f9c34ca2b219c7ed6fc889f039a9860f7ace10d663e9c192cb8e0f9e916f"
+checksum = "e89acd4d4ad492bc7cee95c73d85af94479c3960719c297926f06c0045d6cff3"
 
 [[package]]
 name = "hl7-2-soap"
