@@ -1256,3 +1256,144 @@ async fn the_topics_are_in_the_page_and_not_in_its_title() {
         "{head}"
     );
 }
+
+/// Failures that depend on the window asked for: one a minute.
+struct OneFailureAMinute;
+
+impl Observatory for OneFailureAMinute {
+    async fn queue_depths(&self, _queues: &[String]) -> BTreeMap<String, QueueDepths> {
+        BTreeMap::new()
+    }
+    async fn containers(&self) -> Vec<Container> {
+        Vec::new()
+    }
+    async fn exceptions(&self, _hours: u32) -> Vec<Exception> {
+        Vec::new()
+    }
+    async fn throughput(
+        &self,
+        _hours: u32,
+        _health_board: Option<&str>,
+        _workflow_id: Option<&str>,
+    ) -> Series {
+        Series::default()
+    }
+    async fn retry_delays(&self, _hours: u32) -> Vec<RetryDelay> {
+        Vec::new()
+    }
+    async fn messages(&self, _workflow_id: Option<&str>) -> Vec<MessageEvent> {
+        Vec::new()
+    }
+    async fn trace(&self, _operation_id: &str) -> Vec<MessageEvent> {
+        Vec::new()
+    }
+    /// Two hours ago, whatever the time is.
+    async fn last_received(
+        &self,
+        workflow_ids: &[String],
+    ) -> Option<BTreeMap<String, time::OffsetDateTime>> {
+        let then = time::OffsetDateTime::now_utc() - time::Duration::hours(2);
+        Some(workflow_ids.iter().map(|id| (id.clone(), then)).collect())
+    }
+    async fn last_sent(
+        &self,
+        workflow_ids: &[String],
+    ) -> Option<BTreeMap<String, time::OffsetDateTime>> {
+        self.last_received(workflow_ids).await
+    }
+    async fn failure_counts(
+        &self,
+        workflow_ids: &[String],
+        window_minutes: u32,
+    ) -> Option<BTreeMap<String, u64>> {
+        Some(
+            workflow_ids
+                .iter()
+                .map(|id| (id.clone(), u64::from(window_minutes)))
+                .collect(),
+        )
+    }
+    fn is_configured(&self) -> bool {
+        true
+    }
+}
+
+/// The status of every rule, by id.
+async fn rule_statuses<O: Observatory, S: dashboard::alarm::store::AlarmStore>(
+    app: &App<O, S>,
+) -> BTreeMap<String, String> {
+    let json = app.json("/api/alarms/status").await;
+    json["alarms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|alarm| alarm["rules"].as_array().unwrap())
+        .map(|rule| {
+            (
+                rule["id"].as_str().unwrap().to_string(),
+                rule["status"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn each_rule_is_evaluated_with_its_own_thresholds_and_window() {
+    // `spec/15-dashboard.md` §5.3.1a and §5.5.3. Every rule used to run with
+    // the defaults, whatever its document said.
+    use dashboard::alarm::RuleConfig;
+    use dashboard::alarm::rules::{FailureThreshold, InactivityThresholds};
+    use dashboard::alarm::store::{InMemory, Partition};
+
+    let store = InMemory::new();
+    let quiet = |id: &str, minutes: Option<u32>| RuleConfig {
+        id: id.to_string(),
+        inactivity: minutes.map(|minutes| InactivityThresholds {
+            day: minutes,
+            evening: minutes,
+            weekend: minutes,
+        }),
+        ..RuleConfig::for_test("phw-to-mpi")
+    };
+    store.add(Partition::Alarm1, quiet("quiet-one-hour", Some(60)));
+    store.add(Partition::Alarm1, quiet("quiet-one-day", Some(1440)));
+    store.add(Partition::Alarm1, quiet("quiet-unusable", None));
+
+    let failing = |id: &str, workflow_id: &str, failures: Option<(u32, u32)>| RuleConfig {
+        id: id.to_string(),
+        failures: failures.map(|(window_minutes, threshold)| FailureThreshold {
+            window_minutes,
+            threshold,
+        }),
+        ..RuleConfig::for_test(workflow_id)
+    };
+    for rule in [
+        failing("fails-15-of-20", "phw-to-mpi", Some((15, 20))),
+        failing("fails-30-of-20", "phw-to-mpi", Some((30, 20))),
+        failing("fails-unusable", "phw-to-mpi", None),
+        // §5.5.3a — the query cannot carry this id.
+        failing("fails-odd-id", "phw to mpi", Some((15, 20))),
+        failing("fails-no-id", "", Some((15, 20))),
+    ] {
+        store.add(Partition::Alarm3, rule);
+    }
+
+    let config = Config::from_pairs::<[(&str, &str); 0], _, _>([]).unwrap();
+    let app = App {
+        state: Arc::new(AppState::with_alarms(OneFailureAMinute, store, config)),
+    };
+    let statuses = rule_statuses(&app).await;
+
+    for (id, expected) in [
+        ("quiet-one-hour", "critical"),
+        ("quiet-one-day", "healthy"),
+        ("quiet-unusable", "unknown"),
+        ("fails-15-of-20", "healthy"),
+        ("fails-30-of-20", "critical"),
+        ("fails-unusable", "unknown"),
+        ("fails-odd-id", "unknown"),
+        ("fails-no-id", "unknown"),
+    ] {
+        assert_eq!(statuses[id], expected, "{id}: {statuses:?}");
+    }
+}

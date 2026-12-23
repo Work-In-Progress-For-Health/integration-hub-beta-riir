@@ -31,6 +31,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::alarm::documents::{ALARM_STATE, stamp, strip};
+use crate::alarm::rules::{FailureThreshold, InactivityThresholds};
 use crate::alarm::store::{AlarmStore, Partition, StoreError};
 use crate::alarm::{RuleConfig, RuleState};
 use crate::azure::cosmos::{
@@ -531,11 +532,16 @@ pub fn parse_rules(document: &serde_json::Value) -> Vec<RuleConfig> {
                 workflow_id,
                 alarm_enabled: flag("alarm_enabled"),
                 deleted: flag("deleted"),
-                alerting_gap_minutes: entry
-                    .get("alerting_gap_minutes")
-                    .and_then(serde_json::Value::as_u64)
-                    .and_then(|n| u32::try_from(n).ok())
-                    .unwrap_or(60),
+                alerting_gap_minutes: setting(
+                    id,
+                    entry,
+                    "alerting_gap_minutes",
+                    DEFAULT_ALERTING_GAP,
+                    u32::MAX,
+                )
+                .unwrap_or(DEFAULT_ALERTING_GAP),
+                inactivity: inactivity(id, entry),
+                failures: failures(id, entry),
                 email_alerts_enabled: flag("email_alerts_enabled"),
                 // §5.2 — forced false when alerts are off, on read as well
                 // as on write, so a stale document cannot re-enable it.
@@ -543,6 +549,70 @@ pub fn parse_rules(document: &serde_json::Value) -> Vec<RuleConfig> {
             }
         })
         .collect()
+}
+
+/// `alerting_gap_minutes` when the document has none (§5.3.1).
+const DEFAULT_ALERTING_GAP: u32 = 60;
+
+/// The longest threshold or window: 30 days, as far as the queries look back
+/// (§5.3.1a).
+const MAX_THRESHOLD_MINUTES: u32 = 43_200;
+
+/// The most failures a rule may wait for (§5.5.1).
+const MAX_FAILURES: u32 = 1_000_000;
+
+/// One number of a rule: the default when absent, and `None` when present and
+/// not a whole number from 1 to `most` (§5.3.1a).
+fn setting(
+    id: &str,
+    entry: &serde_json::Value,
+    name: &str,
+    default: u32,
+    most: u32,
+) -> Option<u32> {
+    let Some(value) = entry.get(name) else {
+        return Some(default);
+    };
+    let number = value
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| (1..=most).contains(n));
+    if number.is_none() {
+        tracing::warn!(
+            rule = id,
+            setting = name,
+            "this alarm setting is not usable"
+        );
+    }
+    number
+}
+
+/// Alarm 1 and 2's thresholds, or `None` if any cannot be used (§5.3.1a).
+fn inactivity(id: &str, entry: &serde_json::Value) -> Option<InactivityThresholds> {
+    let read = |name, default| setting(id, entry, name, default, MAX_THRESHOLD_MINUTES);
+    let default = InactivityThresholds::default();
+
+    Some(InactivityThresholds {
+        day: read("day_threshold_minutes", default.day)?,
+        evening: read("evening_threshold_minutes", default.evening)?,
+        weekend: read("weekend_threshold_minutes", default.weekend)?,
+    })
+}
+
+/// Alarm 3's settings, or `None` if either cannot be used (§5.5.1).
+fn failures(id: &str, entry: &serde_json::Value) -> Option<FailureThreshold> {
+    let default = FailureThreshold::default();
+
+    Some(FailureThreshold {
+        window_minutes: setting(
+            id,
+            entry,
+            "window_duration_minutes",
+            default.window_minutes,
+            MAX_THRESHOLD_MINUTES,
+        )?,
+        threshold: setting(id, entry, "threshold", default.threshold, MAX_FAILURES)?,
+    })
 }
 
 /// Read the cooldowns out of a `state` document.
@@ -651,6 +721,63 @@ mod tests {
         // that simply predates the field would be a mail storm.
         let document = serde_json::json!({"rules": {"r": {"alarm_enabled": true}}});
 
+        assert_eq!(parse_rules(&document)[0].alerting_gap_minutes, 60);
+    }
+
+    #[test]
+    fn a_rule_carries_its_own_thresholds() {
+        // `spec/15-dashboard.md` §5.3.1a. They were dropped here, so every
+        // rule ran with the defaults.
+        let document = serde_json::json!({"rules": {"r": {
+            "day_threshold_minutes": 15,
+            "evening_threshold_minutes": 45,
+            "window_duration_minutes": 120,
+            "threshold": 25
+        }}});
+
+        let rule = parse_rules(&document).remove(0);
+
+        assert_eq!(
+            rule.inactivity,
+            Some(InactivityThresholds {
+                day: 15,
+                evening: 45,
+                weekend: 240,
+            }),
+            "an absent one takes its default"
+        );
+        assert_eq!(
+            rule.failures,
+            Some(FailureThreshold {
+                window_minutes: 120,
+                threshold: 25,
+            })
+        );
+    }
+
+    #[test]
+    fn a_threshold_that_cannot_be_used_is_not_replaced_by_the_default() {
+        // §5.3.1a.
+        for bad in [
+            serde_json::json!(0),
+            serde_json::json!(-5),
+            serde_json::json!(1.5),
+            serde_json::json!("60"),
+            serde_json::json!(43_201),
+            serde_json::json!(null),
+        ] {
+            let document = serde_json::json!({"rules": {"r": {
+                "day_threshold_minutes": bad,
+                "window_duration_minutes": bad
+            }}});
+            let rule = parse_rules(&document).remove(0);
+
+            assert_eq!(rule.inactivity, None, "{bad}");
+            assert_eq!(rule.failures, None, "{bad}");
+        }
+
+        // A gap only spaces the e-mails, and 0 would send one every cycle.
+        let document = serde_json::json!({"rules": {"r": {"alerting_gap_minutes": 0}}});
         assert_eq!(parse_rules(&document)[0].alerting_gap_minutes, 60);
     }
 

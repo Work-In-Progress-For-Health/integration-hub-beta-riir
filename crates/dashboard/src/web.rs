@@ -11,6 +11,7 @@
 //!
 //! [`Unconfigured`]: crate::observe::Unconfigured
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use askama::Template;
@@ -21,12 +22,10 @@ use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
 
-use crate::alarm::Trip;
-use crate::alarm::rules::{
-    FailureThreshold, InactivityThresholds, Row, Summary, evaluate_all_with_pauses, failure_trip,
-    inactivity_trip,
-};
+use crate::alarm::rules::{Row, Summary, evaluate_all_with_pauses, failure_trip, inactivity_trip};
 use crate::alarm::store::{AlarmStore, Partition};
+use crate::alarm::{RuleConfig, Trip};
+use crate::azure::http::REQUEST_TIMEOUT;
 use crate::cache::Cached;
 use crate::config::Config;
 use crate::language::{Language, safe_redirect};
@@ -114,13 +113,7 @@ impl<O: Observatory, S: AlarmStore> AppState<O, S> {
                 }
             };
 
-            let workflow_ids: Vec<String> = rules
-                .iter()
-                .filter(|rule| rule.is_active())
-                .map(|rule| rule.workflow_id.clone())
-                .collect();
-
-            let measurement = self.measure(partition, &workflow_ids).await;
+            let measurement = self.measure(partition, &rules).await;
 
             let evaluated =
                 evaluate_all_with_pauses(&self.alarms, partition, now, &pauses, |rule| {
@@ -182,31 +175,49 @@ impl<O: Observatory, S: AlarmStore> AppState<O, S> {
     }
 
     /// Ask Azure what this alarm needs to know (§4.3.1).
-    async fn measure(&self, partition: Partition, workflow_ids: &[String]) -> Measurement {
-        if workflow_ids.is_empty() {
+    async fn measure(&self, partition: Partition, rules: &[RuleConfig]) -> Measurement {
+        let workflow_ids = |wanted: &dyn Fn(&RuleConfig) -> bool| -> Vec<String> {
+            rules
+                .iter()
+                .filter(|rule| rule.is_active() && wanted(rule))
+                .map(|rule| rule.workflow_id.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        };
+        let all = workflow_ids(&|_| true);
+        if all.is_empty() {
             // Nothing configured, so nothing to ask. `Absent` rather than
             // an empty answer: there is no rule to report on either way.
             return Measurement::Absent;
         }
 
         match partition {
-            Partition::Alarm1 => Measurement::Inactivity {
-                last: self.azure.last_received(workflow_ids).await,
-                thresholds: InactivityThresholds::default(),
-            },
-            Partition::Alarm2 => Measurement::Inactivity {
-                last: self.azure.last_sent(workflow_ids).await,
-                thresholds: InactivityThresholds::default(),
-            },
+            Partition::Alarm1 => Measurement::Inactivity(self.azure.last_received(&all).await),
+            Partition::Alarm2 => Measurement::Inactivity(self.azure.last_sent(&all).await),
             Partition::Alarm3 => {
-                let settings = FailureThreshold::default();
-                Measurement::Failures {
-                    counts: self
-                        .azure
-                        .failure_counts(workflow_ids, settings.window_minutes)
-                        .await,
-                    settings,
+                let window = |rule: &RuleConfig| rule.failures.map(|f| f.window_minutes);
+                let windows: BTreeSet<u32> = rules
+                    .iter()
+                    .filter(|rule| rule.is_active())
+                    .filter_map(window)
+                    .collect();
+
+                // §5.5.3 — one query per window, within one deadline. A window
+                // not reached is absent from the map, which reads as unknown.
+                let mut counts = BTreeMap::new();
+                let asked = async {
+                    for minutes in windows {
+                        let ids = workflow_ids(&|rule| window(rule) == Some(minutes));
+                        if let Some(found) = self.azure.failure_counts(&ids, minutes).await {
+                            counts.insert(minutes, found);
+                        }
+                    }
+                };
+                if tokio::time::timeout(REQUEST_TIMEOUT, asked).await.is_err() {
+                    tracing::warn!("the failure counts were not all read in time");
                 }
+                Measurement::Failures(counts)
             }
         }
     }
@@ -698,36 +709,31 @@ impl MessageRow {
     }
 }
 
-/// What one alarm's query came back with.
+/// What one alarm's queries came back with.
 ///
-/// The `Option` in each variant is §4.5's distinction: `None` means the
-/// query did not run, which is **unknown**. It is not an empty result.
+/// A query that did not run is **unknown** (§4.5). It is not an empty result.
 enum Measurement {
     /// Nothing was asked, because nothing is configured.
     Absent,
-    /// Alarm 1 and 2: the last activity per workflow.
-    Inactivity {
-        /// `None` when the query did not run.
-        last: Option<std::collections::BTreeMap<String, time::OffsetDateTime>>,
-        /// The thresholds to compare against.
-        thresholds: InactivityThresholds,
-    },
-    /// Alarm 3: failure counts per workflow.
-    Failures {
-        /// `None` when the query did not run.
-        counts: Option<std::collections::BTreeMap<String, u64>>,
-        /// The window and threshold.
-        settings: FailureThreshold,
-    },
+    /// Alarm 1 and 2: the last activity per workflow, or `None` when the query
+    /// did not run.
+    Inactivity(Option<BTreeMap<String, time::OffsetDateTime>>),
+    /// Alarm 3: failure counts per workflow, by window. A window whose query
+    /// did not run is absent.
+    Failures(BTreeMap<u32, BTreeMap<String, u64>>),
 }
 
 impl Measurement {
     /// Whether one rule has tripped (§5.3.2, §5.4.2, §5.5.2).
-    fn trip_for(&self, rule: &crate::alarm::RuleConfig, now: time::OffsetDateTime) -> Trip {
+    fn trip_for(&self, rule: &RuleConfig, now: time::OffsetDateTime) -> Trip {
         match self {
             Self::Absent => Trip::NoData,
 
-            Self::Inactivity { last, thresholds } => {
+            Self::Inactivity(last) => {
+                // §5.3.1a — no usable threshold, so nothing to compare with.
+                let Some(thresholds) = rule.inactivity else {
+                    return Trip::NoData;
+                };
                 // A query that did not run and a workflow with no activity
                 // in the window are both `NoData` here — §5.3.3 makes "no
                 // trace in thirty days" unknown rather than critical, which
@@ -736,19 +742,29 @@ impl Measurement {
                     .as_ref()
                     .and_then(|found| found.get(&rule.workflow_id).copied());
 
-                inactivity_trip(seen, now, *thresholds)
+                inactivity_trip(seen, now, thresholds)
             }
 
-            Self::Failures { counts, settings } => {
+            Self::Failures(by_window) => {
+                let Some(settings) = rule.failures else {
+                    return Trip::NoData;
+                };
+                // §5.5.3a — the query asked about the sanitised id, so its
+                // silence says nothing about any other.
+                if rule.workflow_id.is_empty()
+                    || crate::kql::identifier(&rule.workflow_id) != rule.workflow_id
+                {
+                    return Trip::NoData;
+                }
                 // THE distinction. A query that did not run is unknown; a
                 // workflow **absent from a query that did run** had no
                 // failures, which is zero and healthy. `summarize count()`
                 // emits no row for a workflow with nothing to count.
-                let count = counts
-                    .as_ref()
+                let count = by_window
+                    .get(&settings.window_minutes)
                     .map(|found| found.get(&rule.workflow_id).copied().unwrap_or(0));
 
-                failure_trip(count, *settings)
+                failure_trip(count, settings)
             }
         }
     }

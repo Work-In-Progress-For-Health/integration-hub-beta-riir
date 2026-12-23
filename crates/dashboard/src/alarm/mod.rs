@@ -120,6 +120,11 @@ pub struct RuleConfig {
     pub email_alerts_enabled: bool,
     /// Whether e-mail escalation is allowed out of hours (§5.2).
     pub email_ooh_enabled: bool,
+    /// Alarm 1 and 2's thresholds (§5.3.1). `None` when the document holds one
+    /// that cannot be used, and the rule is then unknown (§5.3.1a).
+    pub inactivity: Option<rules::InactivityThresholds>,
+    /// Alarm 3's window and threshold (§5.5.1). `None` as above.
+    pub failures: Option<rules::FailureThreshold>,
 }
 
 impl RuleConfig {
@@ -173,6 +178,8 @@ impl RuleConfig {
             alerting_gap_minutes: 60,
             email_alerts_enabled: false,
             email_ooh_enabled: false,
+            inactivity: Some(rules::InactivityThresholds::default()),
+            failures: Some(rules::FailureThreshold::default()),
         }
     }
 }

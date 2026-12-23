@@ -493,6 +493,15 @@ ticked it. Raised with the Hub team; see §9.1.
 `evening_threshold_minutes` (120), `weekend_threshold_minutes` (240),
 `alerting_gap_minutes` (60), `display_name`, and the two e-mail toggles.
 
+§5.3.1a **A rule is evaluated with its own numbers.** A threshold absent from the
+document takes the default above. One that is present and is not a whole number
+from 1 to 43200 (30 days, the look-back) makes the rule `unknown`, and is named
+in the log: any other number would report the flow healthy or critical against a
+limit nobody set. An `alerting_gap_minutes` that is present and is not a whole
+number from 1 is logged and read as 60, because a gap only spaces the e-mails.
+Until 2026-12-22 the document's thresholds were never read, and every rule ran
+with the defaults whatever its page said.
+
 §5.3.2 **Trip condition.** Minutes since the most recent `MESSAGE_RECEIVED`
 trace for the rule's `workflow_id` **exceeds** the threshold for the current
 period. Strictly greater than, not at.
@@ -531,7 +540,7 @@ before anything has been configured.
 
 §5.5.1 Per rule: `workflow_id`, `window_duration_minutes` (default 15),
 `threshold` (default 1), `alerting_gap_minutes` (60), `display_name`, and
-the two e-mail toggles.
+the two e-mail toggles. §5.3.1a applies; `threshold` is from 1 to 1000000.
 
 §5.5.2 **Trip condition.** The count of `MESSAGE_FAILED` events for the
 rule's `workflow_id` within `window_duration_minutes` is **at or above**
@@ -541,7 +550,12 @@ fires.
 
 §5.5.3 **Window.** The rule's own `window_duration_minutes`, so this alarm
 is a rate rather than an age. Rules sharing a window are queried together,
-one query per distinct window.
+one query per distinct window. All of them share one request's deadline
+(§2.2.2); a window not answered in it is `unknown`.
+
+§5.5.3a **A `workflow_id` that a query cannot carry is `unknown`.** §4.4 removes
+characters from it, so the query asks about something else, finds nothing, and
+"nothing" is healthy here (§5.5.2). An empty one is the same.
 
 §5.5.4 Query: §4.3.1's "Alarm 3 — failures". It matches `Message has
 "Integration Hub Event"`, where the other two use `==`.
