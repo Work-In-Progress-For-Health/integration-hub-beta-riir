@@ -517,9 +517,9 @@ and each is specified in the relevant `spec/` section.
    identifier whose assigning authority sits in the wrong place, on every
    LIMS SOAP message. The Rust reads position from the element name and is
    deliberately **not** bug-compatible here. Evidence and the affected
-   fields: [`spec/06-validation.md`](spec/06-validation.md) §5.9. This one
-   needs the Hub team's attention regardless of the rewrite, because it is
-   happening in production now.
+   fields: [`spec/06-validation.md`](spec/06-validation.md) §5.9. The
+   Python's source was fixed on 2026-11-17 (`#459`); the Hub team should confirm
+   that the fix is deployed.
 
 9. **Shutdown stops listening before it closes the sender.**
    `spec/07-hl7-server.md` §8.2 records the Python's order — Service Bus

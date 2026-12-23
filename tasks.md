@@ -799,14 +799,14 @@ mocks.
   **Prepared, not confirmed — and it cannot be confirmed here.** Signing
   off is the Hub team's, not the author's, so this stays open until they
   do it. `docs/deviation-sign-off.md` is the pack that makes it possible:
-  all thirteen deviations, each with what the Python does (every file and
+  every deviation, each with what the Python does (every file and
   line checked against the source), what the Rust does instead, which
   containers it touches, what is actually being decided, and an empty
   Decision row.
 
-  **Deviation 8 needs the Hub team regardless of the rewrite.** The
-  Python's XML → ER7 converter misfiles HL7 components, in production, on
-  the LIMS SOAP flow now. It must not ride along as a cutover detail.
+  **Deviation 8 needs the Hub team regardless of the rewrite.** The Python's
+  XML → ER7 converter misfiled HL7 components on the LIMS SOAP flow until
+  `#459` (2026-11-17). Someone has to confirm that the fix is deployed.
 
 ---
 
@@ -1437,3 +1437,6 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       (F31), merge so the advisories workflow runs (F32), choose a licence (F33).
 - [ ] **W7** ChemoCare sends an `A40` as `ADT_A05` with no `MRG`, as the Python
       does. Ask the Hub team whether a merge is meant to reach MPI that way.
+- [ ] **W8** Upstream fixed the component positions (`#459`). Re-capture
+      `python-verdicts.json` from the current Python, then compare the XML → ER7
+      direction with it too (spec/06 §5.9.1).

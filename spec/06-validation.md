@@ -376,6 +376,10 @@ evidence above. The Rust does the right thing; the tests in
 `crates/ihb-validation/tests/soap_payload.rs` pin every row of that table so
 it cannot regress.
 
+**Upstream has since fixed this**, on 2026-11-17 (`#459`, commit `741875f`): its
+`_component_position` reads the number from the element's name. Noticed on
+2026-12-23. The captured corpus predates the fix, so §5.9.1 still holds for it.
+
 §5.9.1 Because of this, §7.3's "canonically equal to the Python's output"
 requirement **does not apply to the XML → ER7 direction**. The Rust is
 deliberately not bug-compatible here: reproducing this would mean knowingly

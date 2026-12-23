@@ -114,8 +114,9 @@ Its Summary table maps deviations to containers. A container may be cut
 over once every row touching it is filled in.
 
 Deviation **8** (v2.xml → ER7 component positions) needs the Hub team's
-attention **regardless of the rewrite**, because the defect is in
-production now. Do not let it ride along as a rewrite detail.
+attention **regardless of the rewrite**: the Python was fixed on 2026-11-17, and
+someone has to confirm that the fix is deployed and decide about the messages
+converted before it. Deviation **21** needs an answer from every receiving system.
 
 ### Step 2 — point the build pipeline at this repository (§6.4)
 

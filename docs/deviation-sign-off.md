@@ -20,10 +20,13 @@ author's.** The Decision column is deliberately empty.
 
 ## Read this one first
 
-**Deviation 8 is not a rewrite question.** The Python's XML → ER7 converter
-misplaces HL7 components, and it is doing so in production now, on the LIMS
-SOAP flow. It needs the Hub team's attention **whether or not any Rust is
-ever deployed**. Do not let it ride along as a cutover detail.
+**Deviation 8 may still be a live defect, whatever happens to the rewrite.** The
+Python's XML → ER7 converter used to misplace HL7 components on the LIMS SOAP
+flow. Its source was fixed on 2026-11-17 (`#459`). Two things need checking
+whether or not any Rust is ever deployed: that the fix is **deployed**, and what to do about
+messages converted before it.
+
+**Deviation 21 needs an answer from each receiving system**, so ask it early.
 
 ---
 
@@ -31,7 +34,7 @@ ever deployed**. Do not let it ride along as a cutover detail.
 
 | # | Deviation | Containers affected | Kind |
 |---|---|---|---|
-| 8 | XML → ER7 moves components | `hl7-soap-server` (LIMS) | **Live Python defect — act independently** |
+| 8 | XML → ER7 moves components | `hl7-soap-server` (LIMS) | Python defect, fixed in source 2026-11-17 — **check it is deployed** |
 | 1 | Pipelined MLLP frames each get a reply | `hl7-server`, `hl7-mock-receiver` | Fixes a Python defect |
 | 2 | The last-resort NACK is framed | `hl7-mock-receiver` | Fixes a Python defect |
 | 3 | Oversized frame closes the connection | `hl7-server`, `hl7-mock-receiver` | Behaviour change, bounded |
@@ -67,16 +70,16 @@ ever deployed**. Do not let it ride along as a cutover detail.
 them, so a container that no other row names still has those to fill in before
 it is cut over.
 
-**21 needs an answer from outside the Hub team**: what each receiver puts in
-`MSA-2`. Ask early.
-
 ---
 
 ## 8 — XML → ER7 moves components
 
-**Status: a defect in the Python, live in the LIMS SOAP flow.**
+**Status: fixed in the Python's source on 2026-11-17** (`#459`, commit
+`741875f`), which now reads the position from the element's name as the Rust does.
+Found on 2026-12-23 while checking this pack. Whether that version is deployed is
+not known here. What follows describes the version before it.
 
-**Python.** `shared_libs/hl7_validation/hl7_validation/convert.py`
+**Python, before `#459`.** `shared_libs/hl7_validation/hl7_validation/convert.py`
 `_extract_text_from_element`, lines 496–513, builds a component list from
 an element's **non-empty** children:
 
@@ -106,10 +109,9 @@ The identifier's assigning authority (`PID-3.4`) arrives at MPI in
 **Rust.** Reads the component's position from the element's name, so an
 absent component leaves a gap. Byte-identical to the source ER7.
 
-**What is being decided.** Not whether the Rust should match the Python —
-matching would mean knowingly sending MPI misfiled identifiers. What needs
-deciding is what to do about the Python **now**, and whether anything
-downstream has come to depend on the wrong shape.
+**What is being decided.** Whether the fixed Python is deployed, and what to do
+about the identifiers MPI received in the wrong place before it was. If it is
+deployed, this is no longer a difference between the two.
 
 Evidence: [`spec/06-validation.md`](../spec/06-validation.md) §5.9.
 
@@ -596,7 +598,8 @@ Evidence: [`spec/13-message-replay.md`](../spec/13-message-replay.md) §4.1.3, [
 
 ## 26 — v2.xml that cannot be converted exactly is refused
 
-**Python.** Drops or moves unknown, misplaced or repeated elements.
+**Python.** Skips an element whose name has no position, keeps the first of two
+in one position, and drops the elements beside text, all without a warning.
 
 **Rust.** Refuses them, and content after the SOAP envelope. Errors name only
 recognised HL7 codes. ACKs echo header values as they were sent.
