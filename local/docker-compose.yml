@@ -547,8 +547,11 @@ services:
     depends_on:
       sb-emulator:
         condition: service_started
+      # Not `service_healthy`: the mock connects to the bus, so it exits until the
+      # emulator is ready, and Compose gives up at its first exit
+      # (spec/18-deployment.md §5.4b).
       promptly-mock-receiver:
-        condition: service_healthy
+        condition: service_started
     profiles:
       - wpas-to-proms
     networks:

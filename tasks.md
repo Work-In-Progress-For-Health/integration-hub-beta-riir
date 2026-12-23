@@ -1414,6 +1414,10 @@ the fix unblocks.
 
 ## Audit of 2026-12-22 (docs/audits/2026-12-22.md)
 
+The Compose flows were run on 2026-12-23 with images built from this work: the
+five MLLP flows, both LIMS flows and `wpas-to-proms` pass, the last after
+spec/18 §5.4b.
+
 Fixed 2026-12-23, each with a regression test and its clause in `spec/`: F1 to
 F26, F28, F29, F34 to F43. Found while fixing them and fixed too: four more
 services fell back to the loopback on a bad `HOST` (spec/02 §2.2), and an

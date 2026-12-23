@@ -271,6 +271,16 @@ roughly forty-five seconds with no manual step, which is what §5.4 asks.
 The emulator image carries no shell, so it cannot have a healthcheck of its
 own and `condition: service_healthy` is not available for it.
 
+§5.4b **A service MUST NOT wait for a bus-connected one to be healthy.** Such a
+service exits and restarts until the emulator is ready (§5.4a), and Compose ends
+`up` with an error the first time a container it is waiting on exits, whatever
+its `restart` says. Seen on 2026-12-23: `fhir-sender` waited for
+`promptly-mock-receiver`, which exited three times on a queue the emulator had not
+created yet and was listening at the fourth start, two seconds later; the
+`wpas-to-proms` profile had already failed. `condition: service_started` is right,
+because a sender retries its destination. `lookup-service` does not use the bus and
+may be waited for.
+
 §5.0.3 Compose files stay in Compose format and keep the filename
 `docker-compose.yml`, because that is what every tool looks for and renaming
 it buys nothing. `podman compose` is a thin wrapper that runs whichever
