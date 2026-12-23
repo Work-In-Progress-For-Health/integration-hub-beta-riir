@@ -239,8 +239,8 @@ unconditionally**.
 otherwise. `MSH-12.1` is set to `2.5` explicitly where the Python does so.
 
 §2.6 The Rust MUST NOT reproduce `hl7apy`'s incidental behaviours: value
-rewriting for `NM` and `SI` types (which the Python patches out in
-`field_utils_lib/hl7apy_fidelity.py`), or auto-population of `MSH-7` on a
+rewriting for `NM` and `SI` types (which the Python has a patch for, in
+`field_utils_lib/hl7apy_fidelity.py`, that nothing installs: §5.10.1a), or auto-population of `MSH-7` on a
 new message. `er7` does not rewrite values, and nothing is auto-populated;
 where the Python relies on auto-population the table says so explicitly.
 
@@ -685,6 +685,19 @@ is the pair `code_type`, `pims_code`.
 §5.10.1 A field is enriched only when its source, trimmed, is neither empty
 nor the HL7 null (`""`). Otherwise the target is left unset, except that
 `PID-8` is copied from the source by §5.3 first and stays as the copy.
+
+§5.10.1a **The NHS status is looked up without leading zeros.** PIMS sends `01`,
+`03`, `06`; the table is keyed `1`, `3`, `6`, because `hl7apy` types `CX.2` as
+a number in HL7 2.3.1 and the Python therefore asks for `3`
+(`docs/REFERENCE_DATA_LOOKUP_API_PROMPT.md` in the Python states it as the
+contract). A code that is all digits loses its leading zeros, keeping one digit;
+any other code is looked up as it came. This changes the lookup key only: a
+`PID-3` or an XML document keeps the text that arrived. Found on 2026-12-23 by
+running the Python's mapper beside this one. Before that this port asked for
+`03`, which is a `404`, so **every PIMS message with a padded status would have
+been retried and then dead-lettered** (§5.10.3); every test used `3`. Test:
+`a_padded_nhs_status_is_looked_up_without_its_zeros`. See
+[`docs/upstream/hl7apy-fidelity-not-installed.md`](../docs/upstream/hl7apy-fidelity-not-installed.md).
 
 §5.10.2 **A blank target code means "leave the field unset".** The lookup
 returns `""` for it and the pattern is not applied to `""`. For `PID-16.1`,

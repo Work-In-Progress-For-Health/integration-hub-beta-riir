@@ -72,6 +72,7 @@ Written to be followed with a console open, not read.
 | [`docs/deviation-sign-off.md`](docs/deviation-sign-off.md) | The 13 deviations, for the Hub team to confirm |
 | [`docs/upstream/uppsala-id-type-resolution.md`](docs/upstream/uppsala-id-type-resolution.md) | An upstream bug report, filed as kushaldas/uppsala#39 and fixed in 0.12 |
 | [`docs/upstream/pims-lookup-auth-mismatch.md`](docs/upstream/pims-lookup-auth-mismatch.md) | PIMS sends `X-API-Key`; the lookup service accepts only bearer tokens. Decision for the Hub team |
+| [`docs/upstream/hl7apy-fidelity-not-installed.md`](docs/upstream/hl7apy-fidelity-not-installed.md) | The Python drops leading zeros from PIMS identifiers; its patch for that is never installed |
 | [`docs/local-ci-assessment.md`](docs/local-ci-assessment.md) | Local CI/CD: the evidence, the options weighed, the recommendation |
 | [`docs/checked-arithmetic-audit.md`](docs/checked-arithmetic-audit.md) | Checked-arithmetic audit, exceptions, and resolution record (`spec/17` §2.4a) |
 | [`docs/upstream-sync-2026-10.md`](docs/upstream-sync-2026-10.md) | What was ported from the Python after upstream #413, and what was not |

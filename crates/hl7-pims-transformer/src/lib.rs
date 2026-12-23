@@ -378,10 +378,23 @@ fn nhs_status_source(source: &Message) -> String {
             .trim()
             .eq_ignore_ascii_case("NI")
         {
-            return read(source, &format!("PID-3[{index}].2")).trim().to_owned();
+            return unpadded(read(source, &format!("PID-3[{index}].2")).trim()).to_owned();
         }
     }
     String::new()
+}
+
+/// §5.10.1a — a code of digits without its leading zeros, as the lookup table
+/// is keyed. PIMS sends `03`; the row is `3`. Any other code is as it came.
+fn unpadded(code: &str) -> &str {
+    if !code.bytes().all(|byte| byte.is_ascii_digit()) {
+        return code;
+    }
+    match code.trim_start_matches('0') {
+        // All zeros, or empty: the last character, or nothing.
+        "" => code.get(code.len().saturating_sub(1)..).unwrap_or(code),
+        digits => digits,
+    }
 }
 
 /// §5.1 — `MSH`, with its constants and its trigger normalisation.
@@ -882,6 +895,25 @@ mod tests {
         let out = Pims.map_enriched(&message, &table).unwrap();
 
         assert_eq!(read(&out, "PID-32"), "7");
+    }
+
+    #[test]
+    fn a_padded_nhs_status_is_looked_up_without_its_zeros() {
+        // §5.10.1a. PIMS sends `03`; the table's key is `3`.
+        for (sent, key) in [
+            ("03", "3"),
+            ("3", "3"),
+            ("00", "0"),
+            ("10", "10"),
+            ("NN", "NN"),
+        ] {
+            let message = a04(&pid(&[(3, &format!("N4000000001^{sent}^^^NI~N1^^^^PI"))]));
+            let table = Stub(vec![(Dataset::NhsStatus, key, "7")]);
+
+            let out = Pims.map_enriched(&message, &table);
+
+            assert_eq!(read(&out.unwrap(), "PID-32"), "7", "{sent}");
+        }
     }
 
     #[test]

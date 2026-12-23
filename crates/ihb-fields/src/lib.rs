@@ -1011,8 +1011,9 @@ mod tests {
 
     /// Upstream `5673db8` (`hl7apy_fidelity`): hl7apy re-rendered a numeric
     /// field through `Decimal`, so `PID-3` `1000000001^03^^^NI` came out as
-    /// `^3^`. The Hub passes values through; one it did not set must not
-    /// change. This parser keeps the text, and this pins it, including the
+    /// `^3^`, and still does, because nothing installs that patch
+    /// (`docs/upstream/hl7apy-fidelity-not-installed.md`). The Hub passes
+    /// values through; one it did not set must not change. This parser keeps the text, and this pins it, including the
     /// forms a number would not render back as (`03`, `0003`, `+5`).
     #[test]
     fn numeric_looking_values_keep_their_text() -> Result<(), hl7_2::Error> {

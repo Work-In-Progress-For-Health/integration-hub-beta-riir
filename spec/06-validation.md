@@ -335,8 +335,8 @@ documents goes three deep.
 
 ### §5.9 Finding — the Python's conversion moves components
 
-**Status: a defect in the Python, live in the LIMS SOAP flow. Raise with the
-Hub team.**
+**Status: a defect in the Python, fixed at source on 2026-11-17. Ask the Hub team
+whether the fix is deployed.**
 
 The Python's `xml_to_er7` builds a component list by joining an element's
 **non-empty** children with `^` (`convert.py ::
@@ -377,14 +377,28 @@ evidence above. The Rust does the right thing; the tests in
 it cannot regress.
 
 **Upstream has since fixed this**, on 2026-11-17 (`#459`, commit `741875f`): its
-`_component_position` reads the number from the element's name. Noticed on
-2026-12-23. The captured corpus predates the fix, so §5.9.1 still holds for it.
+`_component_position` reads the number from the element's name. **Measured on
+2026-12-23**, against the Python at `3d2aaeb`: for the sample above and the eleven
+valid documents of the corpus, the ER7 the two produce is **identical, byte for
+byte**. The Python's output is committed as
+`crates/ihb-validation/tests/corpus/python-er7.json` and compared by
+`every_document_becomes_the_er7_the_python_makes_of_it`.
 
-§5.9.1 Because of this, §7.3's "canonically equal to the Python's output"
-requirement **does not apply to the XML → ER7 direction**. The Rust is
-deliberately not bug-compatible here: reproducing this would mean knowingly
-sending MPI a misfiled identifier. Recorded as a deviation in
-[`plan.md` §9](../plan.md#9-deliberate-deviations-from-the-python).
+§5.9.1 §7.3's "canonically equal to the Python's output" therefore applies to the
+XML → ER7 direction too, and more strictly: equal text. Until `#459` it did not,
+because reproducing the Python would have meant knowingly sending MPI a misfiled
+identifier. The deviation recorded in
+[`plan.md` §9](../plan.md#9-deliberate-deviations-from-the-python) remains only
+for as long as a deployed Python predates that fix.
+
+§5.9.2 The 30 verdicts were run again the same day and are unchanged. One value
+in the Python's XML is not: `CX.2` of the PIMS sample is `6` where the message and
+the committed capture have `06`. `hl7apy` renders a 2.3.1 `CX.2` as a number, and
+the patch that stops it is not installed
+([`docs/upstream/hl7apy-fidelity-not-installed.md`](../docs/upstream/hl7apy-fidelity-not-installed.md)).
+The capture is **not** replaced: `06` is what the sender wrote and what this port
+stores. Why the August capture has it was not established; a run with the patch
+installed would give it.
 
 ### §5.10 A document is converted exactly or refused
 

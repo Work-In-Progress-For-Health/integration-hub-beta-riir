@@ -13,6 +13,8 @@
 // See spec/17-testing-and-quality.md §2.3.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeMap;
+
 use ihb_validation::convert::xml_to_er7;
 
 /// The real payload, as captured from the LIMS flow.
@@ -114,4 +116,23 @@ fn the_address_keeps_its_component_positions() {
         Some("CF99 1SN"),
         "the postcode must stay in XAD.5"
     );
+}
+
+#[test]
+fn every_document_becomes_the_er7_the_python_makes_of_it() {
+    // spec/06-validation.md §5.9.1. The Python's own output for its own XML,
+    // captured at `3d2aaeb`, after it stopped moving components.
+    let expected: BTreeMap<String, String> =
+        serde_json::from_str(include_str!("corpus/python-er7.json")).unwrap();
+    let captured: serde_json::Value =
+        serde_json::from_str(include_str!("corpus/python-verdicts.json")).unwrap();
+    assert_eq!(expected.len(), 12, "eleven valid cases and the LIMS sample");
+
+    for (key, er7) in expected {
+        let xml = match key.as_str() {
+            "lims-to-mpi.sample.xml" => payload(),
+            _ => captured[&key]["xml"].as_str().unwrap(),
+        };
+        assert_eq!(xml_to_er7(xml).unwrap(), er7, "{key}");
+    }
 }

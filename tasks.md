@@ -1051,7 +1051,7 @@ Recorded so the omission is deliberate rather than forgotten.
 - `network_test_app` — a connectivity probe with no Python source in the
   repository.
 - `shared_libs/field_utils_lib/hl7apy_fidelity.py` — patches a defect in
-  `hl7apy` that `er7` does not have.
+  `hl7apy` that `er7` does not have. Nothing in the Python installs it (W9).
 - `xml_fhir_proms_transformer/mappers/_deprecated/` — resources in no
   current bundle.
 - Dashboard internationalisation — English only in the first cut
@@ -1437,6 +1437,11 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       (F31), merge so the advisories workflow runs (F32), choose a licence (F33).
 - [ ] **W7** ChemoCare sends an `A40` as `ADT_A05` with no `MRG`, as the Python
       does. Ask the Hub team whether a merge is meant to reach MPI that way.
-- [ ] **W8** Upstream fixed the component positions (`#459`). Re-capture
-      `python-verdicts.json` from the current Python, then compare the XML → ER7
-      direction with it too (spec/06 §5.9.1).
+- [x] **W8** Upstream fixed the component positions (`#459`). The corpus was run
+      through the current Python: 30 of 30 verdicts unchanged, and the XML → ER7
+      direction identical for all 12 documents (spec/06 §5.9).
+- [ ] **W9** Hub team: is the deployed `pims_to_mpi_codes` table keyed without
+      leading zeros, as its seed file is? W8 found that PIMS sends `03` and the
+      Python looks up `3`; this port looked up `03` and would have
+      dead-lettered the message. Fixed (spec/09 §5.10.1a). See
+      [`docs/upstream/hl7apy-fidelity-not-installed.md`](docs/upstream/hl7apy-fidelity-not-installed.md).
