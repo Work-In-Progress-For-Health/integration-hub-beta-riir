@@ -259,7 +259,7 @@ impl Transformer for Pims {
 ///      EVN||20250702085440+0000\rPID|||1^01^^^NI||T^T||20000101|F",
 /// )?;
 /// let out = transformer.transform(&message)?;
-/// assert_eq!(ihb_fields::read(&out, "PID-32"), "01");
+/// assert_eq!(ihb_fields::read(&out, "PID-32"), "1", "asked for as the table is keyed");
 /// # use std::sync::Arc;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
@@ -391,8 +391,8 @@ fn unpadded(code: &str) -> &str {
         return code;
     }
     match code.trim_start_matches('0') {
-        // All zeros, or empty: the last character, or nothing.
-        "" => code.get(code.len().saturating_sub(1)..).unwrap_or(code),
+        // All zeros: one of them. Empty: still empty.
+        "" => code.get(..1).unwrap_or(code),
         digits => digits,
     }
 }
