@@ -1438,7 +1438,8 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       `A40` be split; should a PROMs booking with no time be sent; does any
       receiver alter `MSH-10` in `MSA-2` (sign-off pack, 15, 18, 20, 21).
 - [ ] **W6** Repository owner: protect `main` (F30), turn on secret scanning
-      (F31), merge so the advisories workflow runs (F32), choose a licence (F33).
+      (F31), choose a licence (F33). Merged to `main` on 2026-12-23, so the
+      advisories workflow now runs weekly (F32).
 - [ ] **W7** ChemoCare sends an `A40` as `ADT_A05` with no `MRG`, as the Python
       does. Ask the Hub team whether a merge is meant to reach MPI that way.
 - [x] **W8** Upstream fixed the component positions (`#459`). The corpus was run
