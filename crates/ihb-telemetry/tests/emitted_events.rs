@@ -176,6 +176,30 @@ fn no_marker_from_the_payload_reaches_the_emitted_record() {
 }
 
 #[test]
+fn a_failure_event_survives_a_log_level_of_error() {
+    // spec/04-observability.md §1.2.3 — `ERROR` is most services' default,
+    // and every event used to be `info`, so MESSAGE_FAILED went nowhere.
+    let capture = Capture::default();
+    let filter = tracing_subscriber::EnvFilter::new("error,azservicebus=warn,azure_core=warn");
+    let subscriber = Registry::default().with(filter).with(capture.clone());
+    let logger = EventLogger::new("phw-to-mpi", "phw_hl7_server");
+
+    with_default(subscriber, || {
+        logger.log_message_received(MESSAGE, None, None);
+        logger.log_message_failed(MESSAGE, "boom", None, None);
+        logger.log_validation_result(MESSAGE, "valid", true, None);
+        logger.log_validation_result(MESSAGE, "invalid", false, None);
+    });
+
+    let kept: Vec<_> = capture
+        .records()
+        .iter()
+        .map(|record| record.get("event_type").unwrap().to_string())
+        .collect();
+    assert_eq!(kept, ["MESSAGE_FAILED", "VALIDATION_FAILED"]);
+}
+
+#[test]
 fn an_absent_optional_field_is_not_emitted_as_none() {
     // A field recorded as the literal "None" is worse than an absent one:
     // it looks like a value in a query. `tracing` skips a `None`, and this

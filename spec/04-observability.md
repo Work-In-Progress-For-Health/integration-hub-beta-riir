@@ -67,6 +67,15 @@ call. `ihb-telemetry` initialises the exporter once, from one place
 of §1.2.2 — never silently stop producing audit events — is met by
 construction rather than by error handling.
 
+§1.2.3 **`MESSAGE_FAILED` and `VALIDATION_FAILED` are logged at error, and
+every other event at info**, as `event_logger.py` does. Most services default to
+`LOG_LEVEL=ERROR` ([`02-configuration.md`](02-configuration.md) §2). Every event
+used to be emitted at info, so under that default no failure event reached the
+log, and the alert rules that match on `MESSAGE_FAILED` had nothing to match
+(found 2026-12-22 with the default filter). Test:
+`a_failure_event_survives_a_log_level_of_error`
+(`crates/ihb-telemetry/tests/emitted_events.rs`).
+
 ### §1.3 The event API
 
 `ihb-telemetry::events::EventLogger` MUST expose:

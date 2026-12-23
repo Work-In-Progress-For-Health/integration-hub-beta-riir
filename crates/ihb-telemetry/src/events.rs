@@ -81,6 +81,28 @@ impl EventType {
         }
     }
 
+    /// Whether this reports something that went wrong, and so is logged at
+    /// error (`spec/04-observability.md` §1.2.3).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use ihb_telemetry::events::EventType;
+    ///
+    /// assert!(EventType::MessageFailed.is_failure());
+    /// assert!(!EventType::MessageProcessed.is_failure());
+    /// ```
+    #[must_use]
+    pub const fn is_failure(self) -> bool {
+        match self {
+            Self::MessageFailed | Self::ValidationFailed => true,
+            Self::MessageReceived
+            | Self::MessageProcessed
+            | Self::MessageSent
+            | Self::ValidationSuccess => false,
+        }
+    }
+
     /// The event type for a validation outcome.
     ///
     /// # Examples
@@ -380,21 +402,36 @@ impl EventLogger {
     /// (`spec/04-observability.md` §4.5). The event does not need to know
     /// whether tracing is configured: [`crate::otel::current_ids`] answers
     /// that, and answers it the same way everywhere.
+    ///
+    /// The level follows the type ([`EventType::is_failure`],
+    /// `spec/04-observability.md` §1.2.3), so a service running at `ERROR`,
+    /// the default for most of them, still reports the messages it failed.
     fn emit(event: &LogEvent) {
         let (otel_trace_id, otel_span_id) = crate::otel::current_ids();
-        tracing::info!(
-            otel_trace_id = %otel_trace_id,
-            otel_span_id = %otel_span_id,
-            workflow_id = %event.workflow_id,
-            microservice_id = %event.microservice_id,
-            event_type = event.event_type.as_str(),
-            timestamp = %event.timestamp,
-            message_content = %event.message_content,
-            validation_result = event.validation_result.as_deref(),
-            error_details = event.error_details.as_deref(),
-            correlation_id = event.correlation_id.as_deref(),
-            "{EVENT_MESSAGE}"
-        );
+        // A macro because `tracing` fixes a callsite's level when it is
+        // compiled; the fields must not be able to differ between the two.
+        macro_rules! emit_at {
+            ($level:ident) => {
+                tracing::$level!(
+                    otel_trace_id = %otel_trace_id,
+                    otel_span_id = %otel_span_id,
+                    workflow_id = %event.workflow_id,
+                    microservice_id = %event.microservice_id,
+                    event_type = event.event_type.as_str(),
+                    timestamp = %event.timestamp,
+                    message_content = %event.message_content,
+                    validation_result = event.validation_result.as_deref(),
+                    error_details = event.error_details.as_deref(),
+                    correlation_id = event.correlation_id.as_deref(),
+                    "{EVENT_MESSAGE}"
+                )
+            };
+        }
+        if event.event_type.is_failure() {
+            emit_at!(error);
+        } else {
+            emit_at!(info);
+        }
     }
 }
 
