@@ -77,6 +77,13 @@ the connection rather than being buffered without bound.
 
 §2.9 Shuts down cleanly on `SIGTERM` and `SIGINT`.
 
+§2.9.1 Shutdown and the limits on a connection are
+[`07-hl7-server.md`](07-hl7-server.md) §8.4 and §2.8, with one difference: there
+is no read timeout, so a test may hold an idle connection open. That used to
+stop the receiver from ever shutting down while one was open. Tests:
+`shutdown_waits_for_a_started_frame_and_not_for_an_idle_peer` and
+`a_frame_that_never_finishes_is_cut_off` (`tests/integration.rs`).
+
 ### §2.10 Adoption
 
 `Integration-Hub-Beta/hl7_mock_receiver_rust/` already implements all of the

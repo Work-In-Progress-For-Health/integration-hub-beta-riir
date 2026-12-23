@@ -11,6 +11,7 @@
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hl7_2_mllp::{AckCode, Framer};
 use ihb_bus::message::Outgoing;
@@ -51,6 +52,35 @@ impl<S: MessageSink> Receiver<S> {
     }
 }
 
+/// What bounds a connection, and the wait for the last of them
+/// (`spec/11-mock-receivers.md` §2.9.1).
+///
+/// They are `hl7-server`'s, so a sender under test meets here what
+/// it would meet there. A type so that a test can shorten them.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Connections served at once; more wait in the listen backlog.
+    pub connections: usize,
+    /// From a frame's first byte to its last.
+    pub frame: Duration,
+    /// How long shutdown waits for frames already being received or served.
+    pub drain: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            connections: 512,
+            frame: Duration::from_secs(300),
+            drain: Duration::from_secs(20),
+        }
+    }
+}
+
+/// The pause after a failed accept. Out of file descriptors, every accept
+/// fails at once, and without it the loop spins.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+
 /// Accept connections until the watcher says stop.
 ///
 /// # Errors
@@ -60,6 +90,23 @@ pub async fn serve<S>(
     address: SocketAddr,
     receiver: Arc<Receiver<S>>,
     watcher: Watcher,
+) -> io::Result<()>
+where
+    S: MessageSink + 'static,
+{
+    serve_within(address, receiver, watcher, Limits::default()).await
+}
+
+/// [`serve`], with limits other than the usual ones.
+///
+/// # Errors
+///
+/// As [`serve`].
+pub async fn serve_within<S>(
+    address: SocketAddr,
+    receiver: Arc<Receiver<S>>,
+    watcher: Watcher,
+    limits: Limits,
 ) -> io::Result<()>
 where
     S: MessageSink + 'static,
@@ -82,18 +129,22 @@ where
                 }
             }
 
-            accepted = listener.accept() => match accepted {
+            accepted = listener.accept(), if connections.len() < limits.connections => match accepted {
                 Ok((stream, peer)) => {
                     let receiver = Arc::clone(&receiver);
+                    let watcher = watcher.clone();
                     connections.spawn(async move {
                         tracing::debug!(%peer, "connection opened");
-                        if let Err(error) = handle(stream, &receiver).await {
+                        if let Err(error) = handle(stream, &receiver, &watcher, limits.frame).await {
                             tracing::warn!(%peer, %error, "connection ended with an error");
                         }
                         tracing::debug!(%peer, "connection closed");
                     });
                 }
-                Err(error) => tracing::warn!(%error, "could not accept a connection"),
+                Err(error) => {
+                    tracing::warn!(%error, "could not accept a connection");
+                    watcher.sleep(ACCEPT_BACKOFF).await;
+                }
             },
         }
     }
@@ -101,9 +152,24 @@ where
     tracing::info!("no longer accepting connections");
     // A message that has been acknowledged was forwarded first, so
     // in-flight work is awaited rather than cancelled.
-    while connections.join_next().await.is_some() {}
+    drain(connections, limits.drain).await;
 
     Ok(())
+}
+
+/// Wait for the open connections, but not for ever
+/// (`spec/11-mock-receivers.md` §2.9.1).
+///
+/// Whatever is left is dropped: its peer has had no answer, so it sends again.
+async fn drain(mut connections: tokio::task::JoinSet<()>, limit: Duration) {
+    let all = async { while connections.join_next().await.is_some() {} };
+    if tokio::time::timeout(limit, all).await.is_err() {
+        tracing::warn!(
+            open = connections.len(),
+            seconds = limit.as_secs(),
+            "shutdown did not wait for the connections still open"
+        );
+    }
 }
 
 /// Read frames from one connection and answer each in turn.
@@ -111,12 +177,33 @@ where
 /// Replies are written in arrival order, one per frame, so a pipelined
 /// sender can match them up positionally. Returns `Ok` on a clean close or
 /// a framing error (logged); `Err` only for a socket read or write failure.
-async fn handle<S: MessageSink>(mut stream: TcpStream, receiver: &Receiver<S>) -> io::Result<()> {
+///
+/// On stop, a frame already started is finished and answered; between frames
+/// the connection closes at once. An idle peer is otherwise kept, because a
+/// test may hold one open for as long as it likes.
+async fn handle<S: MessageSink>(
+    mut stream: TcpStream,
+    receiver: &Receiver<S>,
+    watcher: &Watcher,
+    frame_limit: Duration,
+) -> io::Result<()> {
     let mut framer = Framer::new().with_limit(receiver.max_message_size);
     let mut buffer = vec![0_u8; READ_BUFFER];
+    // Runs from a frame's first byte; only looked at while one is
+    // part-received.
+    let mut frame_clock = Box::pin(tokio::time::sleep(frame_limit));
 
     loop {
-        let read = stream.read(&mut buffer).await?;
+        let receiving = !framer.is_empty();
+        let read = tokio::select! {
+            biased;
+            () = watcher.wait(), if !receiving => return Ok(()),
+            () = frame_clock.as_mut(), if receiving => {
+                tracing::warn!("a frame did not finish in time; closing the connection");
+                return Ok(());
+            }
+            read = stream.read(&mut buffer) => read?,
+        };
         if read == 0 {
             return Ok(());
         }
@@ -125,6 +212,9 @@ async fn handle<S: MessageSink>(mut stream: TcpStream, receiver: &Receiver<S>) -
         let bytes = buffer
             .get(..read)
             .ok_or_else(|| std::io::Error::other("a read reported more than the buffer"))?;
+        if !receiving {
+            frame_clock = Box::pin(tokio::time::sleep(frame_limit));
+        }
         framer.push(bytes);
 
         loop {
@@ -133,6 +223,7 @@ async fn handle<S: MessageSink>(mut stream: TcpStream, receiver: &Receiver<S>) -
                     let reply = respond(&payload, receiver).await;
                     stream.write_all(&reply).await?;
                     stream.flush().await?;
+                    frame_clock = Box::pin(tokio::time::sleep(frame_limit));
                 }
                 Ok(None) => break,
                 Err(error) => {

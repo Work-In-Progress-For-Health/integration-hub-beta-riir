@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hl7_server::config::Config;
-use hl7_server::listener::serve;
+use hl7_server::listener::{Limits, serve_within};
 use hl7_server::pipeline::Pipeline;
 use ihb_bus::fake::{FakeBus, FakeSender};
 use ihb_runtime::shutdown::Shutdown;
@@ -63,6 +63,11 @@ impl Server {
 
 /// Start a server on an ephemeral port.
 async fn start(extra: &[(&str, &str)]) -> Server {
+    start_within(extra, Limits::default()).await
+}
+
+/// [`start`], with limits a test can wait for.
+async fn start_within(extra: &[(&str, &str)], limits: Limits) -> Server {
     let mut pairs: Vec<(String, String)> = [
         ("WORKFLOW_ID", "phw-to-mpi"),
         ("MICROSERVICE_ID", "hl7-server-phw"),
@@ -101,7 +106,7 @@ async fn start(extra: &[(&str, &str)]) -> Server {
 
     let shutdown = Shutdown::new();
     let watcher = shutdown.watcher();
-    let task = tokio::spawn(async move { serve(address, pipeline, watcher).await });
+    let task = tokio::spawn(async move { serve_within(address, pipeline, watcher, limits).await });
 
     // Wait for the bind rather than sleeping a fixed amount.
     for _ in 0..200 {
@@ -340,10 +345,9 @@ async fn shutdown_stops_accepting_and_drains() {
     // ordering here is what stops shutdown producing the one failure §5.3
     // forbids.
     //
-    // The connection is left idle while the server stops, and a drain waits
-    // for an idle connection's read timeout (§2.6). The default of 30 s made
-    // this the slowest test in the workspace; 1 s exercises the same wait.
-    let server = start(&[("MLLP_TIMEOUT_SECONDS", "1")]).await;
+    // The connection is left idle while the server stops. §8.4: nothing is
+    // in flight on it, so the drain does not sit out its 30 s read timeout.
+    let server = start(&[]).await;
     let mut stream = TcpStream::connect(server.address).await.unwrap();
     stream.write_all(&frame(&phw_sample())).await.unwrap();
 
@@ -353,7 +357,9 @@ async fn shutdown_stops_accepting_and_drains() {
     assert!(ack.contains("MSA|AA|"), "{ack}");
 
     let address = server.address;
-    server.stop().await;
+    tokio::time::timeout(Duration::from_secs(10), server.stop())
+        .await
+        .expect("an idle connection does not hold shutdown open");
 
     // Once `stop` has returned the listener is gone, so a new connection
     // must not be accepted into a server that is no longer draining.
@@ -499,5 +505,129 @@ async fn completed_connections_are_reaped_while_accepting() {
     }
     assert_eq!(server.bus.all_sent(EGRESS).len(), 20);
 
+    server.stop().await;
+}
+
+/// Whether the peer closes the connection, without sending anything, in time.
+async fn closes(stream: &mut TcpStream) -> bool {
+    let mut byte = [0_u8; 1];
+    // A reset is a close too.
+    matches!(
+        tokio::time::timeout(Duration::from_secs(10), stream.read(&mut byte)).await,
+        Ok(Ok(0) | Err(_))
+    )
+}
+
+#[tokio::test]
+async fn a_frame_being_received_at_shutdown_is_finished_and_answered() {
+    // `spec/07-hl7-server.md` §8.4 — then nothing more is read.
+    let server = start(&[]).await;
+    let framed = frame(&phw_sample());
+    let (head, tail) = framed.split_at(framed.len() / 2);
+
+    // Two frames and a half, so the first two replies prove the half was read
+    // with them.
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    stream
+        .write_all(&[&framed, &framed, head].concat())
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        assert!(read_frame(&mut stream).await.unwrap().contains("MSA|AA|"));
+    }
+
+    server.shutdown.stop();
+    stream.write_all(tail).await.unwrap();
+
+    let ack = read_frame(&mut stream).await.expect("still answered");
+    assert!(ack.contains("MSA|AA|"), "{ack}");
+    assert!(closes(&mut stream).await, "and then the connection closes");
+    assert_eq!(server.bus.all_sent(EGRESS).len(), 3);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_frame_that_never_finishes_does_not_hold_shutdown_open() {
+    // `spec/07-hl7-server.md` §8.4 — the drain is capped.
+    let limits = Limits {
+        drain: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    let server = start_within(&[], limits).await;
+    let framed = frame(&phw_sample());
+
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    stream
+        .write_all(&[&framed[..], &framed[..20]].concat())
+        .await
+        .unwrap();
+    assert!(read_frame(&mut stream).await.unwrap().contains("MSA|AA|"));
+
+    let bus = server.bus.clone();
+    tokio::time::timeout(Duration::from_secs(10), server.stop())
+        .await
+        .expect("the drain gave up on it");
+    assert!(closes(&mut stream).await, "unanswered, so it is sent again");
+    assert_eq!(bus.all_sent(EGRESS).len(), 1);
+}
+
+#[tokio::test]
+async fn a_frame_that_only_trickles_in_is_cut_off() {
+    // `spec/07-hl7-server.md` §2.8 — a byte now and then restarts the read
+    // timeout every time, so that alone never ends it. One second is the
+    // shortest read timeout there is, and the frame limit is never less.
+    let limits = Limits {
+        frame: Duration::from_millis(1),
+        ..Limits::default()
+    };
+    let server = start_within(&[("MLLP_TIMEOUT_SECONDS", "1")], limits).await;
+
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    stream.write_all(&[VT]).await.unwrap();
+
+    let started = std::time::Instant::now();
+    let mut byte = [0_u8; 1];
+    loop {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the connection is still open"
+        );
+        let quiet = Duration::from_millis(100);
+        match tokio::time::timeout(quiet, stream.read(&mut byte)).await {
+            Ok(Ok(0) | Err(_)) => break,
+            Ok(Ok(_)) => panic!("nothing was sent that could be answered"),
+            Err(_) => {
+                // Ten times as often as the read timeout needs. A failure
+                // means it has closed, which the next read reports.
+                stream.write_all(b"A").await.ok();
+            }
+        }
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn connections_past_the_limit_wait_for_one_to_close() {
+    // `spec/07-hl7-server.md` §2.8 — they are not refused.
+    let limits = Limits {
+        connections: 1,
+        ..Limits::default()
+    };
+    let server = start_within(&[], limits).await;
+    let framed = frame(&phw_sample());
+
+    let mut first = TcpStream::connect(server.address).await.unwrap();
+    first.write_all(&framed).await.unwrap();
+    assert!(read_frame(&mut first).await.unwrap().contains("MSA|AA|"));
+
+    let mut second = TcpStream::connect(server.address).await.unwrap();
+    second.write_all(&framed).await.unwrap();
+    let mut byte = [0_u8; 1];
+    let early = tokio::time::timeout(Duration::from_millis(300), second.read(&mut byte)).await;
+    assert!(early.is_err(), "answered while the first was still open");
+
+    drop(first);
+    assert!(read_frame(&mut second).await.unwrap().contains("MSA|AA|"));
+    drop(second);
     server.stop().await;
 }

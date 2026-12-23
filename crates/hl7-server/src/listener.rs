@@ -14,6 +14,7 @@
 
 use std::io;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use hl7_2_mllp::{Error as FramingError, Framer};
 use ihb_bus::sink::MessageSink;
@@ -38,13 +39,43 @@ const SIZE_LIMIT_EXCEEDED: &str = "Message size limit exceeded";
 /// The `validation_result` when a frame is not UTF-8 (§2.2).
 const INVALID_ENCODING: &str = "Invalid message encoding";
 
+/// What bounds a connection, and the wait for the last of them
+/// (`spec/07-hl7-server.md` §2.8, §8.4).
+///
+/// Fixed rather than read from the environment: they are set far above what a
+/// working sender does, so nobody needs to tune them. A type so that a test
+/// can shorten them.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Connections served at once; more wait in the listen backlog.
+    pub connections: usize,
+    /// From a frame's first byte to its last. Never less than the read
+    /// timeout.
+    pub frame: Duration,
+    /// How long shutdown waits for frames already being received or served.
+    pub drain: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            connections: 512,
+            frame: Duration::from_secs(300),
+            drain: Duration::from_secs(20),
+        }
+    }
+}
+
+/// The pause after a failed accept (`spec/07-hl7-server.md` §2.8). Out of file
+/// descriptors, every accept fails at once, and without it the loop spins.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+
 /// Accept connections until the watcher says stop.
 ///
 /// Each connection is served on its own task, so a slow sender does not
 /// hold up the rest. `spec/07-hl7-server.md` §8.3 requires in-flight
-/// messages to complete, so shutdown stops *accepting* and then waits;
-/// this function returns once the accept loop is done, and the caller
-/// decides how long to wait for the tasks it spawned.
+/// messages to complete, so shutdown stops *accepting* and then waits, for at
+/// most [`Limits::drain`].
 ///
 /// # Errors
 ///
@@ -55,6 +86,25 @@ pub async fn serve<E, S, M>(
     address: SocketAddr,
     pipeline: std::sync::Arc<Pipeline<E, S, M>>,
     watcher: Watcher,
+) -> io::Result<()>
+where
+    E: MessageSink + 'static,
+    S: MessageSink + 'static,
+    M: Mint + 'static,
+{
+    serve_within(address, pipeline, watcher, Limits::default()).await
+}
+
+/// [`serve`], with limits other than the usual ones.
+///
+/// # Errors
+///
+/// As [`serve`].
+pub async fn serve_within<E, S, M>(
+    address: SocketAddr,
+    pipeline: std::sync::Arc<Pipeline<E, S, M>>,
+    watcher: Watcher,
+    limits: Limits,
 ) -> io::Result<()>
 where
     E: MessageSink + 'static,
@@ -82,11 +132,14 @@ where
                 }
             }
 
-            accepted = listener.accept() => match accepted {
+            // §2.8 — at the cap, peers wait in the backlog until one closes.
+            accepted = listener.accept(), if connections.len() < limits.connections => match accepted {
                 Ok((stream, peer)) => {
                     let pipeline = std::sync::Arc::clone(&pipeline);
+                    let watcher = watcher.clone();
                     connections.spawn(async move {
-                        if let Err(error) = handle_connection(stream, &pipeline).await {
+                        let served = handle_connection(stream, &pipeline, &watcher, limits.frame);
+                        if let Err(error) = served.await {
                             // An I/O error on one connection is that
                             // connection's problem. The peer will retry.
                             tracing::warn!(%peer, %error, "connection ended with an error");
@@ -98,6 +151,7 @@ where
                     // (the peer vanished between the SYN and here), not a
                     // reason to stop serving.
                     tracing::warn!(%error, "could not accept a connection");
+                    watcher.sleep(ACCEPT_BACKOFF).await;
                 }
             },
         }
@@ -107,13 +161,28 @@ where
     // §8.3 — a message that has been acknowledged must have been forwarded,
     // so in-flight work is awaited rather than aborted. Dropping the
     // `JoinSet` here would cancel exactly the messages most at risk.
-    while connections.join_next().await.is_some() {}
+    drain(connections, limits.drain).await;
     tracing::info!("MLLP listener drained");
 
     Ok(())
 }
 
-/// Serve one connection until it closes or misbehaves.
+/// Wait for the open connections, but not for ever
+/// (`spec/07-hl7-server.md` §8.4).
+///
+/// Whatever is left is dropped: its peer has had no answer, so it sends again.
+async fn drain(mut connections: tokio::task::JoinSet<()>, limit: Duration) {
+    let all = async { while connections.join_next().await.is_some() {} };
+    if tokio::time::timeout(limit, all).await.is_err() {
+        tracing::warn!(
+            open = connections.len(),
+            seconds = limit.as_secs(),
+            "shutdown did not wait for the connections still open"
+        );
+    }
+}
+
+/// Serve one connection until it closes, misbehaves, or the server stops.
 #[expect(
     clippy::too_many_lines,
     reason = "one read-frame-ack loop; its arms share the framer and the connection state"
@@ -121,6 +190,8 @@ where
 async fn handle_connection<E, S, M>(
     mut stream: TcpStream,
     pipeline: &Pipeline<E, S, M>,
+    watcher: &Watcher,
+    frame_limit: Duration,
 ) -> io::Result<()>
 where
     E: MessageSink,
@@ -147,10 +218,27 @@ where
     let mut accumulated: Vec<u8> = Vec::new();
     let mut saw_first_frame = false;
     let mut chunk = vec![0_u8; 8192];
+    // §2.8 — runs from a frame's first byte, and is only looked at while one is
+    // part-received. The read timeout restarts at every byte, so a peer sending
+    // one now and then would otherwise hold its connection for ever.
+    let frame_limit = frame_limit.max(read_timeout);
+    let mut frame_clock = Box::pin(tokio::time::sleep(frame_limit));
 
     loop {
-        let read = match tokio::time::timeout(read_timeout, stream.read(&mut chunk)).await {
-            Ok(Ok(0)) => {
+        let receiving = !accumulated.is_empty();
+        let read = tokio::select! {
+            biased;
+
+            // §8.4 — between frames there is nothing to finish. A frame that
+            // has started is received, answered, and then this ends the loop.
+            () = watcher.wait(), if !receiving => return Ok(()),
+
+            () = frame_clock.as_mut(), if receiving => None,
+
+            read = tokio::time::timeout(read_timeout, stream.read(&mut chunk)) => read.ok(),
+        };
+        let read = match read {
+            Some(Ok(0)) => {
                 // §2.7 — the peer closed. If a frame was half-arrived, say
                 // so: that message is lost and nobody else will report it.
                 if !framer.is_empty() {
@@ -161,9 +249,9 @@ where
                 }
                 return Ok(());
             }
-            Ok(Ok(read)) => read,
-            Ok(Err(error)) => return Err(error),
-            Err(_) => {
+            Some(Ok(read)) => read,
+            Some(Err(error)) => return Err(error),
+            None => {
                 // §2.6 — a silent connection is closed.
                 // Mid-frame, upstream also logs a MESSAGE_FAILED event
                 // (§2.6): the partial message would otherwise vanish.
@@ -200,6 +288,9 @@ where
             }
         }
         let was_empty = accumulated.is_empty();
+        if was_empty {
+            frame_clock = Box::pin(tokio::time::sleep(frame_limit));
+        }
         let prev_ended_with_fs = accumulated.last().copied() == Some(0x1c);
         accumulated.extend_from_slice(received);
         framer.push(received);
@@ -263,6 +354,9 @@ where
                     if !serve_frame(&mut stream, pipeline, &events, &frame).await? {
                         return Ok(());
                     }
+                    // What is left starts another frame, and the time spent
+                    // serving this one is not the peer's.
+                    frame_clock = Box::pin(tokio::time::sleep(frame_limit));
                 }
                 Ok(None) => {
                     if accumulated.len() > limit {

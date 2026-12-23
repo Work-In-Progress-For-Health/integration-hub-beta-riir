@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use hl7_2_mllp::{AckCode, Framer, encode};
 use hl7_mock_receiver::ack;
-use hl7_mock_receiver::server::{Receiver, serve};
+use hl7_mock_receiver::server::{Limits, Receiver, serve_within};
 use ihb_bus::error::BusError;
 use ihb_bus::fake::{FakeBus, FakeSender};
 use ihb_bus::message::Outgoing;
@@ -77,6 +77,11 @@ impl Mock {
 
 /// Start a receiver on an ephemeral port.
 async fn start(refuse: bool) -> Mock {
+    start_within(refuse, Limits::default()).await
+}
+
+/// [`start`], with limits a test can wait for.
+async fn start_within(refuse: bool, limits: Limits) -> Mock {
     let bus = FakeBus::new();
     let sink = Sink {
         inner: bus.sender(QUEUE),
@@ -90,7 +95,7 @@ async fn start(refuse: bool) -> Mock {
     let receiver = Arc::new(Receiver::new(sink, None, 1024 * 1024));
     let shutdown = Shutdown::new();
     let watcher = shutdown.watcher();
-    let task = tokio::spawn(async move { serve(address, receiver, watcher).await });
+    let task = tokio::spawn(async move { serve_within(address, receiver, watcher, limits).await });
 
     for _ in 0..200 {
         if TcpStream::connect(address).await.is_ok() {
@@ -306,4 +311,48 @@ async fn the_reply_is_the_one_the_ack_module_would_build() {
     // Guards the wiring, not the content: the content is tested in `ack`.
     let expected = ack::reply(MESSAGE.as_bytes(), AckCode::Accept, "X");
     assert!(String::from_utf8_lossy(&expected).contains("MSA|AA|MSG00001"));
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_a_started_frame_and_not_for_an_idle_peer() {
+    // `spec/11-mock-receivers.md` §2.9.1. This receiver has no read timeout,
+    // so an idle connection used to keep it from ever stopping.
+    let mock = start(false).await;
+    let framed = hl7_2_mllp::encode(MESSAGE.as_bytes());
+    let (head, tail) = framed.split_at(10);
+
+    let mut idle = TcpStream::connect(mock.address).await.unwrap();
+    idle.write_all(&framed).await.unwrap();
+    read_frame(&mut idle).await;
+    // One frame and the start of another: the reply to the first proves the
+    // second was read with it.
+    let mut busy = TcpStream::connect(mock.address).await.unwrap();
+    busy.write_all(&[&framed, head].concat()).await.unwrap();
+    read_frame(&mut busy).await;
+
+    mock.shutdown.stop();
+    busy.write_all(tail).await.unwrap();
+    assert!(read_frame(&mut busy).await.contains("MSA|AA|"));
+
+    assert_eq!(mock.bus.all_sent(QUEUE).len(), 3);
+    tokio::time::timeout(Duration::from_secs(10), mock.stop())
+        .await
+        .expect("both connections are closed");
+}
+
+#[tokio::test]
+async fn a_frame_that_never_finishes_is_cut_off() {
+    // `spec/11-mock-receivers.md` §2.9.1.
+    let limits = Limits {
+        frame: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    let mock = start_within(false, limits).await;
+
+    let mut stream = TcpStream::connect(mock.address).await.unwrap();
+    stream.write_all(&[0x0B, b'M']).await.unwrap();
+    let mut byte = [0_u8; 1];
+    let closed = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut byte)).await;
+    assert!(matches!(closed, Ok(Ok(0) | Err(_))), "{closed:?}");
+    mock.stop().await;
 }

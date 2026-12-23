@@ -91,6 +91,25 @@ it to what it sent.
 
 §2.7 An empty read (peer closed) ends the connection cleanly.
 
+§2.8 **What one peer can hold is bounded.** None of these is configurable: each
+is far above what a working sender does.
+
+| Limit | Value | At the limit |
+| --- | --- | --- |
+| Connections served at once | 512 | More wait in the listen backlog until one closes |
+| A frame, first byte to last | 300 s, or `MLLP_TIMEOUT_SECONDS` when that is longer | As a timeout in the middle of a frame (§2.6) |
+| Pause after a failed accept | 100 ms | |
+
+The read timeout alone bounds nothing: it restarts at every byte, so a peer
+sending one every 29 seconds held its connection, and shutdown, for ever. At
+300 s a message of the largest size allowed by default (100 MiB) needs under
+3 Mbit/s. A failed accept is retried after a pause because the usual cause, no
+file descriptors left, fails every accept at once and the loop then spun.
+The time taken to serve a frame does not count against the next. Tests:
+`a_frame_that_only_trickles_in_is_cut_off` and
+`connections_past_the_limit_wait_for_one_to_close` (`tests/mllp.rs`); the
+accept pause has none, for want of a way to make an accept fail on demand.
+
 ---
 
 ## §3 Validation
@@ -432,6 +451,18 @@ forwarded; the only correct response to a message in that window is to
 refuse it, which is the outcome §5.3 forbids. So: stop accepting, drain,
 then close the sender and the health check. The relative order of those last
 two is unchanged. See [`plan.md` §9](../plan.md#9-deliberate-deviations-from-the-python).
+
+§8.4 **What "in flight" means, and for how long.** On stop, a connection with no
+frame started closes at once. One part-way through a frame receives the rest,
+answers it and closes; complete frames already read are answered too. Nothing
+else is read. The whole wait is capped at **20 seconds**, inside the 30 that a
+container is commonly given before it is killed; what is still open then is
+dropped, unanswered, so its sender sends again. Before this, a drain sat out the
+read timeout of every idle connection, and a peer that kept sending kept being
+served, so the process was killed part-way through whatever it was doing.
+Tests: `shutdown_stops_accepting_and_drains`,
+`a_frame_being_received_at_shutdown_is_finished_and_answered` and
+`a_frame_that_never_finishes_does_not_hold_shutdown_open` (`tests/mllp.rs`).
 
 ---
 
