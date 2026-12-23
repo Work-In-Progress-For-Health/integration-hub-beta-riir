@@ -202,26 +202,31 @@ specified**; until it is, a non-ER7 payload is masked whole per §2.4.
 
 ### §2.13 Open finding — `MSH-10` can carry an NHS number
 
-**Status: reproduce as-is, raise with the Hub team. Do not change
-unilaterally.**
+**Status: inferred from test messages, not confirmed against live PHW traffic.
+Reproduce as-is, and have it checked. Do not change unilaterally.**
 
 `MSH-10` (message control id) is on the §2.6 allow-list, on the reasonable
 assumption that a control id is an opaque identifier. For the **PHW flow it
-is not**. In `local/sample_messages/phw-to-mpi.sample.hl7`:
+may not be**. In `local/sample_messages/phw-to-mpi.sample.hl7`:
 
 ```
 MSH-10  = 202505052323364444444444
           └── 20250505232336 ─┘└ 4444444444 ┘
-                 timestamp        NHS number
+            date and time?         NHS number
 PID-3   = 8888888^^^252^PI~4444444444^^^NHS^NH
 ```
 
-The sending system builds the control id by concatenating a timestamp with
-the patient's NHS number, so the NHS number survives redaction and reaches
-Azure Monitor in every PHW log event. The other five sample flows do not do
-this — their control ids are unrelated to any patient identifier — so this
-is one source system's convention rather than a flaw in the allow-list
-principle.
+The Python's own tests hold a second PHW message of the same form
+(`phw-valid-message.hl7`: `20250505232332` then `6666666666`, with that NHS
+number in `PID-3`). In both, the first 14 digits read as a time four seconds
+after `MSH-7`. The other five sample flows show nothing like it.
+
+**What that does and does not show.** Two different messages agreeing is
+unlikely to be chance, so PHW probably builds the control id from a timestamp
+and the patient's NHS number. But both messages are synthetic, nobody here has
+seen a live one, and no document found describes the convention. An earlier
+version of this section stated it as fact. If it is true, the NHS number
+survives redaction and reaches Azure Monitor whenever a PHW message is logged.
 
 **What this specification requires today:** the Rust reproduces the Python
 exactly, including retaining `MSH-10`. Narrowing the allow-list would change
@@ -229,12 +234,18 @@ what is logged, break Log Analytics queries that join on `MSH-10`, and do it
 during a cutover, when a behavioural difference is the last thing anyone
 needs to be diagnosing.
 
-**What is owed:** this is a live data-protection question about the Python
-in production now, not a rewrite decision. It goes to the Hub team with the
-options — leave it, mask `MSH-10` for the PHW flow only, or ask PHW to
-change the convention — and this section records their answer. Until then
-the tests in `ihb-telemetry` document the behaviour rather than asserting it
-is acceptable.
+**What is owed, first:** a check of a few live PHW messages by someone
+authorised to see them: do the last ten digits of `MSH-10` match the NHS number
+in `PID-3`? The answer is a yes or a no, and no patient data needs copying. If
+no, this finding closes.
+
+**If yes,** it is a live data-protection question about the Python in
+production now, not a rewrite decision. It goes to the Hub team and information
+governance with the options — leave it, mask `MSH-10` for the PHW flow only, or
+ask PHW to change the convention — and this section records their answer.
+
+Until then the tests in `ihb-telemetry` document the behaviour rather than
+asserting it is acceptable.
 
 §2.12 `ihb-telemetry` MUST have a test that redacts a payload containing a
 distinctive marker (an NHS number, a surname) and asserts the marker is

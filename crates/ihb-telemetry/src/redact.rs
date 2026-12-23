@@ -65,8 +65,8 @@ pub const MASK: &str = hl7_2_redact::DEFAULT_MASK;
 /// `MSH-8` (security) is deliberately absent.
 ///
 /// `hl7-2-redact` leaves `MSH-10` out of its own list, because some senders
-/// build it from a patient's number. §2.13 records that PHW does, and why the
-/// field stays until the Hub team decides.
+/// build it from a patient's number. §2.13 records why PHW may be one, and why
+/// the field stays until that is checked.
 ///
 /// Built once rather than per call: this is on the logging path of every
 /// message the estate carries, and `benches/redaction.rs` measures it.

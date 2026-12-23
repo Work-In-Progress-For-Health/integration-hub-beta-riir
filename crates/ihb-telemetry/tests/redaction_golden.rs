@@ -107,8 +107,8 @@ fn no_sample_message_leaks_a_patient_identifier_from_its_body() {
     // whatever the golden files say.
     //
     // Scoped to the segments after MSH because of the open finding in
-    // spec/04-observability.md §2.13: the allow-listed MSH-10 legitimately
-    // carries an NHS number for the PHW flow. That case is asserted
+    // spec/04-observability.md §2.13: the allow-listed MSH-10
+    // carries an NHS number in the PHW sample. That case is asserted
     // separately, below, so it is documented rather than hidden here.
     const MARKERS: &[&str] = &["MYSURNAME", "4444444444", "8888888", "19990101", "MY ROAD"];
 
@@ -127,13 +127,13 @@ fn no_sample_message_leaks_a_patient_identifier_from_its_body() {
 }
 
 #[test]
-fn msh_10_carries_an_nhs_number_for_the_phw_flow() {
+fn msh_10_carries_an_nhs_number_in_the_phw_sample() {
     // spec/04-observability.md §2.13 — an open finding, pinned by a test so
     // it cannot quietly change while it is being decided.
     //
-    // PHW builds its message control id as <timestamp><nhs-number>, and
-    // MSH-10 is on the §2.6 allow-list, so the NHS number survives
-    // redaction. This asserts the CURRENT behaviour, which matches the
+    // The sample's control id reads as <timestamp><nhs-number>, and MSH-10 is
+    // on the §2.6 allow-list, so the NHS number survives redaction. Whether
+    // live PHW messages do the same is not confirmed. This asserts the CURRENT behaviour, which matches the
     // Python. It is not an endorsement: if §2.13 is resolved by narrowing
     // the allow-list, this test changes with it.
     let path = corpus().join("phw-to-mpi.sample.hl7");
