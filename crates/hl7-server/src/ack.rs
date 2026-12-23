@@ -19,7 +19,7 @@
 //! choosing between a dead letter and a retry storm.
 
 use hl7_2::Message;
-use ihb_fields::read;
+use ihb_validation::echo;
 
 /// The HL7 field separator, `MSH-1`.
 const FIELD_SEPARATOR: char = '|';
@@ -100,18 +100,21 @@ const PRODUCTION: &str = "P";
 pub fn build(inbound: &Message, now: &str) -> String {
     // Read every field before building anything, so the shape of the ACK is
     // visible in one place and matches the table in §4 line for line.
-    let sending_application = read(inbound, "MSH-5");
-    let sending_facility = read(inbound, "MSH-6");
-    let receiving_application = read(inbound, "MSH-3");
-    let receiving_facility = read(inbound, "MSH-4");
-    let trigger_event = read(inbound, "MSH-9.2");
-    let control_id = read(inbound, "MSH-10");
-    let version = read(inbound, "MSH-12");
+    //
+    // §4.4 — the ER7 text, not the decoded value: a decoded delimiter would
+    // be structure in the reply.
+    let sending_application = echo::field(inbound, 5);
+    let sending_facility = echo::field(inbound, 6);
+    let receiving_application = echo::field(inbound, 3);
+    let receiving_facility = echo::field(inbound, 4);
+    let trigger_event = echo::component(inbound, 9, 2);
+    let control_id = echo::field(inbound, 10);
+    let version = echo::field(inbound, 12);
 
     // §4.1 — copied so a test message is never acknowledged as production
     // (HL7 v2.5 §2.9.2.2), falling back only because MSH-11 is required.
     let processing_id = {
-        let value = read(inbound, "MSH-11");
+        let value = echo::field(inbound, 11);
         if value.is_empty() {
             PRODUCTION.to_string()
         } else {
@@ -172,7 +175,7 @@ pub fn build_nack(inbound: &Message, code: &str, reason: &str, now: &str) -> Str
 
     // MSH-12 falls back where `build` leaves it empty, because a NACK is
     // the one reply that must be parseable when the inbound was sloppy.
-    let msh = if read(inbound, "MSH-12").is_empty() {
+    let msh = if echo::field(inbound, 12).is_empty() {
         let mut fields: Vec<&str> = msh.split('|').collect();
         if let Some(last) = fields.last_mut() {
             *last = DEFAULT_VERSION;
@@ -427,6 +430,28 @@ mod tests {
                 "the header is the AA's"
             );
             assert!(nack.ends_with(&format!("MSA|{code}|MSGID1|why")), "{nack}");
+        }
+    }
+
+    #[test]
+    fn an_echoed_value_cannot_become_structure() {
+        // `spec/07-hl7-server.md` §4.4 — the control id decodes to `A|B`,
+        // which put `B` in the next field of both segments. A sender that
+        // compares `MSA-2` with what it sent then takes an `AA` for someone
+        // else's.
+        let escaped =
+            "MSH|^~\\&|APP\\T\\1^1.2^ISO|FAC|R|RF|20250101||ADT^A31^ADT_A05|A\\F\\B|P|2.5";
+        let unusual = "MSH#*!?@#APP&1*1.2*ISO#FAC#R#RF#20250101##ADT*A31*ADT_A05#A|B#P#2.5";
+        for raw in [escaped, unusual] {
+            let inbound = ihb_validation::parse(raw).unwrap();
+            assert_eq!(
+                build(&inbound, "20260820091500"),
+                "MSH|^~\\&|R|RF|APP\\T\\1^1.2^ISO|FAC|20260820091500||ACK^A31^ACK|A\\F\\B|P|2.5\r\
+                 MSA|AA|A\\F\\B",
+                "{raw}"
+            );
+            let nack = build_nack(&inbound, REJECT, "no", "20260820091500");
+            assert!(nack.ends_with("\rMSA|AR|A\\F\\B|no"), "{nack}");
         }
     }
 

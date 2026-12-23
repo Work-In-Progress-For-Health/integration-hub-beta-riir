@@ -169,9 +169,13 @@ async fn respond<S: MessageSink>(payload: &[u8], receiver: &Receiver<S>) -> Vec<
         return ack::reply(payload, code, &timestamp);
     }
 
-    let message = Outgoing::new(payload.to_vec())
-        .with_message_id(control_id.clone())
-        .with_optional_session(receiver.session_id.as_deref());
+    let mut message =
+        Outgoing::new(payload.to_vec()).with_optional_session(receiver.session_id.as_deref());
+    // The broker refuses an empty id, so without one there is none
+    // (`spec/07-hl7-server.md` §6.3).
+    if !control_id.is_empty() {
+        message = message.with_message_id(control_id.clone());
+    }
 
     match receiver.sink.send(message).await {
         Ok(()) => {

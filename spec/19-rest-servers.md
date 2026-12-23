@@ -193,6 +193,11 @@ segment, so — exactly as `hl7-server` does (`07-hl7-server.md` §4.3.3) —
 line breaks become spaces, the HL7 delimiters are escaped, and the text is
 capped at 199 characters.
 
+§4.5 **Header values are echoed as ER7**, as
+[`07-hl7-server.md`](07-hl7-server.md) §4.4 requires: a control id containing an
+escape sequence comes back as it was sent. Test:
+`an_echoed_value_cannot_become_structure` (`src/ack.rs`).
+
 ---
 
 ## §5 Validation

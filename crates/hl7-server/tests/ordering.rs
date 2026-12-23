@@ -560,3 +560,35 @@ async fn pms_message_from_another_sending_application_is_refused_and_not_forward
     assert!(pipeline.handle(&other).await.is_err());
     assert!(bus.all_sent(EGRESS).is_empty(), "never forward a refusal");
 }
+
+#[tokio::test]
+async fn an_empty_control_id_is_sent_without_a_message_id() {
+    // `spec/07-hl7-server.md` §6.3 — the broker client refuses an empty id,
+    // so passing one on turned every such message into an `AE` and a resend.
+    // A flow schema refuses an empty MSH-10, so this deployment has none.
+    let config = Config::from_pairs([
+        ("WORKFLOW_ID", "paris-to-mpi"),
+        ("MICROSERVICE_ID", "hl7-server-paris"),
+        ("HEALTH_BOARD", "PARIS"),
+        ("PEER_SERVICE", "MPI"),
+        ("EGRESS_QUEUE_NAME", EGRESS),
+        ("EGRESS_SESSION_ID", "paris-to-mpi"),
+    ])
+    .expect("complete without a flow");
+    let bus = FakeBus::new();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let pipeline = Pipeline::with_mint(
+        config,
+        Recorder::new(&bus, EGRESS, &log),
+        None::<Recorder>,
+        FixedMint,
+    );
+
+    let ack = pipeline
+        .handle(&GOOD.replace("|MSGID1|", "||"))
+        .await
+        .expect("nothing refuses it");
+
+    assert!(ack.ends_with("MSA|AA|"), "{ack}");
+    assert_eq!(bus.all_sent(EGRESS)[0].message_id, None);
+}

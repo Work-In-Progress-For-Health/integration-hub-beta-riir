@@ -31,7 +31,8 @@ endpoint, which is the harder failure to diagnose than a rejection.
 §2.1 Listens for MLLP frames on `HOST:PORT` (default `127.0.0.1:2576`).
 
 §2.2 Forwards the received payload **unchanged** to `EGRESS_QUEUE_NAME`,
-under the message's own `MSH-10` as the Service Bus message id.
+under the message's own `MSH-10` as the Service Bus message id, or with none
+when `MSH-10` is empty ([`07-hl7-server.md`](07-hl7-server.md) §6.3).
 
 §2.3 Replies with an `ACK`:
 

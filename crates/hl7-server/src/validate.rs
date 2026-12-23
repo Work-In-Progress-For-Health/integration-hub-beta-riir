@@ -112,9 +112,9 @@ impl Rejection {
 ///
 /// Implements `spec/07-hl7-server.md` §7.
 ///
-/// Matched against `MSH-9` in both its three-component and two-component
-/// forms, because a message that names its structure and one that does not
-/// are the same message and both appear in production.
+/// A message that names its structure is matched with it, and one that does
+/// not without (§7.1a). Both forms appear in production; a message that names
+/// a structure this list does not pair with its trigger is a different one.
 ///
 /// # Examples
 ///
@@ -123,19 +123,18 @@ impl Rejection {
 ///
 /// assert!(is_accepted_message_type("ADT", "A31", "ADT_A05"));
 /// assert!(is_accepted_message_type("ADT", "A31", ""), "the structure is optional");
+/// assert!(!is_accepted_message_type("ADT", "A31", "ADT_A01"), "but it must be the right one");
 /// assert!(!is_accepted_message_type("ORU", "R01", ""), "not an ADT");
 /// assert!(!is_accepted_message_type("ADT", "A01", ""), "not a registered trigger");
 /// ```
 #[must_use]
 pub fn is_accepted_message_type(code: &str, trigger: &str, structure: &str) -> bool {
-    let two = format!("{code}^{trigger}");
-    if ACCEPTED_MESSAGE_TYPES.contains(&two.as_str()) {
-        return true;
-    }
-    if structure.is_empty() {
-        return false;
-    }
-    ACCEPTED_MESSAGE_TYPES.contains(&format!("{two}^{structure}").as_str())
+    let named = if structure.is_empty() {
+        format!("{code}^{trigger}")
+    } else {
+        format!("{code}^{trigger}^{structure}")
+    };
+    ACCEPTED_MESSAGE_TYPES.contains(&named.as_str())
 }
 
 /// `MSH-9` as the allow-list check reads it.
@@ -543,6 +542,9 @@ mod tests {
 
         assert!(!is_accepted_message_type("ORU", "R01", "ORU_R01"));
         assert!(!is_accepted_message_type("ADT", "A01", "ADT_A01"));
+        // §7.1a — the two-part entry is for a message that names none.
+        assert!(!is_accepted_message_type("ADT", "A31", "ADT_A01"));
+        assert!(!is_accepted_message_type("ADT", "A28", "ORU_R01"));
         assert!(!is_accepted_message_type("", "", ""));
         assert!(
             !is_accepted_message_type("ADT", "A04", ""),

@@ -432,10 +432,13 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Pipeline<E, S, M> {
         properties: Properties,
         correlation_id: &str,
     ) -> Result<(), Rejection> {
-        let outgoing = Outgoing::new(raw)
-            .with_message_id(control_id.to_string())
+        let mut outgoing = Outgoing::new(raw)
             .with_session(self.config.egress_session_id.clone())
             .with_properties(properties);
+        // §6.3 — the broker refuses an empty id, so without one there is none.
+        if !control_id.is_empty() {
+            outgoing = outgoing.with_message_id(control_id.to_string());
+        }
 
         match self.egress.send(outgoing).await {
             Ok(()) => Ok(()),

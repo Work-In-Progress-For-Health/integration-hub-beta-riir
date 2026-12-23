@@ -285,6 +285,14 @@ unescaped `|` in a reason corrupts the segment for a strict parser.
 it never changes the event already emitted. Telemetry failure never
 prevents the NACK (`MESSAGE_FAILED` emission is already best-effort here).
 
+§4.4 **Header values are echoed as ER7, not decoded.** `MSH-3` to `MSH-6`,
+`MSH-9.2`, `MSH-10`, `MSH-11` and `MSH-12` are the sender's own text, escape
+sequences and components as they were. Where the inbound message declared other
+delimiters, the values are translated to the reply's `^~\&`. They used to be
+decoded and written back as they stood, so a control id of `A\F\B` was answered
+`MSA|AA|A|B`: the sender cannot match that to what it sent, and sends again.
+Test: `an_echoed_value_cannot_become_structure` (`src/ack.rs`).
+
 ---
 
 ## §5 Ordering
@@ -360,7 +368,13 @@ can match without opening the payload
 §6.2.1 Each is built from the parsed message alone, so a message that
 cannot yield a value gets `""` for it (`03` §4.1), never a failure (§5.4).
 
-§6.3 The Service Bus `message_id` is the inbound `MSH-10`.
+§6.3 The Service Bus `message_id` is the inbound `MSH-10`. A message that
+reaches this step with an empty `MSH-10` (a flow schema refuses one; `mpi` has
+none) is sent **without** a `message_id`, as `hl7-rest-server` sends it. The
+broker client refuses an empty one, so the send failed, the sender was told
+`AE`, and it resent a message that could never be delivered. The `AA` then has
+an empty `MSA-2`. Test: `an_empty_control_id_is_sent_without_a_message_id`
+(`tests/ordering.rs`).
 
 ---
 
@@ -380,6 +394,13 @@ ADT^A04^ADT_A01   ADT^A08^ADT_A01   ADT^A40^ADT_A40
 failure is logged as `Unsupported Message Type: {detail}` and emitted as
 `MESSAGE_FAILED` with validation result `Unsupported message type`, and an
 `AE` NACK echoing the header is sent (§4.3, §4.3.1).
+
+§7.1a **The list is compared with the whole of `MSH-9`**, as the Python's
+handler lookup did: a message that names its structure needs the three-part
+entry, and the two-part entry is for one that leaves `MSH-9.3` empty. The
+two-part entry used to match first, so `ADT^A31^ADT_A01` was accepted for a
+trigger whose structure is `ADT_A05`. Test: the allow-list test of
+`src/validate.rs`.
 
 §7.2 A message that cannot be parsed at all is logged as
 `Invalid HL7 Message: {detail}`, emitted as `MESSAGE_FAILED` with

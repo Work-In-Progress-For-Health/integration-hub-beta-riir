@@ -759,7 +759,7 @@ async fn a_body_cut_short_is_not_reported_as_too_large() {
         answer.contains("SOAP request body could not be read."),
         "{answer}"
     );
-    assert!(server.bus.all_sent(EGRESS).is_empty());
+    assert_eq!(server.bus.all_sent(EGRESS), [] as [ihb_bus::Incoming; 0]);
 
     server.stop().await;
 }

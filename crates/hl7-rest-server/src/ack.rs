@@ -11,7 +11,7 @@
 //! callers.
 
 use hl7_2::Message;
-use ihb_fields::read;
+use ihb_validation::echo;
 
 /// `MSA-1` for an accepted message.
 pub const ACCEPT: &str = "AA";
@@ -65,9 +65,9 @@ const MAX_TEXT_LENGTH: usize = 199;
 #[must_use]
 pub fn success(message: &Message, now: &str) -> String {
     build(
-        &read(message, "MSH-3.1"),
-        &read(message, "MSH-4.1"),
-        &read(message, "MSH-10"),
+        &echo::component(message, 3, 1),
+        &echo::component(message, 4, 1),
+        &echo::field(message, 10),
         &version_of(message),
         ACCEPT,
         SUCCESS_TEXT,
@@ -80,15 +80,15 @@ pub fn success(message: &Message, now: &str) -> String {
 /// `generated_id` is used only when the message carries no `MSH-10`.
 #[must_use]
 pub fn validation_nack(message: &Message, reason: &str, generated_id: &str, now: &str) -> String {
-    let control_id = read(message, "MSH-10");
+    let control_id = echo::field(message, 10);
     let control_id = if control_id.is_empty() {
         generated_id.to_string()
     } else {
         control_id
     };
     build(
-        &read(message, "MSH-3.1"),
-        &read(message, "MSH-4.1"),
+        &echo::component(message, 3, 1),
+        &echo::component(message, 4, 1),
         &control_id,
         &version_of(message),
         REJECT,
@@ -131,7 +131,7 @@ pub fn generate_control_id() -> String {
 
 /// `MSH-12`, or the default.
 fn version_of(message: &Message) -> String {
-    let version = read(message, "MSH-12");
+    let version = echo::field(message, 12);
     if version.is_empty() {
         DEFAULT_VERSION.to_string()
     } else {
@@ -139,7 +139,7 @@ fn version_of(message: &Message) -> String {
     }
 }
 
-/// Assemble the two segments.
+/// Assemble the two segments. The header values are already ER7 (§4.5).
 fn build(
     sending_application: &str,
     sending_facility: &str,
@@ -208,6 +208,20 @@ mod tests {
         // test_hl7_ack_builder.py::test_validation_nack_echoes_control_id
         let nack = validation_nack(&message(), "Bad DOB", "GEN", "20260820091500");
         assert!(nack.contains("MSA|AR|MSGID12345|Bad DOB"), "{nack}");
+    }
+
+    #[test]
+    fn an_echoed_value_cannot_become_structure() {
+        // `spec/19-rest-servers.md` §4.5.
+        let message = ihb_validation::parse(
+            "MSH|^~\\&|A\\S\\1^X|F|MPI|MPI|20240101||ADT^A28^ADT_A05|A\\F\\B|P|2.5",
+        )
+        .unwrap();
+        assert_eq!(
+            validation_nack(&message, "no", "GEN", "20260820091500"),
+            "MSH|^~\\&|DHCW|cymru.nhs.uk|A\\S\\1|F|20260820091500||ACK|A\\F\\B|P|2.5\r\n\
+             MSA|AR|A\\F\\B|no"
+        );
     }
 
     #[test]

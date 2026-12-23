@@ -293,13 +293,6 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Processor<E, S, M> {
             source_system: ihb_fields::source_system(&message),
             workflow_id: self.config.workflow_id.clone(),
         };
-        // §3.8 — set when there is one, **absent** otherwise: a subscription
-        // rule on a property that exists differs from one on a property that
-        // does not.
-        let mut properties = tracking.to_properties();
-        if !validated.trigger_event.is_empty() {
-            properties.insert(MESSAGE_TYPE.to_string(), validated.trigger_event.clone());
-        }
 
         // ---- Step 12: the message store, non-blocking (§3.4). ----------
         //
@@ -309,15 +302,8 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Processor<E, S, M> {
         self.store_message(request, &payload_xml, &tracking).await;
 
         // ---- Step 13: Service Bus. -------------------------------------
-        let mut outgoing = Outgoing::new(er7)
-            .with_session(self.config.egress_session_id.clone())
-            .with_properties(properties);
-        // The broker refuses an empty id, so without one there is none
-        // (`spec/07-hl7-server.md` §6.3).
-        if !control_id.is_empty() {
-            outgoing = outgoing.with_message_id(control_id.clone());
-        }
-
+        let outgoing = outgoing(er7, &control_id, &validated.trigger_event, &tracking)
+            .with_session(self.config.egress_session_id.clone());
         self.egress.send(outgoing).await.map_err(|error| {
             tracing::error!(%error, "failed to send the SOAP message to Service Bus");
             // A 500 `Server`: the sender's message was fine and retrying is
@@ -376,6 +362,24 @@ fn sorted(values: &[String]) -> String {
     let mut sorted: Vec<&str> = values.iter().map(String::as_str).collect();
     sorted.sort_unstable();
     sorted.join(", ")
+}
+
+/// The message as it is forwarded, without its session.
+fn outgoing(er7: String, control_id: &str, trigger: &str, tracking: &Tracking) -> Outgoing {
+    // §3.8 — set when there is one, **absent** otherwise: a subscription rule
+    // on a property that exists differs from one on a property that does not.
+    let mut properties = tracking.to_properties();
+    if !trigger.is_empty() {
+        properties.insert(MESSAGE_TYPE.to_string(), trigger.to_string());
+    }
+    let outgoing = Outgoing::new(er7).with_properties(properties);
+    // The broker refuses an empty id, so without one there is none
+    // (`spec/07-hl7-server.md` §6.3).
+    if control_id.is_empty() {
+        outgoing
+    } else {
+        outgoing.with_message_id(control_id)
+    }
 }
 
 #[cfg(test)]

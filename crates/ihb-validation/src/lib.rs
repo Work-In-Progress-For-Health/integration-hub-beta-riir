@@ -29,6 +29,7 @@
 //! - [`structure`] — working out what shape a message claims to be.
 //! - [`validate`] — checking it against that shape, and against a release.
 //! - [`convert`] — ER7 ↔ v2.xml.
+//! - [`echo`] — header values, encoded for an acknowledgement.
 //! - [`repair`] — the two segments the Python quietly supplies.
 //! - [`xsd`] — real XSD validation, run through two independent engines and
 //!   compared. A cross-check on the dictionary route above, and a possible
@@ -83,6 +84,7 @@
 
 pub mod codes;
 pub mod convert;
+pub mod echo;
 pub mod error;
 pub mod flow;
 pub mod grammar;
