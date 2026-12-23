@@ -409,7 +409,8 @@ is a developer wondering why.
 | `ALERT_EMAIL_TO` | string | *(unset)* | One address, or several separated by commas ([`15-dashboard.md`](15-dashboard.md) §5.8.2). |
 | `ALARM_BACKGROUND_EVAL_ENABLED` | bool | `true` | Evaluate alarms without a page view ([`15-dashboard.md`](15-dashboard.md) §5.9). Off in all but one replica. |
 | `ALARM_BACKGROUND_EVAL_INTERVAL_SECONDS` | u64 | `60` | At least 30; less is a startup failure. |
-| `DASHBOARD_FLOW_QUEUES` | list | *(unset)* | `{WORKFLOW_ID}.pre={queue}` or `{WORKFLOW_ID}.post={queue}`, comma-separated ([`15-dashboard.md`](15-dashboard.md) §3.4). A flow not named here reads Unknown. |
+| `DASHBOARD_FLOW_QUEUES` | list | *(unset)* | `{WORKFLOW_ID}.pre={queue}`, `{WORKFLOW_ID}.post={queue}` or `{WORKFLOW_ID}.sub={topic}/{subscription}`, comma-separated ([`15-dashboard.md`](15-dashboard.md) §3.4). A flow not named here reads Unknown. |
+| `DASHBOARD_FLOW_CONTAINERS` | list | *(unset)* | `{WORKFLOW_ID}={container app}`, comma-separated ([`15-dashboard.md`](15-dashboard.md) §3.5). A flow with a transformer and no entry cannot read Healthy. |
 | `ALERT_EMAIL_FROM` | string | *(unset)* | |
 | `ALERT_EMAIL_MAX_RETRIES` | u32 | `3` | Retries on an ACS `429`. |
 | `ALERT_EMAIL_RETRY_BACKOFF_SECONDS` | f64 | `2` | Doubled per attempt, unless the response carries `Retry-After`. |

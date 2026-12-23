@@ -309,7 +309,7 @@ least.
 | 6 | `hl7-server`, one flow then the rest | ingress (MLLP) | the sending systems connect here; moved once the rest of the flow is known good |
 | 7 | `rest-server`, `hl7-rest-server`, `hl7-soap-server` | ingress (HTTP) | whichever the environment runs; the LIMS flow has used `rest-server` since `#455` |
 | 8 | `message-replay-job` | queue consumer | |
-| 9 | `buswatch`, then `dashboard` | ingress (HTTP) | operational tools; moved last so they are trustworthy while the rest moves. The dashboard needs `DASHBOARD_FLOW_QUEUES`, or every flow reads Unknown, and its identity needs to read the Key Vault secret, because alarm e-mails are now really sent |
+| 9 | `buswatch`, then `dashboard` | ingress (HTTP) | operational tools; moved last so they are trustworthy while the rest moves. The dashboard needs `DASHBOARD_FLOW_QUEUES` and `DASHBOARD_FLOW_CONTAINERS`, or its flows read Unknown, and its identity needs to read the Key Vault secret, because alarm e-mails are now really sent |
 
 Confirm the kind with the `az containerapp show` query in §1.2 rather than
 trusting this column — the deployment is the authority, not this table.

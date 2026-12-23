@@ -8,6 +8,8 @@
 //! queues: a subscription ARM listed without counts is not empty, and a
 //! topic whose subscriptions could not be listed has not got none.
 
+use std::collections::BTreeMap;
+
 use serde_json::Value;
 
 use crate::config::Thresholds;
@@ -101,6 +103,16 @@ pub fn parse_subscriptions(document: &Value, topic: &str) -> Vec<Subscription> {
         });
     subscriptions.sort_by(|a, b| a.name.cmp(&b.name));
     subscriptions
+}
+
+/// Every subscription's depths, by `{topic}/{subscription}` (§3.4.5).
+#[must_use]
+pub fn subscription_depths(topics: &[Topic]) -> BTreeMap<String, QueueDepths> {
+    topics
+        .iter()
+        .flat_map(|topic| &topic.subscriptions)
+        .map(|subscription| (subscription.entity_name(), subscription.depths))
+        .collect()
 }
 
 /// An entity's health: §3.2's queue rule with no container (§10.5.3).

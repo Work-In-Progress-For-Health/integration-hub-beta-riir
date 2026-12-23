@@ -1424,9 +1424,9 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
 - [ ] **W2** Dashboard: the Cosmos lease that stops two replicas sending the same
       alarm e-mail (the Python's `alarm_base.verify_and_renew_email_lease`). Until
       then one replica evaluates. (F6)
-- [ ] **W3** Dashboard: match transformer containers to their real names
-      (`…-phw-hl7transformer-ca`), and read topic-fed flows. Those flows
-      cannot read Healthy until then. (F7)
+- [x] **W3** Dashboard: match transformer containers to their real names
+      (`…-phw-hl7transformer-ca`), and read topic-fed flows. Both are configured
+      by whole name (spec/15 §3.4.5, §3.5). Not run against Azure. (F7)
 - [ ] **W4** Call trace propagation from the services. First decide which log
       records are exported with spans, which is a patient-data question
       (spec/04). (F27)

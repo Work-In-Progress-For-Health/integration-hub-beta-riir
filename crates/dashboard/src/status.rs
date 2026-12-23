@@ -62,11 +62,11 @@ pub struct FlowRow {
     pub pre_queue: FlowQueue,
     /// The queue **after** the transformer.
     pub post_queue: FlowQueue,
-    /// Subscription queues, which `dashboard.js` also folds into the total.
+    /// The subscriptions that feed the flow (§3.4.5), which `dashboard.js`
+    /// also folds into the total.
     ///
-    /// Always empty here: no flow in `FLOWS` is subscription-fed. Present
-    /// because the script reduces over it, and an absent array and an empty
-    /// one are the same to `|| []` only by luck.
+    /// Present when there are none, because the script reduces over it, and an
+    /// absent array and an empty one are the same to `|| []` only by luck.
     pub subscriptions: Vec<FlowQueue>,
 }
 
@@ -222,6 +222,7 @@ const RECENT_EXCEPTIONS: usize = 5;
 /// let status = build(
 ///     &Default::default(),
 ///     &Default::default(),
+///     &Default::default(),
 ///     &[],
 ///     &[],
 ///     &[],
@@ -236,10 +237,11 @@ const RECENT_EXCEPTIONS: usize = 5;
 /// assert_eq!(status.kpis.flows_unknown, 8);
 /// ```
 #[must_use]
-// The seven things the page is made of; a struct would name them twice.
+// The things the page is made of; a struct would name them twice.
 #[allow(clippy::too_many_arguments)]
 pub fn build(
     depths: &std::collections::BTreeMap<String, QueueDepths>,
+    subscriptions: &std::collections::BTreeMap<String, QueueDepths>,
     queues: &FlowQueues,
     containers: &[Container],
     exceptions: &[Exception],
@@ -250,7 +252,7 @@ pub fn build(
 ) -> Status {
     let rows: Vec<FlowRow> = FLOWS
         .iter()
-        .map(|flow| flow_row(flow, depths, queues, containers, thresholds))
+        .map(|flow| flow_row(flow, depths, subscriptions, queues, containers, thresholds))
         .collect();
 
     let all: Vec<QueueDepths> = depths.values().copied().collect();
@@ -331,6 +333,7 @@ fn count_of(rows: &[FlowRow], health: Health) -> usize {
 fn flow_row(
     flow: &'static Flow,
     depths: &std::collections::BTreeMap<String, QueueDepths>,
+    subscriptions: &std::collections::BTreeMap<String, QueueDepths>,
     queues: &FlowQueues,
     containers: &[Container],
     thresholds: Thresholds,
@@ -344,10 +347,19 @@ fn flow_row(
             .copied()
             .unwrap_or_else(QueueDepths::unknown)
     };
+    let fed_by: Vec<(&String, QueueDepths)> = pair
+        .subscriptions
+        .iter()
+        .map(|name| {
+            let read = subscriptions.get(name).copied();
+            (name, read.unwrap_or_else(QueueDepths::unknown))
+        })
+        .collect();
     let mine: Vec<QueueDepths> = [&pair.pre, &pair.post]
         .into_iter()
         .flatten()
         .map(depths_of)
+        .chain(fed_by.iter().map(|(_, depths)| *depths))
         .collect();
 
     // A flow with no queue at all knows nothing, rather than summing an empty
@@ -361,16 +373,21 @@ fn flow_row(
         }
     };
 
-    let states: Vec<ContainerState> = flow
-        .transformer
-        .into_iter()
+    // §3.5 — by whole name too. A transformer nobody configured a container for
+    // is one whose state is not known.
+    let mut states: Vec<ContainerState> = queues
+        .containers_of(flow.workflow_id)
+        .iter()
         .map(|name| {
             containers
                 .iter()
-                .find(|c| c.name.contains(name))
-                .map_or(ContainerState::Unknown, |c| c.state)
+                .find(|container| container.name == *name)
+                .map_or(ContainerState::Unknown, |container| container.state)
         })
         .collect();
+    if states.is_empty() && flow.transformer.is_some() {
+        states.push(ContainerState::Unknown);
+    }
 
     // §2.3.1a — `dashboard.js` reads a queue *pair*, not a combined total.
     let side = |name: &Option<String>| {
@@ -391,7 +408,10 @@ fn flow_row(
         health: crate::health::assess(combined, &states, thresholds),
         pre_queue,
         post_queue,
-        subscriptions: Vec::new(),
+        subscriptions: fed_by
+            .into_iter()
+            .map(|(name, depths)| FlowQueue::named(name, depths, thresholds))
+            .collect(),
         active: combined.active,
         dlq: combined.dead_letter,
     }
@@ -420,6 +440,12 @@ mod tests {
                 .map(|f| format!("{0}.post=local-{0}-ingress", f.workflow_id)),
         )
         .unwrap()
+        .with_containers(
+            FLOWS
+                .iter()
+                .filter_map(|f| Some(format!("{}={}", f.workflow_id, f.transformer?))),
+        )
+        .unwrap()
     }
 
     fn built(
@@ -438,6 +464,7 @@ mod tests {
     ) -> Status {
         build(
             depths,
+            &BTreeMap::new(),
             queues,
             containers,
             &[],
@@ -635,6 +662,7 @@ mod tests {
 
         let status = build(
             &BTreeMap::new(),
+            &BTreeMap::new(),
             &estate(),
             &[],
             &many,
@@ -782,5 +810,92 @@ mod tests {
         assert_eq!(phw.post_queue.name.as_deref(), Some("hub-mpi"));
         assert!(!phw.post_queue.exists, "mapped, and not in the namespace");
         assert_eq!(phw.post_queue.health, "unknown");
+    }
+
+    #[test]
+    fn a_container_is_found_by_its_whole_deployed_name() {
+        // §3.5. The deployed name does not contain `hl7-phw-transformer`, so
+        // looking for that inside it left the flow Unknown for good.
+        let queues = FlowQueues::parse(["phw-to-mpi.post=q"])
+            .unwrap()
+            .with_containers(["phw-to-mpi=uks-dev-phw-hl7transformer-ca"])
+            .unwrap();
+        let quiet = depths(&[("q", QueueDepths::known(0, 0))]);
+        let named = |name: &str, state| Container {
+            name: name.to_string(),
+            state,
+            replicas: None,
+            restarts: None,
+        };
+        let health = |containers: &[Container]| {
+            let status = built_with(&queues, &quiet, containers, true);
+            let phw = status.flows.iter().find(|f| f.id == "phw-to-mpi");
+            phw.unwrap().health
+        };
+
+        let deployed = "uks-dev-phw-hl7transformer-ca";
+        assert_eq!(
+            health(&[named(deployed, ContainerState::Running)]),
+            Health::Healthy
+        );
+        assert_eq!(
+            health(&[named(deployed, ContainerState::NotRunning)]),
+            Health::Critical
+        );
+        // One that only resembles it says nothing about it.
+        assert_eq!(
+            health(&[named(
+                "uks-dev-phw-hl7transformer-ca2",
+                ContainerState::Running
+            )]),
+            Health::Unknown
+        );
+    }
+
+    #[test]
+    fn a_topic_fed_flow_is_judged_by_its_subscriptions() {
+        // §3.4.5.
+        let queues =
+            FlowQueues::parse(["paris-to-mpi.sub=in/mpi", "paris-to-mpi.sub=in/store"]).unwrap();
+        let row = |read: &[(&str, QueueDepths)]| {
+            let status = build(
+                &BTreeMap::new(),
+                &depths(read),
+                &queues,
+                &[],
+                &[],
+                &[],
+                Thresholds::default(),
+                true,
+                NOW.to_string(),
+            );
+            assert!(status.queues.is_empty(), "a subscription is not a queue");
+            status
+                .flows
+                .into_iter()
+                .find(|f| f.id == "paris-to-mpi")
+                .unwrap()
+        };
+
+        let quiet = row(&[
+            ("in/mpi", QueueDepths::known(2, 0)),
+            ("in/store", QueueDepths::known(1, 0)),
+        ]);
+        assert_eq!((quiet.health, quiet.active), (Health::Healthy, Some(3)));
+        assert_eq!(quiet.subscriptions.len(), 2);
+        assert_eq!(quiet.subscriptions[0].name.as_deref(), Some("in/mpi"));
+        assert_eq!(quiet.subscriptions[0].active, 2);
+        assert_eq!(quiet.pre_queue.name, None);
+
+        let dead = row(&[
+            ("in/mpi", QueueDepths::known(0, 1)),
+            ("in/store", QueueDepths::known(0, 0)),
+        ]);
+        assert_eq!(dead.health, Health::Critical);
+
+        // One that was not read leaves the flow unknown, not smaller.
+        let part = row(&[("in/mpi", QueueDepths::known(2, 0))]);
+        assert_eq!((part.health, part.active), (Health::Unknown, None));
+        assert!(!part.subscriptions[1].exists);
     }
 }

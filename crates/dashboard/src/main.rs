@@ -164,8 +164,16 @@ fn log_what_is_not_configured(config: &Config) {
     if config.azure.has_service_bus() && !unmapped.is_empty() {
         tracing::warn!(
             flows = ?unmapped,
-            "these flows have no queue in DASHBOARD_FLOW_QUEUES, so their health is unknown \
-             (spec/15-dashboard.md §3.4)"
+            "these flows have no queue or subscription in DASHBOARD_FLOW_QUEUES, so their \
+             health is unknown (spec/15-dashboard.md §3.4)"
+        );
+    }
+    let uncontained = config.flow_queues.without_a_container();
+    if config.azure.has_service_bus() && !uncontained.is_empty() {
+        tracing::warn!(
+            flows = ?uncontained,
+            "these flows have a transformer and no container app in DASHBOARD_FLOW_CONTAINERS, \
+             so they cannot read healthy (spec/15-dashboard.md §3.5)"
         );
     }
     if !config.alert_email.missing().is_empty() {

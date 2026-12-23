@@ -388,7 +388,8 @@ pub struct Config {
     pub cosmos_disable_ssl_verify: bool,
     /// §3.2's thresholds.
     pub thresholds: Thresholds,
-    /// `DASHBOARD_FLOW_QUEUES` — which queues are whose (§3.4).
+    /// `DASHBOARD_FLOW_QUEUES` and `DASHBOARD_FLOW_CONTAINERS` — which queues,
+    /// subscriptions and containers are whose (§3.4, §3.5).
     pub flow_queues: FlowQueues,
     /// Whether an alarm can send e-mail (§5.8.5).
     pub alert_email: AlertEmail,
@@ -516,16 +517,7 @@ impl Config {
             }
         }
 
-        // §3.4.4 — as `HOST`: reported, and `finish` refuses.
-        let flow_queues =
-            FlowQueues::parse(reader.list("DASHBOARD_FLOW_QUEUES")).unwrap_or_else(|error| {
-                reader.invalid(
-                    "DASHBOARD_FLOW_QUEUES",
-                    "a list of WORKFLOW_ID.pre=QUEUE and WORKFLOW_ID.post=QUEUE",
-                    error,
-                );
-                FlowQueues::default()
-            });
+        let flow_queues = flow_queues(reader);
 
         let evaluation_seconds = reader.integer_or(
             "ALARM_BACKGROUND_EVAL_INTERVAL_SECONDS",
@@ -619,6 +611,32 @@ fn is_local(endpoint: &str) -> bool {
         host,
         "localhost" | "127.0.0.1" | "::1" | "cosmos" | "cosmos-emulator"
     )
+}
+
+/// Which queues, subscriptions and containers are whose (§3.4, §3.5).
+///
+/// An entry that cannot be right is reported, as `HOST` is, and `finish`
+/// refuses to start (§3.4.4, §3.5.3).
+fn flow_queues(reader: &mut Reader) -> FlowQueues {
+    let queues = FlowQueues::parse(reader.list("DASHBOARD_FLOW_QUEUES")).unwrap_or_else(|error| {
+        reader.invalid(
+            "DASHBOARD_FLOW_QUEUES",
+            "a list of WORKFLOW_ID.pre=QUEUE, WORKFLOW_ID.post=QUEUE and \
+             WORKFLOW_ID.sub=TOPIC/SUBSCRIPTION",
+            error,
+        );
+        FlowQueues::default()
+    });
+    queues
+        .with_containers(reader.list("DASHBOARD_FLOW_CONTAINERS"))
+        .unwrap_or_else(|error| {
+            reader.invalid(
+                "DASHBOARD_FLOW_CONTAINERS",
+                "a list of WORKFLOW_ID=CONTAINER_APP",
+                error,
+            );
+            FlowQueues::default()
+        })
 }
 
 #[cfg(test)]
@@ -726,6 +744,31 @@ mod tests {
         )])
         .unwrap();
         assert_eq!(config.flow_queues.names(), ["hub-mpi", "hub-phw"]);
+    }
+
+    #[test]
+    fn a_flow_container_entry_that_cannot_be_right_is_refused() {
+        // `spec/15-dashboard.md` §3.5.3.
+        let error = Config::from_pairs([("DASHBOARD_FLOW_CONTAINERS", "phw=an-app")])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("DASHBOARD_FLOW_CONTAINERS"), "{error}");
+        assert!(error.contains("phw=an-app"), "{error}");
+
+        let config = Config::from_pairs([
+            ("DASHBOARD_FLOW_QUEUES", "phw-to-mpi.pre=hub-phw"),
+            (
+                "DASHBOARD_FLOW_CONTAINERS",
+                "phw-to-mpi=an-app, pims-to-mpi=another",
+            ),
+        ])
+        .unwrap();
+        assert_eq!(
+            config.flow_queues.names(),
+            ["hub-phw"],
+            "and keeps the queues"
+        );
+        assert_eq!(config.flow_queues.containers_of("pims-to-mpi"), ["another"]);
     }
 
     #[test]

@@ -488,6 +488,26 @@ async fn the_queue_metrics_distinguish_unknown_from_empty() {
 }
 
 #[tokio::test]
+async fn a_subscription_that_was_not_read_is_unknown_on_the_flow_card() {
+    // `spec/15-dashboard.md` §3.4.5, through the route `dashboard.js` polls.
+    let config =
+        Config::from_pairs([("DASHBOARD_FLOW_QUEUES", "paris-to-mpi.sub=in/mpi")]).unwrap();
+    let app = App {
+        state: Arc::new(AppState::new(Unconfigured, config)),
+    };
+    let status = app.json("/api/status").await;
+    let flows = status["flows"].as_array().unwrap();
+    let paris = flows
+        .iter()
+        .find(|flow| flow["id"] == "paris-to-mpi")
+        .unwrap();
+
+    assert_eq!(paris["health"], "unknown");
+    assert_eq!(paris["subscriptions"][0]["name"], "in/mpi");
+    assert_eq!(paris["subscriptions"][0]["exists"], false);
+}
+
+#[tokio::test]
 async fn the_throughput_window_is_bounded() {
     // `hours` reaches a KQL `ago({hours}h)`. An unbounded value is a query
     // that scans the whole workspace retention and times the page out —

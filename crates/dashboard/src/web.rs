@@ -286,15 +286,28 @@ impl<O: Observatory, S: AlarmStore> AppState<O, S> {
     async fn build_status(&self) -> Status {
         let queues: Vec<String> = self.queue_names();
 
-        let (depths, containers, exceptions, retry_delays) = tokio::join!(
+        let (depths, subscriptions, containers, exceptions, retry_delays) = tokio::join!(
             self.azure.queue_depths(&queues),
+            self.subscription_depths(),
             self.azure.containers(),
             self.exceptions(1),
             self.azure.retry_delays(1),
         );
 
+        // §3.5.2 — the likely cause is a misspelling. None at all is an estate
+        // that could not be read, which is logged where it failed.
+        let wanted = self.config.flow_queues.containers();
+        let absent: Vec<&str> = wanted
+            .into_iter()
+            .filter(|name| !containers.iter().any(|found| found.name == *name))
+            .collect();
+        if !containers.is_empty() && !absent.is_empty() {
+            tracing::warn!(containers = ?absent, "there is no such container app");
+        }
+
         crate::status::build(
             &depths,
+            &subscriptions,
             &self.config.flow_queues,
             &containers,
             &exceptions,
@@ -315,6 +328,28 @@ impl<O: Observatory, S: AlarmStore> AppState<O, S> {
             .into_iter()
             .map(|exception| exception.rendered(self.config.redact))
             .collect()
+    }
+
+    /// The depths of the subscriptions that feed flows (§3.4.5).
+    ///
+    /// Not asked for when no flow has one: it is a request for each topic.
+    async fn subscription_depths(&self) -> BTreeMap<String, crate::health::QueueDepths> {
+        let wanted = self.config.flow_queues.subscriptions();
+        if wanted.is_empty() {
+            return BTreeMap::new();
+        }
+        let Some(topics) = self.azure.topics().await else {
+            return BTreeMap::new();
+        };
+        let found = crate::topics::subscription_depths(&topics);
+        let absent: Vec<&str> = wanted
+            .into_iter()
+            .filter(|name| !found.contains_key(*name))
+            .collect();
+        if !absent.is_empty() {
+            tracing::warn!(subscriptions = ?absent, "the namespace has no such subscription");
+        }
+        found
     }
 
     /// The queues to ask about: the configured ones (§3.4).

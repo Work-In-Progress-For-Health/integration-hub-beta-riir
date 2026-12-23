@@ -264,13 +264,43 @@ other direction.
 total counts it **once** (§2.2.3): the totals are over queues, not over flows.
 
 §3.4.3 A flow with no entry has no queue depth and is Unknown, on the page and
-in `/api/status`. That is right for a flow fed by topics, whose depths are
-§10.5's. A mapped queue that the namespace does not have is unknown too, and is
+in `/api/status`. A mapped queue that the namespace does not have is unknown too, and is
 named in the log, because the likely cause is a misspelling.
 
 §3.4.4 An entry that is not of this form, names no known `WORKFLOW_ID`, repeats
 a flow's side, gives a flow the same queue on both sides, or gives a name
 Service Bus could not have, is a **startup failure** naming the entry.
+
+§3.4.5 **A flow fed by a topic names its subscriptions**, with
+`{WORKFLOW_ID}.sub={topic}/{subscription}`, once for each. Their depths count
+towards the flow's health and its card (§2.3.1a's `subscriptions`), by the whole
+name and with the same rule for one that was not read. They do **not** count in
+the queue totals of §2.2.3, which are over queues; §10.5.4 totals subscriptions.
+The topics are asked for only when some flow names a subscription, because it is
+one request for each topic.
+
+§3.5 **Which containers are a flow's is configured too.**
+`DASHBOARD_FLOW_CONTAINERS` is a comma-separated list of
+`{WORKFLOW_ID}={container app}`, with an entry for each container app whose state
+should count in §3.2's container row:
+
+```
+phw-to-mpi=uks-dev-phw-hl7transformer-ca
+```
+
+§3.5.1 A container app is matched by its **whole name**. Until 2026-12-23 a
+flow's transformer was the container app whose name *contained*
+`hl7-phw-transformer`. The deployed one is `uks-dev-phw-hl7transformer-ca`, which
+does not, so no flow with a transformer could read Healthy.
+
+§3.5.2 A container app that is configured and was not reported is unknown, and so
+is the flow; it is named in the log. A flow that has a transformer and no entry
+is unknown for the same reason, and is named in a warning at startup. A flow with
+no transformer and no entry is judged by its depths alone.
+
+§3.5.3 An entry that is not of this form, names no known `WORKFLOW_ID`, repeats a
+flow's container app, or gives a name Azure could not have, is a **startup
+failure** naming the entry.
 
 ---
 
@@ -1380,8 +1410,9 @@ subscription-transformer roles to flow discovery. All four rest on
 Container App environment discovery that §3.1 rejects, and `FLOWS` carries
 no topic or subscription names to attribute. They are recorded rather than
 approximated: a flow health computed from a guess at which topic is whose is
-the class of error §2.3.1a records. Adding `topic` and `subscriptions` to a
-`Flow` is the prerequisite for (b).
+the class of error §2.3.1a records. Since 2026-12-23 a flow's **subscriptions**
+can be configured (§3.4.5), which covers the consuming half of (b); the owning
+topic's own depth is still not attributed to a flow.
 
 §10.1.6 **The store is wired.** `main` builds a Cosmos-backed store whenever
 `COSMOS_ENDPOINT` is set (key or AAD per §5.6) and passes it to the router;
