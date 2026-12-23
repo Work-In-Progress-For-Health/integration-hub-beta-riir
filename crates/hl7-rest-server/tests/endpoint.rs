@@ -15,7 +15,7 @@ use std::time::Duration;
 use hl7_rest_server::config::{Hl7Settings, Identity};
 use hl7_rest_server::http::Hl7Http;
 use hl7_rest_server::process::{Mint, Processor};
-use hl7_rest_server::serve::serve;
+use hl7_rest_server::serve::{Limits, serve, serve_within};
 use ihb_bus::error::BusError;
 use ihb_bus::fake::{FakeBus, FakeSender};
 use ihb_bus::retry::Disposition;
@@ -634,4 +634,73 @@ async fn completed_connections_are_reaped_while_accepting() {
         assert!(String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 201 "));
     }
     server.stop().await;
+}
+
+/// Answers nothing: these tests are about requests that never arrive.
+struct Silent;
+
+impl hl7_rest_server::serve::Handler for Silent {
+    async fn handle(
+        &self,
+        request: hyper::Request<hyper::body::Incoming>,
+        _: SocketAddr,
+    ) -> hyper::Response<http_body_util::Full<hyper::body::Bytes>> {
+        let body = hl7_rest_server::serve::read_body(request.into_body(), 1024, FOREVER).await;
+        panic!("the body was never sent: {body:?}");
+    }
+}
+
+/// Longer than any test runs.
+const FOREVER: Duration = Duration::from_secs(3600);
+
+#[tokio::test]
+async fn a_stalled_request_is_cut_off_and_does_not_hold_shutdown_open() {
+    // `spec/19-rest-servers.md` §1.4.
+    let limits = Limits {
+        header: Duration::from_millis(200),
+        drain: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let shutdown = Shutdown::new();
+    let watcher = shutdown.watcher();
+    let task = tokio::spawn(async move {
+        serve_within(address, Arc::new(Silent), None, watcher, limits).await
+    });
+    for _ in 0..200 {
+        if TcpStream::connect(address).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let mut stream = TcpStream::connect(address).await.unwrap();
+
+    // Headers that stop part-way.
+    stream.write_all(b"POST / HTTP/1.1\r\nHost:").await.unwrap();
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut rest))
+        .await
+        .expect("closed by the server")
+        .ok();
+
+    // A body that does. The interim answer proves the handler is waiting.
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(
+            b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 9\r\nExpect: 100-continue\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut interim = [0_u8; 12];
+    stream.read_exact(&mut interim).await.unwrap();
+    assert_eq!(&interim, b"HTTP/1.1 100");
+
+    shutdown.stop();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("the drain gave up on it")
+        .unwrap()
+        .unwrap();
 }

@@ -10,6 +10,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hl7_2_soap::fault::Fault;
 use http_body_util::{BodyExt, Full};
@@ -43,13 +44,14 @@ pub async fn handle<E, S, M>(
     request: Request<Incoming>,
     processor: Arc<Processor<E, S, M>>,
     bound: SocketAddr,
+    body_limit: Duration,
 ) -> Result<Response<Full<Bytes>>, std::convert::Infallible>
 where
     E: MessageSink,
     S: MessageSink,
     M: Mint,
 {
-    Ok(route(request, &processor, bound).await)
+    Ok(route(request, &processor, bound, body_limit).await)
 }
 
 /// §1's table, and §2's admission checks.
@@ -57,6 +59,7 @@ async fn route<E, S, M>(
     request: Request<Incoming>,
     processor: &Processor<E, S, M>,
     bound: SocketAddr,
+    body_limit: Duration,
 ) -> Response<Full<Bytes>>
 where
     E: MessageSink,
@@ -95,7 +98,7 @@ where
             // path is right, the method is not.
             method_not_allowed()
         }
-        Method::POST => post(request, processor).await,
+        Method::POST => post(request, processor, body_limit).await,
         _ => method_not_allowed(),
     }
 }
@@ -126,6 +129,7 @@ fn is_wsdl_query(query: &str) -> bool {
 async fn post<E, S, M>(
     request: Request<Incoming>,
     processor: &Processor<E, S, M>,
+    body_limit: Duration,
 ) -> Response<Full<Bytes>>
 where
     E: MessageSink,
@@ -174,7 +178,18 @@ where
     // `Content-Length` cannot allocate without limit. `Limited` stops at
     // the cap rather than trusting the header it just checked.
     let body = http_body_util::Limited::new(request.into_body(), limit);
-    let collected = match body.collect().await {
+    let Ok(arrived) = tokio::time::timeout(body_limit, body.collect()).await else {
+        // §2.4 — as a body cut short, which is what it now is.
+        tracing::warn!(
+            seconds = body_limit.as_secs(),
+            "the request body did not arrive in time"
+        );
+        return respond(
+            StatusCode::BAD_REQUEST,
+            Fault::client(UNREADABLE_BODY).to_envelope(),
+        );
+    };
+    let collected = match arrived {
         Ok(collected) => collected.to_bytes(),
         Err(error)
             if error

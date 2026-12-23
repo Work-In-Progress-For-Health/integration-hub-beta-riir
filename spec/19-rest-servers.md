@@ -63,6 +63,15 @@ because the sender is a constructor argument of the processor and the process
 exits before listening if it cannot be built (§1.3). Test:
 `a_slow_status_check_answers_503` in `crates/hl7-rest-server/src/http.rs`.
 
+§1.4 **What one peer can hold is bounded** by the limits of
+[`08-hl7-soap-server.md`](08-hl7-soap-server.md) §2.4, for both services. A body
+that does not arrive in time is answered as one that could not be read: 400
+`Invalid or missing request body.` here, and `Request body could not be read.` for the `generic`
+pipeline (§9.1). Tests:
+`a_stalled_request_is_cut_off_and_does_not_hold_shutdown_open`
+(`tests/endpoint.rs`) and
+`a_body_is_read_whole_or_refused_for_its_own_reason` (`src/serve.rs`).
+
 ---
 
 ## §2 `POST /hl7MessageReceiver`

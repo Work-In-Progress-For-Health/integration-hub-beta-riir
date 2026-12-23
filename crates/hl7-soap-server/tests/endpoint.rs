@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use hl7_soap_server::config::Config;
 use hl7_soap_server::process::{Mint, Processor};
-use hl7_soap_server::serve::serve;
+use hl7_soap_server::serve::{Limits, serve_within};
 use ihb_bus::fake::{FakeBus, FakeSender};
 use ihb_runtime::shutdown::Shutdown;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -65,6 +65,11 @@ struct Answer {
 
 /// Start a server on an ephemeral port.
 async fn start(extra: &[(&str, &str)]) -> Server {
+    start_within(extra, Limits::default()).await
+}
+
+/// [`start`], with limits a test can wait for.
+async fn start_within(extra: &[(&str, &str)], limits: Limits) -> Server {
     let mut pairs: Vec<(String, String)> = [
         ("WORKFLOW_ID", "lims-soapserver"),
         ("MICROSERVICE_ID", "hl7-soap-server"),
@@ -100,7 +105,8 @@ async fn start(extra: &[(&str, &str)]) -> Server {
 
     let shutdown = Shutdown::new();
     let watcher = shutdown.watcher();
-    let task = tokio::spawn(async move { serve(address, processor, None, watcher).await });
+    let task =
+        tokio::spawn(async move { serve_within(address, processor, None, watcher, limits).await });
 
     for _ in 0..200 {
         if TcpStream::connect(address).await.is_ok() {
@@ -762,4 +768,72 @@ async fn a_body_cut_short_is_not_reported_as_too_large() {
     assert_eq!(server.bus.all_sent(EGRESS), [] as [ihb_bus::Incoming; 0]);
 
     server.stop().await;
+}
+
+/// Send `request`, then nothing, and read until the server closes.
+async fn send_and_stall(address: std::net::SocketAddr, request: &[u8]) -> String {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream.write_all(request).await.unwrap();
+    let mut answer = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer))
+        .await
+        .expect("the server closes the connection")
+        // A reset is a close too; what was read before it is kept.
+        .ok();
+    String::from_utf8_lossy(&answer).into_owned()
+}
+
+#[tokio::test]
+async fn a_request_that_stalls_is_cut_off() {
+    // `spec/08-hl7-soap-server.md` §2.4.
+    let brief = Duration::from_millis(200);
+    let limits = Limits {
+        header: brief,
+        body: brief,
+        ..Limits::default()
+    };
+    let server = start_within(&[], limits).await;
+
+    let headers = send_and_stall(server.address, b"POST /soap HTTP/1.1\r\nHost: h").await;
+    assert!(!headers.contains("200 OK"), "{headers}");
+
+    let body = send_and_stall(
+        server.address,
+        b"POST /soap HTTP/1.1\r\nHost: h\r\nContent-Length: 500\r\n\r\n<cut",
+    )
+    .await;
+    assert!(body.starts_with("HTTP/1.1 400"), "{body}");
+    assert!(
+        body.contains("SOAP request body could not be read."),
+        "{body}"
+    );
+
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_stalled_request_does_not_hold_shutdown_open() {
+    // `spec/08-hl7-soap-server.md` §2.4.
+    let limits = Limits {
+        drain: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    let server = start_within(&[], limits).await;
+
+    let mut stream = TcpStream::connect(server.address).await.unwrap();
+    // The interim answer proves the handler is waiting for the body.
+    stream
+        .write_all(
+            b"POST /soap HTTP/1.1\r\nHost: h\r\nContent-Length: 500\r\n\
+              Expect: 100-continue\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut interim = [0_u8; 12];
+    stream.read_exact(&mut interim).await.unwrap();
+    assert_eq!(&interim, b"HTTP/1.1 100");
+
+    tokio::time::timeout(Duration::from_secs(10), server.stop())
+        .await
+        .expect("the drain gave up on it");
 }

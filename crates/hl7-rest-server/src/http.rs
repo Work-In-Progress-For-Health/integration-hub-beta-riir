@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use hyper::{Method, Request, Response, StatusCode};
@@ -19,7 +19,7 @@ use ihb_bus::sink::MessageSink;
 
 use crate::input::to_er7;
 use crate::process::{Mint, Processor};
-use crate::serve::Handler;
+use crate::serve::{BODY_LIMIT, BodyError, Handler, read_body};
 
 /// The route (`spec/19-rest-servers.md` §1).
 pub const MESSAGE_PATH: &str = "/hl7MessageReceiver";
@@ -124,18 +124,14 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Hl7Http<E, S, M> {
             .checked_mul(6)
             .and_then(|n| n.checked_add(1024))
             .unwrap_or(usize::MAX); // §2.1
-        let body = match Limited::new(request.into_body(), cap).collect().await {
-            Ok(collected) => collected.to_bytes(),
-            Err(error)
-                if error
-                    .downcast_ref::<http_body_util::LengthLimitError>()
-                    .is_some() =>
-            {
-                tracing::warn!(%error, limit, "Rejected oversize message");
+        let body = match read_body(request.into_body(), cap, BODY_LIMIT).await {
+            Ok(body) => body,
+            Err(BodyError::TooLarge) => {
+                tracing::warn!(limit, "Rejected oversize message");
                 return envelope(400, OVERSIZE);
             }
             Err(error) => {
-                tracing::warn!(%error, "the request body could not be read");
+                tracing::warn!(%error, "the request was refused");
                 return envelope(400, INVALID_BODY);
             }
         };

@@ -8,9 +8,10 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use ihb_bus::sink::MessageSink;
 use ihb_runtime::shutdown::Watcher;
 use tokio::net::TcpListener;
@@ -108,12 +109,46 @@ fn read_key(path: &Path) -> Result<PrivateKeyDer<'static>, TlsError> {
     })
 }
 
+/// What bounds a connection, and the wait for the last of them
+/// (`spec/08-hl7-soap-server.md` §2.4).
+///
+/// Fixed rather than read from the environment: they are set far above what a
+/// working sender does, so nobody needs to tune them. A type so that a test
+/// can shorten them.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Connections served at once; more wait in the listen backlog.
+    pub connections: usize,
+    /// For a request's headers to arrive, and for a kept-alive connection to
+    /// send another request.
+    pub header: Duration,
+    /// For a request's whole body to arrive.
+    pub body: Duration,
+    /// How long shutdown waits for requests already being served.
+    pub drain: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            connections: 512,
+            header: Duration::from_secs(30),
+            body: Duration::from_secs(300),
+            drain: Duration::from_secs(20),
+        }
+    }
+}
+
+/// The pause after a failed accept. Out of file descriptors, every accept
+/// fails at once, and without it the loop spins.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+
 /// Serve until the watcher says stop.
 ///
 /// `tls` of `None` serves plaintext, which is the normal shape behind Azure
 /// Container Apps ingress (which terminates TLS itself; see
 /// `spec/08-hl7-soap-server.md` §6.2). On stop the listener closes first and
-/// in-flight requests are then awaited, never cancelled.
+/// in-flight requests are then awaited, for at most [`Limits::drain`].
 ///
 /// # Errors
 ///
@@ -124,6 +159,26 @@ pub async fn serve<E, S, M>(
     processor: Arc<Processor<E, S, M>>,
     tls: Option<ServerConfig>,
     watcher: Watcher,
+) -> io::Result<()>
+where
+    E: MessageSink + 'static,
+    S: MessageSink + 'static,
+    M: Mint + 'static,
+{
+    serve_within(address, processor, tls, watcher, Limits::default()).await
+}
+
+/// [`serve`], with limits other than the usual ones.
+///
+/// # Errors
+///
+/// As [`serve`].
+pub async fn serve_within<E, S, M>(
+    address: SocketAddr,
+    processor: Arc<Processor<E, S, M>>,
+    tls: Option<ServerConfig>,
+    watcher: Watcher,
+    limits: Limits,
 ) -> io::Result<()>
 where
     E: MessageSink + 'static,
@@ -152,31 +207,61 @@ where
                 }
             }
 
-            accepted = listener.accept() => match accepted {
+            accepted = listener.accept(), if connections.len() < limits.connections => match accepted {
                 Ok((stream, peer)) => {
                     let processor = Arc::clone(&processor);
                     let acceptor = acceptor.clone();
                     let watcher = watcher.clone();
                     connections.spawn(async move {
-                        if let Err(error) =
-                            connection(stream, acceptor, processor, bound, watcher).await
-                        {
-                            tracing::warn!(%peer, %error, "connection ended with an error");
+                        match connection(stream, acceptor, processor, bound, watcher, limits).await {
+                            Err(error) if went_quiet(error.as_ref()) => {
+                                tracing::debug!(%peer, "closed a quiet connection");
+                            }
+                            Err(error) => {
+                                tracing::warn!(%peer, %error, "connection ended with an error");
+                            }
+                            Ok(()) => {}
                         }
                     });
                 }
-                Err(error) => tracing::warn!(%error, "could not accept a connection"),
+                Err(error) => {
+                    tracing::warn!(%error, "could not accept a connection");
+                    watcher.sleep(ACCEPT_BACKOFF).await;
+                }
             },
         }
     }
 
     tracing::info!("SOAP listener stopped accepting; draining in-flight requests");
     // A request that has been answered `200` must have been forwarded, so
-    // in-flight work is awaited rather than cancelled.
-    while connections.join_next().await.is_some() {}
+    // in-flight work is awaited rather than cancelled at once.
+    drain(connections, limits.drain).await;
     tracing::info!("SOAP listener drained");
 
     Ok(())
+}
+
+/// Wait for the open connections, but not for ever
+/// (`spec/08-hl7-soap-server.md` §2.4).
+///
+/// Whatever is left is dropped: its peer has had no answer, so it sends again.
+async fn drain(mut connections: tokio::task::JoinSet<()>, limit: Duration) {
+    let all = async { while connections.join_next().await.is_some() {} };
+    if tokio::time::timeout(limit, all).await.is_err() {
+        tracing::warn!(
+            open = connections.len(),
+            seconds = limit.as_secs(),
+            "shutdown did not wait for the connections still open"
+        );
+    }
+}
+
+/// Whether a connection ended only because its peer went quiet: normal for one
+/// kept alive with nothing more to send, so not worth a warning.
+fn went_quiet(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+    error
+        .downcast_ref::<hyper::Error>()
+        .is_some_and(hyper::Error::is_timeout)
 }
 
 /// Timeout applied to a peer's TLS handshake so a stalled peer cannot hold
@@ -189,6 +274,7 @@ async fn serve_http<I, S>(
     io: I,
     service: S,
     watcher: &Watcher,
+    header_limit: Duration,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
 where
     I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -198,7 +284,11 @@ where
     S::Error: std::error::Error + Send + Sync + 'static,
 {
     let mut conn = std::pin::pin!(
-        hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(io), service)
+        hyper::server::conn::http1::Builder::new()
+            // Without a timer hyper has no limit on the headers at all.
+            .timer(TokioTimer::new())
+            .header_read_timeout(header_limit)
+            .serve_connection(TokioIo::new(io), service)
     );
     tokio::select! {
         result = conn.as_mut() => Ok(result?),
@@ -221,6 +311,7 @@ async fn connection<E, S, M>(
     processor: Arc<Processor<E, S, M>>,
     bound: SocketAddr,
     watcher: Watcher,
+    limits: Limits,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
 where
     E: MessageSink + 'static,
@@ -229,7 +320,7 @@ where
 {
     let service = service_fn(move |request| {
         let processor = Arc::clone(&processor);
-        async move { handle(request, processor, bound).await }
+        async move { handle(request, processor, bound, limits.body).await }
     });
 
     match acceptor {
@@ -241,10 +332,10 @@ where
             let stream = accepted.map_err(|_| {
                 io::Error::new(io::ErrorKind::TimedOut, "TLS handshake timed out")
             })??;
-            serve_http(stream, service, &watcher).await?;
+            serve_http(stream, service, &watcher, limits.header).await?;
         }
         None => {
-            serve_http(stream, service, &watcher).await?;
+            serve_http(stream, service, &watcher, limits.header).await?;
         }
     }
 

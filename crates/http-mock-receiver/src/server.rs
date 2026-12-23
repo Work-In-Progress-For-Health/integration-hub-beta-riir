@@ -4,13 +4,14 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::CONTENT_TYPE;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use ihb_bus::message::Outgoing;
 use ihb_bus::sink::MessageSink;
 use ihb_runtime::shutdown::Watcher;
@@ -32,11 +33,45 @@ pub struct Receiver<S> {
     pub fhir: crate::fhir::FhirMock,
 }
 
+/// What bounds a connection, and the wait for the last of them
+/// (`spec/11-mock-receivers.md` §3.1.1).
+///
+/// Fixed rather than read from the environment: they are set far above what a
+/// working sender does, so nobody needs to tune them. A type so that a test
+/// can shorten them.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Connections served at once; more wait in the listen backlog.
+    pub connections: usize,
+    /// For a request's headers to arrive, and for a kept-alive connection to
+    /// send another request.
+    pub header: Duration,
+    /// How long shutdown waits for requests already being served.
+    pub drain: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            connections: 512,
+            header: Duration::from_secs(30),
+            drain: Duration::from_secs(20),
+        }
+    }
+}
+
+/// The pause after a failed accept. Out of file descriptors, every accept
+/// fails at once, and without it the loop spins.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+
+/// How long a request's whole body may take to arrive.
+const BODY_LIMIT: Duration = Duration::from_secs(300);
+
 /// Serve until the watcher says stop.
 ///
-/// On stop the listener closes first and open connections are then awaited
-/// rather than dropped, so a request already being forwarded still gets its
-/// reply. Connections are HTTP/1.1 only; a SOAP sender here needs no more.
+/// On stop the listener closes first and requests already being served are
+/// then awaited rather than dropped, for at most [`Limits::drain`], so one
+/// already being forwarded still gets its reply. Connections are HTTP/1.1 only; a SOAP sender here needs no more.
 ///
 /// # Errors
 ///
@@ -45,6 +80,23 @@ pub async fn serve<S>(
     address: SocketAddr,
     receiver: Arc<Receiver<S>>,
     watcher: Watcher,
+) -> std::io::Result<()>
+where
+    S: MessageSink + 'static,
+{
+    serve_within(address, receiver, watcher, Limits::default()).await
+}
+
+/// [`serve`], with limits other than the usual ones.
+///
+/// # Errors
+///
+/// As [`serve`].
+pub async fn serve_within<S>(
+    address: SocketAddr,
+    receiver: Arc<Receiver<S>>,
+    watcher: Watcher,
+    limits: Limits,
 ) -> std::io::Result<()>
 where
     S: MessageSink + 'static,
@@ -67,31 +119,64 @@ where
                 }
             }
 
-            accepted = listener.accept() => match accepted {
+            accepted = listener.accept(), if connections.len() < limits.connections => match accepted {
                 Ok((stream, peer)) => {
                     let receiver = Arc::clone(&receiver);
+                    let watcher = watcher.clone();
                     connections.spawn(async move {
                         let service = service_fn(move |request| {
                             let receiver = Arc::clone(&receiver);
                             async move { handle(request, receiver).await }
                         });
-                        if let Err(error) = hyper::server::conn::http1::Builder::new()
-                            .serve_connection(TokioIo::new(stream), service)
-                            .await
-                        {
+                        let mut connection = std::pin::pin!(
+                            hyper::server::conn::http1::Builder::new()
+                                // Without a timer hyper has no limit on the
+                                // headers at all.
+                                .timer(TokioTimer::new())
+                                .header_read_timeout(limits.header)
+                                .serve_connection(TokioIo::new(stream), service)
+                        );
+                        let served = tokio::select! {
+                            served = connection.as_mut() => served,
+                            // A kept-alive connection with nothing in hand
+                            // closes here instead of holding shutdown open.
+                            () = watcher.wait() => {
+                                connection.as_mut().graceful_shutdown();
+                                connection.await
+                            }
+                        };
+                        if let Err(error) = served {
                             tracing::debug!(%peer, %error, "connection ended");
                         }
                     });
                 }
-                Err(error) => tracing::warn!(%error, "could not accept a connection"),
+                Err(error) => {
+                    tracing::warn!(%error, "could not accept a connection");
+                    watcher.sleep(ACCEPT_BACKOFF).await;
+                }
             },
         }
     }
 
-    while connections.join_next().await.is_some() {}
+    drain(connections, limits.drain).await;
     tracing::info!("http mock receiver stopped");
 
     Ok(())
+}
+
+/// Wait for the open connections, but not for ever
+/// (`spec/11-mock-receivers.md` §3.1.1).
+///
+/// Whatever is left is dropped: its peer has had no answer, so it sends again.
+async fn drain(mut connections: tokio::task::JoinSet<()>, limit: Duration) {
+    let all = async { while connections.join_next().await.is_some() {} };
+    if tokio::time::timeout(limit, all).await.is_err() {
+        tracing::warn!(
+            open = connections.len(),
+            seconds = limit.as_secs(),
+            "shutdown did not wait for the connections still open"
+        );
+    }
 }
 
 /// Maximum request body size buffered by the mock receiver
@@ -170,12 +255,10 @@ where
         return Ok(fhir_response(&result));
     }
 
-    let collected = match Limited::new(request.into_body(), max_request_bytes)
-        .collect()
-        .await
-    {
-        Ok(collected) => collected.to_bytes(),
-        Err(error)
+    let body = Limited::new(request.into_body(), max_request_bytes).collect();
+    let collected = match tokio::time::timeout(BODY_LIMIT, body).await {
+        Ok(Ok(collected)) => collected.to_bytes(),
+        Ok(Err(error))
             if error
                 .downcast_ref::<http_body_util::LengthLimitError>()
                 .is_some() =>
@@ -186,8 +269,12 @@ where
             );
             return Ok(payload_too_large(is_process_message));
         }
-        Err(error) => {
+        Ok(Err(error)) => {
             tracing::warn!(%error, "could not read the request body");
+            Bytes::new()
+        }
+        Err(_) => {
+            tracing::warn!("the request body did not arrive in time");
             Bytes::new()
         }
     };

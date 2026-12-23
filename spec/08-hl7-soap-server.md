@@ -68,6 +68,25 @@ request was under and tells the sender not to try again. It is a 400 that says
 the body could not be read. Test:
 `a_body_cut_short_is_not_reported_as_too_large` (`tests/endpoint.rs`).
 
+§2.4 **What one peer can hold is bounded**, as in
+[`07-hl7-server.md`](07-hl7-server.md) §2.8. None of these is configurable: each
+is far above what a working sender does.
+
+| Limit | Value | At the limit |
+| --- | --- | --- |
+| Connections served at once | 512 | More wait in the listen backlog until one closes |
+| TLS handshake | 10 s | The connection closes |
+| Headers of a request, and the wait for another on a kept-alive connection | 30 s | The connection closes |
+| Whole body | 300 s | The 400 of §2.3 |
+| Requests in flight at shutdown (`07` §8.4) | 20 s | Dropped unanswered, so the sender sends again |
+| Pause after a failed accept | 100 ms | |
+
+There were none for the headers, the body or shutdown: a peer that stopped
+part-way through a request held its connection for as long as it liked, and
+the process with it when it was told to stop. Tests:
+`a_request_that_stalls_is_cut_off` and
+`a_stalled_request_does_not_hold_shutdown_open` (`tests/endpoint.rs`).
+
 ---
 
 ## §3 Processing

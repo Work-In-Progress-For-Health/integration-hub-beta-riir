@@ -102,6 +102,13 @@ A SOAP endpoint that accepts anything vaguely SOAP-shaped and answers.
 
 §3.1 Listens on `HOST:PORT` (default `127.0.0.1:8080`).
 
+§3.1.1 The limits on a connection, and on shutdown, are
+[`08-hl7-soap-server.md`](08-hl7-soap-server.md) §2.4, except that a body which
+does not arrive in time is answered as an empty one (§1.2). A kept-alive
+connection used to keep the mock from stopping. Test:
+`a_kept_alive_connection_does_not_hold_shutdown_open`
+(`tests/against_the_sender.rs`).
+
 §3.2 **Deliberately forgiving.** Unlike `hl7-soap-server`, a body that is
 not well-formed XML is *not* an error: the parse failure is logged at warn
 and the receiver still answers per §1.1, so a caller always gets a valid

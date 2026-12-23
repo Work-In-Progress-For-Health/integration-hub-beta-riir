@@ -12,8 +12,8 @@ use std::net::SocketAddr;
 
 use hl7_rest_server::http::{Hl7Http, json};
 use hl7_rest_server::process::Mint;
-use hl7_rest_server::serve::Handler;
-use http_body_util::{BodyExt, Full, Limited};
+use hl7_rest_server::serve::{BODY_LIMIT, BodyError, Handler, read_body};
+use http_body_util::Full;
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use hyper::{Method, Request, Response, StatusCode};
@@ -67,13 +67,9 @@ impl<E: MessageSink, S: MessageSink, M: Mint> GenericHttp<E, S, M> {
         let adapter = self.processor.adapter();
         let limit = self.max_request_size;
 
-        let body = match Limited::new(request.into_body(), limit).collect().await {
-            Ok(collected) => collected.to_bytes(),
-            Err(error)
-                if error
-                    .downcast_ref::<http_body_util::LengthLimitError>()
-                    .is_some() =>
-            {
+        let body = match read_body(request.into_body(), limit, BODY_LIMIT).await {
+            Ok(body) => body,
+            Err(BodyError::TooLarge) => {
                 return fault(
                     adapter,
                     413,
@@ -81,7 +77,7 @@ impl<E: MessageSink, S: MessageSink, M: Mint> GenericHttp<E, S, M> {
                 );
             }
             Err(error) => {
-                tracing::warn!(%error, "the request body could not be read");
+                tracing::warn!(%error, "the request was refused");
                 return fault(adapter, 400, "Request body could not be read.");
             }
         };

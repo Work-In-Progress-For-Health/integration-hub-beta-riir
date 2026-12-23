@@ -255,3 +255,26 @@ async fn post(url: &str, body: &str) -> String {
     text.split_once("\r\n\r\n")
         .map_or_else(|| text.clone(), |(_, body)| body.to_string())
 }
+
+#[tokio::test]
+async fn a_kept_alive_connection_does_not_hold_shutdown_open() {
+    // `spec/11-mock-receivers.md` §3.1.1.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mock = mock(false).await;
+    let address = mock
+        .url
+        .trim_start_matches("http://")
+        .trim_end_matches("/soap");
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(b"POST /soap HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\n\r\nx")
+        .await
+        .unwrap();
+    let mut status = [0_u8; 8];
+    stream.read_exact(&mut status).await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), mock.stop())
+        .await
+        .expect("it is closed, not waited for");
+}
