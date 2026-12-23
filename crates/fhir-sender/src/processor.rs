@@ -18,6 +18,10 @@ pub const INVALID_BUNDLE_REASON: &str = "InvalidFhirBundle";
 /// Dead-letter reason for a delivery Promptly refused for good.
 pub const REJECTED_REASON: &str = "PromptlyRejected";
 
+/// Dead-letter reason for a message Promptly accepted and then did not
+/// confirm. An operator asks Promptly before sending it again (`§8.2a`).
+pub const UNCONFIRMED_REASON: &str = "PromptlyUnconfirmed";
+
 /// The longest dead-letter description (`spec/10-senders.md` §8.5).
 pub const MAX_DEAD_LETTER_DESCRIPTION: usize = 1000;
 
@@ -143,39 +147,36 @@ pub async fn process_one<T: Transport, C: Clock>(
             tracing::info!(correlation_id = %values.correlation_id, "message delivered to Promptly");
             Disposition::Complete
         }
-        Err(error @ DeliveryError::Permanent { .. }) => {
-            tracing::error!(correlation_id = %values.correlation_id, %error, "Promptly rejected the message");
-            events.log_message_failed(
-                &audit,
-                &error.to_string(),
-                Some("Promptly rejected the message - dead-lettered"),
-                correlation,
-            );
-            Disposition::DeadLetter {
-                reason: REJECTED_REASON.into(),
-                description: truncate(&error.to_string(), MAX_DEAD_LETTER_DESCRIPTION),
-            }
+        Err(error) => {
+            let (why, disposition) = failed(&error);
+            tracing::error!(correlation_id = %values.correlation_id, %error, "{why}");
+            events.log_message_failed(&audit, &error.to_string(), Some(why), correlation);
+            disposition
         }
-        Err(error @ DeliveryError::Authorization { .. }) => {
-            tracing::error!(%error, "ALERT: Promptly credential/authorisation failure");
-            events.log_message_failed(
-                &audit,
-                &error.to_string(),
-                Some("ALERT: Promptly credential/authorisation failure"),
-                correlation,
-            );
-            Disposition::Abandon
-        }
-        Err(error @ DeliveryError::Transient(_)) => {
-            tracing::error!(correlation_id = %values.correlation_id, %error, "delivery to Promptly failed");
-            events.log_message_failed(
-                &audit,
-                &error.to_string(),
-                Some("Delivery to Promptly failed"),
-                correlation,
-            );
-            Disposition::Abandon
-        }
+    }
+}
+
+/// What a failed delivery is called, and what becomes of the message
+/// (`§8.2`). `ALERT` is what the alert rule for bad credentials matches.
+fn failed(error: &DeliveryError) -> (&'static str, Disposition) {
+    let dead_letter = |reason: &str| Disposition::DeadLetter {
+        reason: reason.into(),
+        description: truncate(&error.to_string(), MAX_DEAD_LETTER_DESCRIPTION),
+    };
+    match error {
+        DeliveryError::Permanent { .. } => (
+            "Promptly rejected the message - dead-lettered",
+            dead_letter(REJECTED_REASON),
+        ),
+        DeliveryError::Unconfirmed { .. } => (
+            "Promptly accepted the message but the outcome is unconfirmed - dead-lettered, not resent",
+            dead_letter(UNCONFIRMED_REASON),
+        ),
+        DeliveryError::Authorization { .. } => (
+            "ALERT: Promptly credential/authorisation failure",
+            Disposition::Abandon,
+        ),
+        DeliveryError::Transient(_) => ("Delivery to Promptly failed", Disposition::Abandon),
     }
 }
 
@@ -364,6 +365,23 @@ mod tests {
             run(BUNDLE, vec![reply(401, "")]).await.0,
             Disposition::Abandon
         );
+    }
+
+    #[tokio::test]
+    async fn a_message_promptly_accepted_is_never_abandoned() {
+        // spec/10-senders.md §8.2a — an abandoned message is posted again.
+        let accepted = reply(202, r#"{"traceId":"t-1","statusUrl":"/s/1"}"#);
+        let (outcome, requests) = run(BUNDLE, vec![accepted, reply(403, "")]).await;
+        assert_eq!(
+            outcome,
+            Disposition::DeadLetter {
+                reason: "PromptlyUnconfirmed".into(),
+                description: "Accepted but unconfirmed (traceId t-1, statusUrl \
+                              https://p.example/s/1): HTTP 403: Forbidden"
+                    .into(),
+            }
+        );
+        assert_eq!(requests, 2);
     }
 
     #[tokio::test]

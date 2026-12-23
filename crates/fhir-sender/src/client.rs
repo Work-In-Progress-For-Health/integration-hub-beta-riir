@@ -4,8 +4,13 @@
 //! `fhir_sender/fhir_sender_client.py`.
 //!
 //! The IG's asynchronous pattern: `POST` the message Bundle; `202 Accepted`
-//! carries a `Content-Location` status URL; poll that URL until it returns
-//! `200` and an `OperationOutcome`.
+//! carries a status URL; poll that URL until it says how processing ended.
+//! Promptly departs from the IG in two ways, and both forms are read
+//! (`§8.1a`): the URL may be `statusUrl` in the body, not `Content-Location`,
+//! and the answer may be a wrapper around the `OperationOutcome`.
+//!
+//! **After a `202` the Bundle is never sent again** (`§8.2a`): whatever then
+//! goes wrong is [`DeliveryError::Unconfirmed`].
 //!
 //! Retry policy, for the `POST` and for every poll:
 //!
@@ -89,7 +94,8 @@ pub struct Settings {
     pub backoff_seconds: f64,
     /// The cap on a `Retry-After` wait.
     pub max_retry_after_seconds: f64,
-    /// The poll delay when the response gives none.
+    /// The shortest gap between polls. A `Retry-After` can only lengthen it:
+    /// Promptly asks for no more than one poll in ten seconds.
     pub poll_interval_seconds: f64,
     /// The longest to wait for processing to finish.
     pub poll_timeout_seconds: f64,
@@ -104,7 +110,7 @@ impl Default for Settings {
             max_attempts: 3,
             backoff_seconds: 2.0,
             max_retry_after_seconds: 60.0,
-            poll_interval_seconds: 5.0,
+            poll_interval_seconds: 10.0,
             poll_timeout_seconds: 120.0,
             allow_insecure_http: false,
         }
@@ -164,7 +170,8 @@ impl<T: Transport, C: Clock> FhirClient<T, C> {
     ///
     /// [`DeliveryError::Permanent`]: rejected, do not retry.
     /// [`DeliveryError::Authorization`]: the credentials were rejected.
-    /// [`DeliveryError::Transient`]: delivery could not be confirmed.
+    /// [`DeliveryError::Transient`]: not accepted, so it is safe to resend.
+    /// [`DeliveryError::Unconfirmed`]: accepted, outcome unknown; never resend.
     pub async fn send_bundle(&mut self, bundle_json: &str) -> Result<(), DeliveryError> {
         let endpoint = self.endpoint.clone();
         let response = self
@@ -172,33 +179,68 @@ impl<T: Transport, C: Clock> FhirClient<T, C> {
             .await?;
 
         match response.status {
-            202 => {
-                let status_url = self.resolve_status_url(&response)?;
-                self.poll(&status_url).await
-            }
-            200 => check_outcome(&response),
+            202 => self.confirm(&response).await,
+            200 => match check_outcome(&response)? {
+                Processing::Done => Ok(()),
+                Processing::Pending => Err(DeliveryError::Transient(
+                    "200 response reported processing still in progress".to_string(),
+                )),
+            },
             _ => Err(error_for_status(&response)),
         }
     }
 
+    /// Follow an accepted message to its outcome (`§8.2a`).
+    ///
+    /// Only Promptly saying the message was refused is a refusal. Everything
+    /// else that goes wrong from here is `Unconfirmed`, because abandoning the
+    /// message would send it a second time.
+    async fn confirm(&mut self, accepted: &Response) -> Result<(), DeliveryError> {
+        let trace_id = trace_id(accepted.json().as_ref());
+        tracing::info!(trace_id, "Promptly accepted the message");
+
+        let (status_url, outcome) = match self.resolve_status_url(accepted) {
+            Ok(url) => {
+                let outcome = self.poll(&url).await;
+                (without_query(&url).to_string(), outcome)
+            }
+            Err(error) => ("n/a".to_string(), Err(error)),
+        };
+        outcome.map_err(|error| match error {
+            DeliveryError::Transient(detail) => DeliveryError::Unconfirmed {
+                trace_id,
+                status_url,
+                detail,
+            },
+            DeliveryError::Authorization { .. } => DeliveryError::Unconfirmed {
+                trace_id,
+                status_url,
+                detail: error.to_string(),
+            },
+            other => other,
+        })
+    }
+
     /// The status URL from a `202`, refused unless it is the endpoint's origin.
     fn resolve_status_url(&self, response: &Response) -> Result<String, DeliveryError> {
+        let body = response.json();
         let location = response
             .header("content-location")
             .filter(|location| !location.is_empty())
+            .or_else(|| body.as_ref()?.get("statusUrl")?.as_str())
+            .filter(|location| !location.is_empty())
             .ok_or_else(|| {
                 DeliveryError::Transient(
-                    "202 Accepted without a Content-Location status URL".to_string(),
+                    "202 Accepted without a status URL (Content-Location or statusUrl)".to_string(),
                 )
             })?;
         let status_url = join_url(&self.endpoint, location);
         // Credentials are sent to the status URL, so it must be the
         // configured endpoint's origin (`spec/10-senders.md` §8.4).
         if origin(&status_url) != origin(&self.endpoint) {
-            return Err(DeliveryError::Permanent {
-                status: 202,
-                detail: "Status URL origin differs from the configured endpoint".to_string(),
-            });
+            return Err(DeliveryError::Transient(
+                "Status URL origin differs from the configured endpoint".to_string(),
+            ));
         }
         Ok(status_url)
     }
@@ -213,16 +255,29 @@ impl<T: Transport, C: Clock> FhirClient<T, C> {
             let response = self
                 .request(Method::Get, status_url, None, Some(deadline))
                 .await?;
-            if response.status == 200 {
-                return check_outcome(&response);
-            }
-            if response.status != 202 {
-                return Err(error_for_status(&response));
+            match response.status {
+                200 => {
+                    if check_outcome(&response)? == Processing::Done {
+                        return Ok(());
+                    }
+                }
+                202 => {}
+                // A missing status record, or one that has moved, says nothing
+                // about whether the message was refused (§8.2a).
+                300..=399 | 404 => {
+                    return Err(DeliveryError::Transient(format!(
+                        "Status URL returned HTTP {}: outcome unknown",
+                        response.status
+                    )));
+                }
+                _ => return Err(error_for_status(&response)),
             }
 
+            let interval = self.settings.poll_interval_seconds;
             let delay = retry_after_seconds(&response)
-                .unwrap_or(self.settings.poll_interval_seconds)
-                .min(self.settings.max_retry_after_seconds);
+                .unwrap_or(interval)
+                .max(interval)
+                .min(self.settings.max_retry_after_seconds.max(interval));
             // A moment that cannot be computed is past the deadline (RCA-FLT-2).
             if float::add(self.clock.now(), delay).is_none_or(|at| at > deadline) {
                 // §8.6 — not the `X-Progress` header: it is free text from
@@ -254,7 +309,7 @@ impl<T: Transport, C: Clock> FhirClient<T, C> {
         deadline: Option<f64>,
     ) -> Result<Response, DeliveryError> {
         let name = method.as_str();
-        let shown = url.split('?').next().unwrap_or(url);
+        let shown = without_query(url);
         let max = self.settings.max_attempts;
         let mut last_error = "no attempts made".to_string();
         let mut token_refreshed = false;
@@ -427,20 +482,18 @@ fn error_for_status(response: &Response) -> DeliveryError {
     }
 }
 
-/// A `200` only means the status call succeeded; the `OperationOutcome` says
-/// whether processing did.
-fn check_outcome(response: &Response) -> Result<(), DeliveryError> {
-    let body = response.json().ok_or_else(|| {
-        DeliveryError::Transient(
-            "200 response did not contain a valid OperationOutcome".to_string(),
-        )
-    })?;
-    if body.get("resourceType").and_then(serde_json::Value::as_str) != Some("OperationOutcome") {
-        return Err(DeliveryError::Transient(
-            "200 response did not contain an OperationOutcome".to_string(),
-        ));
-    }
-    let has_error = body
+/// How far Promptly has got with a message it accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Processing {
+    /// Delivered.
+    Done,
+    /// Still being processed: poll again.
+    Pending,
+}
+
+/// Whether an `OperationOutcome` has an `error` or `fatal` issue.
+fn has_error_issue(outcome: &serde_json::Value) -> bool {
+    outcome
         .get("issue")
         .and_then(serde_json::Value::as_array)
         .is_some_and(|issues| {
@@ -450,14 +503,109 @@ fn check_outcome(response: &Response) -> Result<(), DeliveryError> {
                     Some("error" | "fatal")
                 )
             })
-        });
-    if has_error {
+        })
+}
+
+/// Whether `value` is an `OperationOutcome`.
+fn is_outcome(value: &serde_json::Value) -> bool {
+    value
+        .get("resourceType")
+        .and_then(serde_json::Value::as_str)
+        == Some("OperationOutcome")
+}
+
+/// `text` when it is short and made of `allowed` characters, else `other`.
+///
+/// The receiver's text reaches a log and a dead letter only in a shape that
+/// cannot be a sentence about a patient (`spec/10-senders.md` §8.6).
+fn token(text: Option<&str>, allowed: fn(char) -> bool, other: &str) -> String {
+    text.filter(|text| (1..=64).contains(&text.len()) && text.chars().all(allowed))
+        .unwrap_or(other)
+        .to_string()
+}
+
+/// Promptly's `traceId`, for the operator who has to ask them about it.
+fn trace_id(body: Option<&serde_json::Value>) -> String {
+    token(
+        body.and_then(|body| body.get("traceId")?.as_str()),
+        |c| c.is_ascii_alphanumeric() || c == '-' || c == '_',
+        "n/a",
+    )
+}
+
+/// A URL without its query or fragment.
+fn without_query(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
+}
+
+/// A `200` only means the status call succeeded; the body says whether
+/// processing did, and whether it has finished.
+fn check_outcome(response: &Response) -> Result<Processing, DeliveryError> {
+    let body = response.json().ok_or_else(|| {
+        DeliveryError::Transient(
+            "200 response did not contain a valid OperationOutcome".to_string(),
+        )
+    })?;
+    if is_outcome(&body) {
+        return if has_error_issue(&body) {
+            Err(DeliveryError::Permanent {
+                status: response.status,
+                detail: summarise_outcome(response),
+            })
+        } else {
+            Ok(Processing::Done)
+        };
+    }
+    check_wrapper(response.status, &body)
+}
+
+/// Promptly's own status body (`spec/10-senders.md` §8.1a): `status`,
+/// `traceId`, `details.currentStage` and `details.operationOutcome`.
+fn check_wrapper(http_status: u16, body: &serde_json::Value) -> Result<Processing, DeliveryError> {
+    let Some((details, stage)) = body
+        .get("details")
+        .and_then(|details| Some((details, details.get("currentStage")?)))
+    else {
+        return Err(DeliveryError::Transient(
+            "200 response did not contain an OperationOutcome".to_string(),
+        ));
+    };
+    let given = body.get("status").and_then(serde_json::Value::as_str);
+    let said = given.unwrap_or("").to_ascii_uppercase();
+    let status = token(
+        given,
+        |c| c.is_ascii_alphabetic() || c == '_',
+        "unknown status",
+    );
+    let outcome = details.get("operationOutcome").filter(|o| o.is_object());
+
+    let refused = outcome.is_some_and(has_error_issue);
+    if refused || said.contains("FAIL") {
+        let issues = outcome
+            .filter(|_| refused)
+            .map_or_else(|| "no error issue given".to_string(), summarise_issues);
         return Err(DeliveryError::Permanent {
-            status: response.status,
-            detail: summarise_outcome(response),
+            status: http_status,
+            detail: format!("{status} (traceId {}): {issues}", trace_id(Some(body)))
+                .chars()
+                .take(MAX_DETAIL_LENGTH)
+                .collect(),
         });
     }
-    Ok(())
+    // Promptly's onward integration can stay at the `INTEGRATION` stage for
+    // good, so passing validation is the point at which it is delivered.
+    if said == "VALIDATED" {
+        return Ok(Processing::Done);
+    }
+    if stage.as_str() != Some("COMPLETE") {
+        return Ok(Processing::Pending);
+    }
+    if outcome.is_none() {
+        return Err(DeliveryError::Transient(format!(
+            "Processing completed with status {status} but no OperationOutcome"
+        )));
+    }
+    Ok(Processing::Done)
 }
 
 /// Condense an `OperationOutcome` strictly to allow-listed FHIR `severity`
@@ -466,6 +614,26 @@ fn check_outcome(response: &Response) -> Result<(), DeliveryError> {
 /// Never reads `details.text`, `diagnostics`, non-`OperationOutcome` JSON, or
 /// raw response text so echoed patient payloads can never reach logs or DLQs.
 fn summarise_outcome(response: &Response) -> String {
+    let canonical = || {
+        hyper::StatusCode::from_u16(response.status)
+            .ok()
+            .and_then(|status| status.canonical_reason())
+            .map_or_else(|| format!("HTTP {}", response.status), str::to_string)
+    };
+
+    let Some(body) = response.json().filter(is_outcome) else {
+        return canonical();
+    };
+    let issues = summarise_issues(&body);
+    if issues.is_empty() {
+        format!("OperationOutcome (HTTP {})", response.status)
+    } else {
+        issues.chars().take(MAX_DETAIL_LENGTH).collect()
+    }
+}
+
+/// `severity/code` of each issue, from the allow-lists, joined by `; `.
+fn summarise_issues(outcome: &serde_json::Value) -> String {
     const SEVERITY_ALLOWLIST: [&str; 4] = ["fatal", "error", "warning", "information"];
     const CODE_ALLOWLIST: [&str; 31] = [
         "invalid",
@@ -501,21 +669,7 @@ fn summarise_outcome(response: &Response) -> String {
         "informational",
     ];
 
-    let canonical = || {
-        hyper::StatusCode::from_u16(response.status)
-            .ok()
-            .and_then(|status| status.canonical_reason())
-            .map_or_else(|| format!("HTTP {}", response.status), str::to_string)
-    };
-
-    let Some(body) = response.json() else {
-        return canonical();
-    };
-    if body.get("resourceType").and_then(serde_json::Value::as_str) != Some("OperationOutcome") {
-        return canonical();
-    }
-
-    let parts: Vec<String> = body
+    let parts: Vec<String> = outcome
         .get("issue")
         .and_then(serde_json::Value::as_array)
         .map_or_default(|issues| {
@@ -538,12 +692,7 @@ fn summarise_outcome(response: &Response) -> String {
                 .collect()
         });
 
-    let summary = if parts.is_empty() {
-        format!("OperationOutcome (HTTP {})", response.status)
-    } else {
-        parts.join("; ")
-    };
-    summary.chars().take(MAX_DETAIL_LENGTH).collect()
+    parts.join("; ")
 }
 
 /// `scheme://authority`, lower-cased and without the scheme's default port,
@@ -751,6 +900,7 @@ mod tests {
             vec![
                 reply(202, &[("Content-Location", "/fhir/r4/status/9")], ""),
                 reply(202, &[("Retry-After", "3")], ""),
+                reply(202, &[("Retry-After", "25")], ""),
                 reply(202, &[], ""),
                 reply(200, &[], &outcome("information")),
             ],
@@ -764,8 +914,8 @@ mod tests {
         );
         assert_eq!(c.transport.sent[1].method, Method::Get);
         assert!(c.transport.sent[1].body.is_none());
-        // Retry-After first, then the 5 s default interval.
-        assert_eq!(*clock.sleeps.lock().unwrap(), [3.0, 5.0]);
+        // §8.2b: a Retry-After below the interval does not shorten it.
+        assert_eq!(*clock.sleeps.lock().unwrap(), [10.0, 25.0, 10.0]);
     }
 
     #[tokio::test]
@@ -932,7 +1082,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn polling_past_the_timeout_is_transient() {
+    async fn polling_past_the_timeout_is_unconfirmed() {
         // Retry-After 50 against a 120 s timeout: waits at 0 and 50, and at
         // 100 the next wait would pass the deadline. The error is compared
         // whole, so the header's text is shown not to be in it (§8.6).
@@ -951,20 +1101,26 @@ mod tests {
         let error = c.send_bundle("{}").await.unwrap_err();
         assert_eq!(
             error,
-            DeliveryError::Transient("Processing not complete after 120s".into())
+            unconfirmed(
+                "n/a",
+                "https://promptly.example/s",
+                "Processing not complete after 120s"
+            )
         );
     }
 
     #[tokio::test]
-    async fn a_poll_that_lands_on_the_deadline_is_transient_too() {
-        // 5 s steps reach exactly 120 s, so the next request finds no time left.
+    async fn a_poll_that_lands_on_the_deadline_is_unconfirmed_too() {
+        // 10 s steps reach exactly 120 s, so the next request finds no time left.
         let mut script = vec![reply(202, &[("Content-Location", "/s")], "")];
         for _ in 0..40 {
             script.push(reply(202, &[], ""));
         }
         let (mut c, _) = client(script, key());
-        let DeliveryError::Transient(text) = c.send_bundle("{}").await.unwrap_err() else {
-            panic!("expected transient");
+        let DeliveryError::Unconfirmed { detail: text, .. } =
+            c.send_bundle("{}").await.unwrap_err()
+        else {
+            panic!("expected unconfirmed");
         };
         assert!(
             text.starts_with("Polling deadline reached before GET"),
@@ -973,12 +1129,162 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_202_without_a_location_is_transient() {
-        let (mut c, _) = client(vec![reply(202, &[], "")], key());
+    async fn a_202_without_a_status_url_is_unconfirmed() {
+        for body in ["", "{}", r#"{"statusUrl":""}"#, r#"{"statusUrl":7}"#] {
+            let (mut c, _) = client(vec![reply(202, &[], body)], key());
+            assert_eq!(
+                c.send_bundle("{}").await.unwrap_err(),
+                unconfirmed(
+                    "n/a",
+                    "n/a",
+                    "202 Accepted without a status URL (Content-Location or statusUrl)"
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    fn unconfirmed(trace_id: &str, status_url: &str, detail: &str) -> DeliveryError {
+        DeliveryError::Unconfirmed {
+            trace_id: trace_id.into(),
+            status_url: status_url.into(),
+            detail: detail.into(),
+        }
+    }
+
+    /// Promptly's status body (§8.1a).
+    fn wrapper(status: &str, stage: &str, outcome: &str) -> String {
+        format!(
+            r#"{{"traceId":"12345","status":"{status}","message":"NEEDLE","details":{{"currentStage":"{stage}","operationOutcome":{outcome}}}}}"#
+        )
+    }
+
+    /// A `202` in Promptly's form: no header, the URL in the body.
+    fn accepted() -> Result<Response, TransportError> {
+        reply(
+            202,
+            &[],
+            r#"{"status":"Accepted","traceId":"abc-123","statusUrl":"/s/1?key=k"}"#,
+        )
+    }
+
+    #[tokio::test]
+    async fn after_a_202_nothing_that_goes_wrong_sends_the_bundle_again() {
+        // spec/10-senders.md §8.2a — abandoned, it would be redelivered and
+        // posted again, and Promptly takes every POST for a new referral.
+        let down = || reply(503, &[], "");
+        let cases = [
+            (vec![reply(404, &[], &outcome("error"))], "HTTP 404"),
+            (vec![reply(302, &[("Location", "/x")], "")], "HTTP 302"),
+            (vec![down(), down(), down()], "3 attempt(s): HTTP 503"),
+            (vec![reply(401, &[], "")], "HTTP 401"),
+            (vec![reply(403, &[], "")], "HTTP 403"),
+            (vec![reply(200, &[], "not json")], "valid OperationOutcome"),
+            (vec![reply(200, &[], "{}")], "OperationOutcome"),
+            (
+                vec![reply(200, &[], &wrapper("DONE", "COMPLETE", "null"))],
+                "no OperationOutcome",
+            ),
+        ];
+        for (polls, why) in cases {
+            let mut script = vec![accepted()];
+            script.extend(polls);
+            let (mut c, _) = client(script, key());
+            let error = c.send_bundle("{}").await.unwrap_err();
+            let DeliveryError::Unconfirmed {
+                trace_id,
+                status_url,
+                detail,
+            } = &error
+            else {
+                panic!("{why}: {error:?}");
+            };
+            assert_eq!(trace_id, "abc-123");
+            assert_eq!(status_url, "https://promptly.example/s/1", "no query");
+            assert!(detail.contains(why), "{detail}");
+            let posts = c.transport.sent.iter().filter(|r| r.method == Method::Post);
+            assert_eq!(posts.count(), 1, "{why}");
+        }
+    }
+
+    #[tokio::test]
+    async fn promptlys_wrapper_is_polled_until_validated_or_complete() {
+        // spec/10-senders.md §8.1a. `VALIDATED` is delivered at any stage:
+        // the `INTEGRATION` stage may never end.
+        for (status, stage, outcome) in [
+            ("VALIDATED", "INTEGRATION", "null".to_string()),
+            ("validated", "VALIDATING", "null".to_string()),
+            ("COMPLETED", "COMPLETE", outcome("information")),
+        ] {
+            let (mut c, _) = client(
+                vec![
+                    accepted(),
+                    reply(200, &[], &wrapper("PROCESSING", "VALIDATING", "null")),
+                    reply(200, &[], &wrapper(status, stage, &outcome)),
+                ],
+                key(),
+            );
+            c.send_bundle("{}").await.unwrap();
+            assert_eq!(
+                c.transport.sent[1].url,
+                "https://promptly.example/s/1?key=k"
+            );
+            assert_eq!(c.transport.sent.len(), 3, "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_in_promptlys_wrapper_is_permanent_and_carries_no_free_text() {
+        // spec/10-senders.md §8.1a, §8.6.
+        for (body, detail) in [
+            (
+                wrapper("VALIDATION_FAILED", "COMPLETE", &outcome("error")),
+                "VALIDATION_FAILED (traceId 12345): error/processing",
+            ),
+            (
+                wrapper("PROCESSING_FAILED", "INTEGRATION", "null"),
+                "PROCESSING_FAILED (traceId 12345): no error issue given",
+            ),
+            (
+                wrapper("failed for NEEDLE", "COMPLETE", "null"),
+                "unknown status (traceId 12345): no error issue given",
+            ),
+            // An error issue outranks a status that sounds like success.
+            (
+                wrapper("VALIDATED", "INTEGRATION", &outcome("fatal")),
+                "VALIDATED (traceId 12345): fatal/processing",
+            ),
+        ] {
+            let (mut c, _) = client(vec![accepted(), reply(200, &[], &body)], key());
+            assert_eq!(
+                c.send_bundle("{}").await.unwrap_err(),
+                DeliveryError::Permanent {
+                    status: 200,
+                    detail: detail.into()
+                }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_poll_refused_with_another_4xx_is_a_rejection() {
+        // spec/10-senders.md §8.2: as upstream, only a 404 leaves it unknown.
+        let (mut c, _) = client(vec![accepted(), reply(400, &[], &outcome("error"))], key());
         assert!(matches!(
             c.send_bundle("{}").await.unwrap_err(),
-            DeliveryError::Transient(_)
+            DeliveryError::Permanent { status: 400, .. }
         ));
+    }
+
+    #[test]
+    fn a_trace_id_that_is_not_shaped_like_one_is_not_repeated() {
+        // spec/10-senders.md §8.6.
+        let read = |id: &str| trace_id(Some(&serde_json::json!({ "traceId": id })));
+        assert_eq!(read("389fe482-A6_1"), "389fe482-A6_1");
+        for text in ["", "NEEDLE SURNAME", "a/b", &"x".repeat(65)] {
+            assert_eq!(read(text), "n/a", "{text}");
+        }
+        assert_eq!(trace_id(None), "n/a");
     }
 
     #[tokio::test]
@@ -996,10 +1302,11 @@ mod tests {
             let error = c.send_bundle("{}").await.unwrap_err();
             assert_eq!(
                 error,
-                DeliveryError::Permanent {
-                    status: 202,
-                    detail: "Status URL origin differs from the configured endpoint".into()
-                },
+                unconfirmed(
+                    "n/a",
+                    "n/a",
+                    "Status URL origin differs from the configured endpoint"
+                ),
                 "{location}"
             );
             assert_eq!(c.transport.sent.len(), 1, "no second request: {location}");
@@ -1151,15 +1458,16 @@ mod tests {
             sent: Vec::new(),
             script: std::collections::VecDeque::from([
                 reply(202, &[("Content-Location", "/s")], ""),
-                // Retry-After 62 pushes clock past 60s token refresh margin so next GET refreshes OAuth!
-                reply(202, &[("Retry-After", "2")], ""),
+                // A token for 61 s is refreshed 60 s early, so the wait before
+                // the next GET is enough to need a new one.
+                reply(202, &[], ""),
                 reply(200, &[], &outcome("information")),
             ]),
         };
         let mut c = FhirClient::new(ENDPOINT, auth, Settings::default(), transport, clock).unwrap();
         let err = c.send_bundle("{}").await.unwrap_err();
         assert!(
-            matches!(&err, DeliveryError::Transient(m) if m.contains("Polling deadline reached")),
+            matches!(&err, DeliveryError::Unconfirmed { detail, .. } if detail.contains("Polling deadline reached")),
             "{err:?}"
         );
     }

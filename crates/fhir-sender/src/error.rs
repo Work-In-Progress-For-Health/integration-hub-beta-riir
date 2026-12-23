@@ -26,8 +26,20 @@ pub enum DeliveryError {
         /// What was rejected. Never the credential.
         detail: String,
     },
-    /// Delivery could not be confirmed (network, `429`, `5xx`, a polling
-    /// timeout) after every attempt. Abandon: Service Bus redelivers.
+    /// Promptly did not accept the message (network, `429`, `5xx`) after every
+    /// attempt. Abandon: Service Bus redelivers.
     #[error("{0}")]
     Transient(String),
+    /// Promptly accepted the message (`202`) and its outcome is not known.
+    /// Dead-letter, never resend: Promptly takes every submission for a new
+    /// message, so a second `POST` is a second referral (`§8.2a`).
+    #[error("Accepted but unconfirmed (traceId {trace_id}, statusUrl {status_url}): {detail}")]
+    Unconfirmed {
+        /// Promptly's own identifier, for the operator who asks them.
+        trace_id: String,
+        /// Where the outcome can be read, without its query.
+        status_url: String,
+        /// Why it is not known.
+        detail: String,
+    },
 }

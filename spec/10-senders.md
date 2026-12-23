@@ -720,7 +720,8 @@ was the first time either path had met a real server.
 ## §8 FHIR sender (`fhir-sender`)
 
 Reference implementation: `Integration-Hub-Beta/senders/fhir_sender/`
-(upstream `#441`, `#442`, `#448`). Implemented by `crates/fhir-sender`. The
+(upstream `#441`, `#442`, `#448`; `#506`, `#519` and `#535` since, by which
+time it was `senders/rest_sender/`). Implemented by `crates/fhir-sender`. The
 WPAS → PROMS flow's last hop: the Bundle `xml-fhir-proms-transformer`
 produces ([`16-proms-transformer.md`](16-proms-transformer.md)) goes to
 Promptly.
@@ -735,28 +736,59 @@ The WPAS-Promptly IG's asynchronous pattern:
 
 ```
 POST  {FHIR_ENDPOINT_URL}          Content-Type: application/fhir+json
-  202 Accepted + Content-Location  (or 200 + OperationOutcome: done)
-GET   {Content-Location}           until 200 + OperationOutcome
+  202 Accepted + status URL        (or 200 + OperationOutcome: done)
+GET   {status URL}                 until processing ends
 ```
+
+§8.1a **Promptly's own form.** Its staging service departs from the IG twice
+(upstream `#506`), and both forms MUST be read:
+
+- The status URL is `statusUrl` in the `202`'s JSON body when there is no
+  `Content-Location` header.
+- The status body may be a wrapper: `status`, `traceId`, `details.currentStage`
+  and `details.operationOutcome`. In order: an `error` or `fatal` issue, or a
+  `status` containing `FAIL`, is a rejection; `status` `VALIDATED` is
+  **delivered**, whatever the stage, because the `INTEGRATION` stage that
+  follows may never end; any stage but `COMPLETE` means poll again; `COMPLETE`
+  with an `OperationOutcome` is delivered.
 
 §8.2 **Outcomes.** One class per failure, each with one Service Bus action.
 
 | Result | Class | Action |
 | --- | --- | --- |
 | `200`, or `202` then `200`, with an `OperationOutcome` having no `error`/`fatal` issue | | complete |
+| `202`, then `VALIDATED` or `COMPLETE` (§8.1a) | | complete |
 | `400`, `404`, `409`, any other `4xx` | `Permanent` | **dead-letter**, reason `PromptlyRejected` |
 | `200` with an `error` or `fatal` issue | `Permanent` | dead-letter, reason `PromptlyRejected` |
 | `401`, with OAuth2: one retry with a fresh token | | |
 | `401` otherwise, `403`, a token endpoint that rejects the client | `Authorization` | log `ALERT`, **abandon** (redrive after the credentials are fixed) |
 | `429` | | wait `Retry-After` (capped by `FHIR_MAX_RETRY_AFTER_SECONDS`), else the backoff; counts as an attempt |
 | `5xx`, network error, timeout | | exponential backoff from `FHIR_BACKOFF_SECONDS`, up to `FHIR_MAX_ATTEMPTS`; then `Transient`, **abandon** |
-| `202` without `Content-Location`; a `200` that is not an `OperationOutcome` | `Transient` | abandon |
-| polling past `FHIR_POLL_TIMEOUT_SECONDS` | `Transient` | abandon |
+| a `200` to the `POST` that is neither form of §8.1a, or says it is still processing | `Transient` | abandon |
+| **after a `202`**, any of: no status URL, or one on another origin; a poll that is `404`, `3xx`, `401`, `403`, or fails after its retries; a `200` that cannot be read; polling past `FHIR_POLL_TIMEOUT_SECONDS` | `Unconfirmed` | **dead-letter**, reason `PromptlyUnconfirmed` |
 | body is not a `Bundle` of `type=message`, or not UTF-8 | | dead-letter without a request, reason `InvalidFhirBundle` |
 
 A dead-letter description is at most 1000 characters; a detail taken from
 an `OperationOutcome` is at most 500 (`severity/code` for each issue, joined
 by `; `, allow-listed per §8.6).
+
+§8.2a **A message Promptly accepted MUST NOT be sent again.** Promptly takes
+every `POST` for a new message. Abandoning after a `202` means redelivery and a
+second `POST`: upstream sent one referral eleven times on 2026-12-08 (`#519`).
+This port was made from the version before that and would have done worse. It
+did not read `statusUrl` (§8.1a), so against Promptly's staging form **every**
+accepted message would have been abandoned and sent again until its delivery
+count ran out. Found 2026-12-23 by reading upstream; never deployed.
+
+The dead letter's description carries Promptly's `traceId` and the status URL
+without its query, so an operator can ask Promptly before redriving it.
+**Deviation from upstream:** a status URL on another origin, and a `3xx` to a
+poll, are `Unconfirmed` here and `PromptlyRejected` there. Neither says that
+Promptly refused the message, and "rejected" invites an operator to resend it.
+
+§8.2b **Polls are at least `FHIR_POLL_INTERVAL_SECONDS` apart.** Promptly asks
+for no more than one in ten seconds, so a `Retry-After` can lengthen the gap (to
+`FHIR_MAX_RETRY_AFTER_SECONDS`) and never shorten it.
 
 §8.3 **Authentication**, one mechanism per environment (`FHIR_AUTH_MODE`,
 default `api_key`):
@@ -778,7 +810,7 @@ with `FHIR_ALLOW_INSECURE_HTTP=true` (exactly that word), for local mocks.
 (b) Redirects are **never followed**: a `3xx` is a `Permanent` rejection.
 (c) The status URL (`Content-Location`, absolute, scheme-relative,
 path-absolute or relative) MUST have the endpoint's scheme and host and
-port, because the credentials are sent to it; otherwise `Permanent`
+port, because the credentials are sent to it; otherwise `Unconfirmed`
 (`Status URL origin differs from the configured endpoint`) **before** any
 request is made to it. A scheme's default port is the same origin whether
 written or not (`https://h` and `https://h:443`); refusing that spelling
@@ -794,7 +826,7 @@ the polling deadline.
 3  the body is a Bundle with type "message" (else dead-letter, MESSAGE_FAILED)
 4  deliver (§8.2): POST, then poll
 5  Complete:   messages_sent metric, MESSAGE_PROCESSED event, complete
-   Permanent:  MESSAGE_FAILED, dead-letter
+   Permanent / Unconfirmed: MESSAGE_FAILED, dead-letter
    Authorization / Transient: MESSAGE_FAILED, abandon the message and the rest of the batch
 ```
 
@@ -808,7 +840,11 @@ letter is restricted strictly to allow-listed FHIR `issue.severity` and
 `issue.code` tokens (`unknown` for unrecognised tokens), and NEVER includes
 `details.text`, `diagnostics`, non-`OperationOutcome` JSON, or raw response text.
 The `X-Progress` header of a `202` is free text too and is never recorded
-(deviation: upstream puts it in the polling timeout's message).
+(deviation: upstream puts it in the polling timeout's message). Of the wrapper
+of §8.1a, `message` is never recorded; `traceId` is, when it is 1 to 64 letters,
+digits, `-` or `_`, and `status` when it is letters and `_`. Upstream `#520` logs
+every issue's text, up to 8,000 characters; that is **not ported**, because the
+text can quote the patient. The `traceId` is how to look it up instead.
 
 §8.7 **Configuration.**
 
@@ -822,7 +858,7 @@ The `X-Progress` header of a `202` is free text too and is never recorded
 | `FHIR_MAX_ATTEMPTS` | `3` | Per request, for `429`/`5xx`/network; positive |
 | `FHIR_BACKOFF_SECONDS` | `2` | First backoff; doubles each attempt |
 | `FHIR_MAX_RETRY_AFTER_SECONDS` | `60` | Cap on a `Retry-After` wait |
-| `FHIR_POLL_INTERVAL_SECONDS` | `5` | Poll delay when none is given |
+| `FHIR_POLL_INTERVAL_SECONDS` | `10` | Shortest gap between polls (§8.2b) |
 | `FHIR_POLL_TIMEOUT_SECONDS` | `120` | Longest wait for processing to finish |
 | `FHIR_ALLOW_INSECURE_HTTP` | `false` | Local mocks only |
 | `INGRESS_QUEUE_NAME` | — | **Required** |
@@ -849,6 +885,6 @@ dispositions; and the batch stopping at an abandon but not at a dead letter.
 that arrive, a relative `Content-Location` resolved, a `302` left unfollowed,
 and a refused connection ending `Transient`. **Not run here:** against
 Promptly, or against a TLS peer. **Known, upstream:** the IG defines no
-idempotency mechanism, so a retry after an unconfirmed `POST`, or after a
-polling timeout, can resubmit a Bundle; so can redelivery after a
-completion that failed to settle.
+idempotency mechanism, so a retry after a `POST` whose answer was lost can
+resubmit a Bundle; so can redelivery after a completion that failed to settle.
+A polling timeout no longer can (§8.2a).

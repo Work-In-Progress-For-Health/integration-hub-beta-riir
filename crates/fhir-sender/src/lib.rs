@@ -23,13 +23,15 @@
 //!
 //! One queue session in, one `$process-message` delivery to Promptly out,
 //! using the WPAS-Promptly IG's asynchronous pattern: `POST` the message
-//! Bundle, expect `202` and a `Content-Location`, poll that URL until it
-//! answers `200` with an `OperationOutcome`.
+//! Bundle, expect `202` and a status URL, poll that URL until it says how
+//! processing ended.
 //!
 //! # The rules that govern it
 //!
 //! - **A message is completed only when Promptly reported a non-error
 //!   `OperationOutcome`** (`§8.1`, `spec/10-senders.md` §1.1).
+//! - **A message Promptly accepted is never sent again** (`§8.2a`): it takes
+//!   every `POST` for a new message.
 //! - **Credentials are never sent anywhere but the configured origin**
 //!   (`§8.4`): redirects are not followed and the status URL must share the
 //!   endpoint's scheme and host.
@@ -39,7 +41,7 @@
 //! | Module | Owns |
 //! | --- | --- |
 //! | [`config`] | the environment (`§8.7`) |
-//! | [`error`] | the three failure classes (`§8.2`) |
+//! | [`error`] | the four failure classes (`§8.2`) |
 //! | [`http`] | one request, over plain TCP or TLS, behind a trait |
 //! | [`auth`] | API key and OAuth2 client credentials (`§8.3`) |
 //! | [`client`] | the `POST`, the poll and the retry policy (`§8.2`, `§8.4`) |
