@@ -54,11 +54,15 @@ for the broker to answer an attach or a detach. Measured on the emulator on
 answered nothing more, and an open was still waiting after four minutes. A
 connection that dies without a reset looks the same. The receive loop would stop
 there, behind a green health check, and no counter of failures (§5.1.5a) would
-ever move. An open is therefore given five times the timeout of one attempt (300
-seconds by default, more than an idle session accept takes with all its
-retries), and a close 10 seconds. Reaching either limit is reported as a **closed
-connection**, which is rebuilt before the next attempt. A sender MUST be kept as
-long as its connection. Tests:
+ever move. An open is therefore given **120 seconds** and a close 10. Reaching
+either limit is reported as a **closed connection**, which is rebuilt before the
+next attempt. A sender MUST be kept as long as its connection.
+
+The open limit MUST be well above 65 seconds and MUST NOT follow the caller's own
+timeout. Asked for the next session of an idle queue, the broker takes 65 seconds
+to answer `com.microsoft:timeout` whether the client's timeout is 5 seconds or 60
+(measured the same day), and that is an ordinary answer (§5.1.5a). A first version
+allowed BusWatch 25 seconds, and its emulator tests refused it. Tests:
 `a_broker_that_never_answers_is_a_closed_connection_not_a_wait`,
 `a_connection_that_will_not_close_a_receiver_is_rebuilt_before_the_next`, and on a
 broker `a_connection_that_stops_answering_is_noticed_and_rebuilt`.

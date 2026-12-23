@@ -104,16 +104,13 @@ pub const BATCH_LINGER: Duration = Duration::from_millis(500);
 /// It is a courtesy to the broker, so it is not worth waiting long for.
 const CLOSE_LIMIT: Duration = Duration::from_secs(10);
 
-/// How long opening a link may take: five times the timeout of one attempt.
+/// How long opening a link may take.
 ///
-/// The SDK makes at most four attempts, and accepting a session may use a whole
-/// timeout for each on an idle queue, so this is reached only when nobody is
-/// answering (`spec/03-message-bus.md` §1.4c).
-fn open_limit(try_timeout: Option<Duration>) -> Duration {
-    try_timeout
-        .and_then(|each| each.checked_mul(5))
-        .unwrap_or(Duration::from_secs(300))
-}
+/// Not derived from the caller's own timeout. Asked for the next session of an
+/// idle queue, the broker takes 65 seconds to say that there is none, whatever
+/// the client's timeout is, and that is an ordinary answer
+/// (`spec/03-message-bus.md` §1.4c). This is well beyond it.
+const OPEN_LIMIT: Duration = Duration::from_secs(120);
 
 /// Wait for the broker's answer to an open or a close, up to `limit`.
 ///
@@ -191,7 +188,6 @@ impl BusInner {
             return Err(BusError::NotConfigured);
         };
 
-        let limit = open_limit(try_timeout);
         let client = if endpoint.is_plaintext() {
             // The local emulator only. See spec/03-message-bus.md §8.1.1.
             tracing::warn!(
@@ -199,14 +195,14 @@ impl BusInner {
                 "connecting over PLAINTEXT AMQP; this must only ever be the local emulator"
             );
             answered(
-                limit,
+                OPEN_LIMIT,
                 azservicebus::client::service_bus_client::WithCustomRetryPolicy::<BasicRetryPolicy>::unsecured()
                     .new_from_connection_string(connection_string, options),
             )
             .await
         } else {
             answered(
-                limit,
+                OPEN_LIMIT,
                 ServiceBusClient::new_from_connection_string(connection_string, options),
             )
             .await
@@ -236,11 +232,6 @@ impl BusInner {
         }
     }
 
-    /// How long opening a link may take on this connection.
-    fn open_limit(&self) -> Duration {
-        open_limit(self.try_timeout)
-    }
-
     /// Create a sender for `entity` on the current client.
     async fn create_sender(&self, entity: &str) -> Result<SenderLink, BusError> {
         if self.closed.load(Ordering::SeqCst) {
@@ -249,7 +240,7 @@ impl BusInner {
         let mut guard = self.client.lock().await;
         let connection = guard.as_mut().ok_or_else(|| self.closed_error())?;
         let sender = answered(
-            self.open_limit(),
+            OPEN_LIMIT,
             connection
                 .client
                 .create_sender(entity, ServiceBusSenderOptions::default()),
@@ -420,7 +411,7 @@ impl LiveBus {
             .ok_or_else(|| self.inner.closed_error())?
             .client;
         let receiver = answered(
-            self.inner.open_limit(),
+            OPEN_LIMIT,
             client.create_receiver_for_queue(queue, ServiceBusReceiverOptions::default()),
         )
         .await
@@ -455,7 +446,7 @@ impl LiveBus {
             .ok_or_else(|| self.inner.closed_error())?
             .client;
         let receiver = answered(
-            self.inner.open_limit(),
+            OPEN_LIMIT,
             client.accept_session_for_queue(
                 queue,
                 session,
@@ -520,7 +511,7 @@ impl LiveBus {
             .ok_or_else(|| self.inner.closed_error())?
             .client;
         let receiver = answered(
-            self.inner.open_limit(),
+            OPEN_LIMIT,
             client
                 .accept_next_session_for_queue(queue, ServiceBusSessionReceiverOptions::default()),
         )
@@ -555,7 +546,7 @@ impl LiveBus {
             .ok_or_else(|| self.inner.closed_error())?
             .client;
         let receiver = answered(
-            self.inner.open_limit(),
+            OPEN_LIMIT,
             client.accept_next_session_for_subscription(
                 topic,
                 subscription,
@@ -593,7 +584,7 @@ impl LiveBus {
             .ok_or_else(|| self.inner.closed_error())?
             .client;
         let receiver = answered(
-            self.inner.open_limit(),
+            OPEN_LIMIT,
             client.create_receiver_for_subscription(
                 topic,
                 subscription,
@@ -631,7 +622,7 @@ impl LiveBus {
             .ok_or_else(|| self.inner.closed_error())?
             .client;
         let receiver = answered(
-            self.inner.open_limit(),
+            OPEN_LIMIT,
             client.accept_session_for_subscription(
                 topic,
                 subscription,
@@ -1583,8 +1574,8 @@ mod tests {
     async fn a_broker_that_never_answers_is_a_closed_connection_not_a_wait() {
         // spec/03-message-bus.md §1.4c.
         let never = std::future::pending::<Result<(), BusError>>();
-        let reason = answered(open_limit(None), never).await.unwrap_err();
-        assert!(reason.contains("300 seconds"), "{reason}");
+        let reason = answered(OPEN_LIMIT, never).await.unwrap_err();
+        assert!(reason.contains("120 seconds"), "{reason}");
         let error = BusError::Connect {
             namespace: "n".into(),
             reason,
@@ -1602,16 +1593,6 @@ mod tests {
             answered(CLOSE_LIMIT, async { Ok::<_, String>(7) }).await,
             Ok(7)
         );
-    }
-
-    #[test]
-    fn the_open_limit_follows_the_timeout_of_one_attempt() {
-        assert_eq!(open_limit(None), Duration::from_secs(300));
-        assert_eq!(
-            open_limit(Some(Duration::from_secs(2))),
-            Duration::from_secs(10)
-        );
-        assert_eq!(open_limit(Some(Duration::MAX)), Duration::from_secs(300));
     }
 
     #[test]

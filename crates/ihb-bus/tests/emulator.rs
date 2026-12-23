@@ -465,11 +465,7 @@ async fn a_connection_that_stops_answering_is_noticed_and_rebuilt() {
     // spec/03-message-bus.md §1.4c — dropping a sender leaves the connection
     // answering nothing, which is the one way a test can cause it.
     let _turn = PLAIN_QUEUE_LOCK.lock().await;
-    require_emulator();
-    let endpoint = Endpoint::from_config(Some(EMULATOR), None).unwrap();
-    let bus = LiveBus::connect_within(&endpoint, Some(Duration::from_secs(1)))
-        .await
-        .unwrap();
+    let bus = bus().await;
     drop(bus.sender(PLAIN_QUEUE).await.unwrap());
 
     // If a later SDK recovers from the drop by itself, there is nothing to

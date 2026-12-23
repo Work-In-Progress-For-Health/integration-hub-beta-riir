@@ -395,7 +395,7 @@ async fn a_statement_at_the_parameter_limit_is_accepted_and_one_past_it_is_not()
         (ihb_sql::MAX_PARAMETERS, true),
         (ihb_sql::MAX_PARAMETERS + 1, false),
     ] {
-        let mut sql = connection();
+        let mut sql = prepared().await;
         let mut client = sql.take().await.unwrap();
         let placeholders: Vec<String> = (1..=count).map(|n| format!("@P{n}")).collect();
         let statement = format!("SELECT 1 WHERE 1 IN ({})", placeholders.join(", "));

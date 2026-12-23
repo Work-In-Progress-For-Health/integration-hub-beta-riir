@@ -100,6 +100,13 @@ broker has already handed over
 acceptance can leave the session locked — a developer tool must not be able
 to block the service it is watching.
 
+§3.3.3 **Known limit: an idle session queue still takes about 65 seconds.** The
+broker decides how long to look for a session, and no client timeout shortens it
+(measured on the emulator on 2026-12-23,
+[`03-message-bus.md`](03-message-bus.md) §1.4c). §3.3.1's short timeout applies to
+receiving and to the last pass of a clear, not to asking for the next session. The
+cancellation that would shorten it is the one §3.3.2 forbids.
+
 §3.4 A clear operation produces a one-shot feedback message, consumed by the
 next render and then discarded — a flash message.
 
