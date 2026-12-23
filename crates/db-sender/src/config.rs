@@ -2,7 +2,7 @@
 //!
 //! Implements `spec/10-senders.md` §7.6. Upstream: `db_sender/app_config.py`.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 
 use ihb_config::{ConfigErrors, Reader, Secret, yes_or_no};
 
@@ -299,8 +299,13 @@ impl AppConfig {
         };
 
         let identity = procedure_type.identity_defaults();
-        let health_host = reader.string_or("HEALTH_CHECK_HOST", ihb_health::DEFAULT_HOST);
         let health_port: Option<u16> = reader.optional_positive_integer("HEALTH_CHECK_PORT");
+        let health_check = ihb_config::socket_address(
+            &mut reader,
+            "HEALTH_CHECK_HOST",
+            ihb_health::DEFAULT_HOST,
+            health_port.unwrap_or(ihb_health::DEFAULT_PORT),
+        );
         // `or 0` upstream: zero and unset both mean the default.
         let priority: u32 = reader.integer_or("DEFAULT_IS_PRIORITY", 0);
 
@@ -317,12 +322,7 @@ impl AppConfig {
             microservice_id: reader.string_or("MICROSERVICE_ID", identity.1),
             health_board: reader.string_or("HEALTH_BOARD", "SHARED"),
             peer_service: reader.string_or("PEER_SERVICE", identity.2),
-            health_check: SocketAddr::new(
-                health_host
-                    .parse::<IpAddr>()
-                    .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-                health_port.unwrap_or(ihb_health::DEFAULT_PORT),
-            ),
+            health_check,
             default_is_priority: priority != 0,
             // Fails at startup on garbage rather than falling back, as
             // `spec/02-configuration.md` §5.1 does for the transformers.

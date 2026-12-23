@@ -114,7 +114,7 @@ fn phw_reports_the_timestamp_it_normalised() {
     assert!(
         outcome
             .summary
-            .contains("DateTime transformed from 2025-05-05 23:23:28 to 20250505232328"),
+            .contains("DateTime transformed (MSH-7.1 changed)"),
         "{}",
         outcome.summary
     );

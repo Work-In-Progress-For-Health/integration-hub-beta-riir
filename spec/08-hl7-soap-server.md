@@ -25,7 +25,8 @@ explicit `Content-Length`.
 including Azure Container Apps ingress, forward it that way. The path and
 query MUST be extracted with a URL parse, not by splitting on `?`.
 
-§1.3 `HOST` and `HEALTH_CHECK_HOST` are IP addresses; any other value stops
+§1.3 `HOST` and `HEALTH_CHECK_HOST` are an IP address or `localhost`
+([`02`](02-configuration.md) §2.2); any other value stops
 startup, as [`07-hl7-server.md`](07-hl7-server.md) §2.1a says and for its
 reason. Test: `a_host_that_is_not_an_address_is_a_startup_failure`
 (`src/config.rs`).

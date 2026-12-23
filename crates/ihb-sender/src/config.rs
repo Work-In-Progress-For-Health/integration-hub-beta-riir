@@ -2,7 +2,7 @@
 //!
 //! Implements `spec/02-configuration.md` §6.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use ihb_config::{ConfigErrors, Reader, Secret};
@@ -259,8 +259,13 @@ impl Config {
             }
         }
 
-        let health_host = reader.string_or("HEALTH_CHECK_HOST", ihb_health::DEFAULT_HOST);
         let health_port: Option<u16> = reader.optional_positive_integer("HEALTH_CHECK_PORT");
+        let health_check = ihb_config::socket_address(
+            &mut reader,
+            "HEALTH_CHECK_HOST",
+            ihb_health::DEFAULT_HOST,
+            health_port.unwrap_or(ihb_health::DEFAULT_PORT),
+        );
 
         let config = Self {
             workflow_id,
@@ -280,12 +285,7 @@ impl Config {
             // §2.4.3 — a configured zero is a startup failure, which
             // `optional_positive_integer` is exactly.
             max_messages_per_minute: reader.optional_positive_integer("MAX_MESSAGES_PER_MINUTE"),
-            health_check: SocketAddr::new(
-                health_host
-                    .parse::<IpAddr>()
-                    .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-                health_port.unwrap_or(ihb_health::DEFAULT_PORT),
-            ),
+            health_check,
             connection_string: reader.optional_secret("SERVICE_BUS_CONNECTION_STRING"),
             namespace: reader.optional_string("SERVICE_BUS_NAMESPACE"),
             redaction_enabled: reader.lenient_bool_or("HL7_LOG_REDACTION_ENABLED", true),

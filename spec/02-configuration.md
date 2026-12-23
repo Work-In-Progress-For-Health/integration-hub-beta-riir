@@ -111,6 +111,13 @@ it here. No upstream file sets such a value; use `true` or `false`.
 startup, at warn level naming both variables. A silent absence of the audit
 trail is the failure this default makes possible.
 
+§2.2 **`HOST` and `HEALTH_CHECK_HOST` are an IP address or `localhost`.** Any
+other value MUST stop startup, reported with every other problem (§1.4). The rule
+is one function, `ihb_config::socket_address`, which every service calls. Until
+2026-12-23 most of them bound the loopback instead: with a mistyped `0.0.0.0` a
+service started, passed its own checks and could be reached by nobody. Test:
+`a_listen_address_is_an_address_or_a_startup_failure` (`crates/ihb-config`).
+
 ---
 
 ## §3 `hl7-server`

@@ -23,7 +23,7 @@
 //!   `QUEUE_CRITICAL_THRESHOLD=fifty` as its default of 50 would look
 //!   right and be wrong.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 
 use ihb_config::{ConfigErrors, Reader, Secret};
 
@@ -464,17 +464,8 @@ impl Config {
     ///
     /// The two refusals this module's documentation names.
     pub fn read(reader: &mut Reader) -> Result<Self, ConfigErrors> {
-        let host = reader.string_or("HOST", "127.0.0.1");
         let port = reader.integer_or("PORT", 8000_u16);
-        // `spec/15-dashboard.md` §7.3a — reported, not replaced. The address
-        // returned here is never used: `finish` refuses.
-        let host = match host.as_str() {
-            "localhost" => IpAddr::V4(Ipv4Addr::LOCALHOST),
-            text => text.parse().unwrap_or_else(|_| {
-                reader.invalid("HOST", "an IP address", text.to_string());
-                IpAddr::V4(Ipv4Addr::LOCALHOST)
-            }),
-        };
+        let listen = ihb_config::socket_address(reader, "HOST", "127.0.0.1", port);
 
         let tenant_id = reader.optional_string("AZURE_TENANT_ID");
         let client_id = reader.optional_string("AZURE_CLIENT_ID");
@@ -552,7 +543,7 @@ impl Config {
             .then(|| std::time::Duration::from_secs(evaluation_seconds));
 
         let config = Self {
-            listen: SocketAddr::new(host, port),
+            listen,
             auth,
             azure: AzureTargets {
                 subscription_id: reader.optional_string("AZURE_SUBSCRIPTION_ID"),

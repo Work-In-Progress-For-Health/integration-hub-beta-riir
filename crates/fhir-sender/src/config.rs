@@ -2,7 +2,7 @@
 //!
 //! Implements `spec/10-senders.md` §8.7. Upstream: `fhir_sender/app_config.py`.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use ihb_config::{ConfigErrors, Reader, Secret};
@@ -201,8 +201,13 @@ impl AppConfig {
             allow_insecure_http,
         };
 
-        let health_host = reader.string_or("HEALTH_CHECK_HOST", ihb_health::DEFAULT_HOST);
         let health_port: Option<u16> = reader.optional_positive_integer("HEALTH_CHECK_PORT");
+        let health_check = ihb_config::socket_address(
+            &mut reader,
+            "HEALTH_CHECK_HOST",
+            ihb_health::DEFAULT_HOST,
+            health_port.unwrap_or(ihb_health::DEFAULT_PORT),
+        );
 
         let config = Self {
             connection_string: reader.optional_secret("SERVICE_BUS_CONNECTION_STRING"),
@@ -219,12 +224,7 @@ impl AppConfig {
             microservice_id: reader.required_string("MICROSERVICE_ID"),
             health_board: reader.required_string("HEALTH_BOARD"),
             peer_service: reader.required_string("PEER_SERVICE"),
-            health_check: SocketAddr::new(
-                health_host
-                    .parse::<IpAddr>()
-                    .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-                health_port.unwrap_or(ihb_health::DEFAULT_PORT),
-            ),
+            health_check,
         };
 
         reader.finish_with(config)

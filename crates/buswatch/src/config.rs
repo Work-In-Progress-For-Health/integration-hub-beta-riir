@@ -4,7 +4,7 @@
 //! `spec/14-buswatch.md` §2.
 
 use std::collections::BTreeSet;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 
 use ihb_config::{ConfigErrors, Reader, Secret};
 
@@ -86,20 +86,11 @@ impl Config {
 
     /// The shared body of the two constructors.
     fn read(mut reader: Reader) -> Result<Self, ConfigErrors> {
-        let host = reader.string_or("HOST", "127.0.0.1");
         let port = reader.integer_or("PORT", 8000_u16);
-        // §2.4 — reported, not replaced. The address returned here is never
-        // used: `finish` refuses.
-        let host = match host.as_str() {
-            "localhost" => IpAddr::V4(Ipv4Addr::LOCALHOST),
-            text => text.parse().unwrap_or_else(|_| {
-                reader.invalid("HOST", "an IP address", text.to_string());
-                IpAddr::V4(Ipv4Addr::LOCALHOST)
-            }),
-        };
+        let listen = ihb_config::socket_address(&mut reader, "HOST", "127.0.0.1", port);
 
         let config = Self {
-            listen: SocketAddr::new(host, port),
+            listen,
             // §2 — `SERVICEBUS_`, without the underscore the rest of the
             // estate uses. Preserved so an existing `buswatch.env` keeps
             // working; renaming it would be tidier and would break a file

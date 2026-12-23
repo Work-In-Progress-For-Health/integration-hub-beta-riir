@@ -2,7 +2,7 @@
 //!
 //! Implements `spec/02-configuration.md` §5.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 
 use ihb_config::{ConfigErrors, Reader, Secret};
 
@@ -164,8 +164,13 @@ impl Config {
         let ingress = read_ingress(reader);
         let egress = read_egress(reader);
 
-        let health_host = reader.string_or("HEALTH_CHECK_HOST", ihb_health::DEFAULT_HOST);
         let health_port: Option<u16> = reader.optional_positive_integer("HEALTH_CHECK_PORT");
+        let health_check = ihb_config::socket_address(
+            reader,
+            "HEALTH_CHECK_HOST",
+            ihb_health::DEFAULT_HOST,
+            health_port.unwrap_or(ihb_health::DEFAULT_PORT),
+        );
 
         Self {
             workflow_id,
@@ -182,12 +187,7 @@ impl Config {
             // on the rewrite. `integer_or` implements §1.6, which is
             // exactly that rule.
             max_batch_size: reader.integer_or("MAX_BATCH_SIZE", DEFAULT_MAX_BATCH_SIZE),
-            health_check: SocketAddr::new(
-                health_host
-                    .parse::<IpAddr>()
-                    .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-                health_port.unwrap_or(ihb_health::DEFAULT_PORT),
-            ),
+            health_check,
             connection_string: reader.optional_secret("SERVICE_BUS_CONNECTION_STRING"),
             namespace: reader.optional_string("SERVICE_BUS_NAMESPACE"),
             redaction_enabled: reader.lenient_bool_or("HL7_LOG_REDACTION_ENABLED", true),

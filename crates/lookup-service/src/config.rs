@@ -199,13 +199,8 @@ impl Config {
         let environment = reader
             .string_or("ENVIRONMENT", DEFAULT_ENVIRONMENT)
             .to_uppercase();
-        let host = reader.string_or("HOST", "0.0.0.0");
         let port = reader.integer_or("PORT", DEFAULT_PORT);
-        let ip = host.parse::<IpAddr>().unwrap_or_else(|_| {
-            reader.invalid("HOST", "an IP address", host.clone());
-            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-        });
-        let listen = SocketAddr::new(ip, port);
+        let listen = ihb_config::socket_address(reader, "HOST", "0.0.0.0", port);
         let cosmos_endpoint = reader.optional_string("COSMOS_ENDPOINT");
         let cosmos_key = reader.optional_secret("COSMOS_KEY");
         let cosmos_disable_ssl_verify = reader.lenient_bool_or("COSMOS_DISABLE_SSL_VERIFY", false);

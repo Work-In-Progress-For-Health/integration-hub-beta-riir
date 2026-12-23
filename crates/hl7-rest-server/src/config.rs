@@ -11,7 +11,7 @@
 //! with the same functions and supplies its own listener settings, so the
 //! two services cannot drift apart on, say, what `WRRS_QUEUE_NAME` means.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use ihb_config::{ConfigErrors, Reader, Secret};
@@ -263,15 +263,6 @@ fn read_egress(reader: &mut Reader) -> Egress {
     }
 }
 
-/// `HOST`/`PORT` as a socket address.
-#[must_use]
-pub fn socket_addr(host: &str, port: u16) -> SocketAddr {
-    let ip = host
-        .parse::<IpAddr>()
-        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
-    SocketAddr::new(ip, port)
-}
-
 /// `TLS_CERT_FILE` and `TLS_KEY_FILE` — both, or neither
 /// (`spec/02-configuration.md` §4.1).
 pub fn read_tls(reader: &mut Reader) -> Option<Tls> {
@@ -384,13 +375,12 @@ impl Config {
         let identity = Identity::read(&mut reader);
         let settings = Hl7Settings::read(&mut reader);
 
-        let host = reader.string_or("HOST", "0.0.0.0");
         let port = reader.integer_or("PORT", DEFAULT_PORT);
 
         let config = Self {
             identity,
             settings,
-            listen: socket_addr(&host, port),
+            listen: ihb_config::socket_address(&mut reader, "HOST", "0.0.0.0", port),
             environment: reader.string_or("ENVIRONMENT", "DEV").to_uppercase(),
             max_message_size: read_size_limit(&mut reader, "MAX_MESSAGE_SIZE_BYTES"),
         };

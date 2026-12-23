@@ -13,7 +13,7 @@ use std::net::SocketAddr;
 
 use ihb_config::{ConfigErrors, Reader, Secret};
 
-use crate::config::{DEFAULT_PORT, socket_addr};
+use crate::config::DEFAULT_PORT;
 
 /// Everything the topic receiver needs to start.
 ///
@@ -73,15 +73,15 @@ impl TopicConfig {
 
     /// The shared body of the two constructors.
     fn read(mut reader: Reader) -> Result<Self, ConfigErrors> {
-        let host = reader.string_or("HOST", "127.0.0.1");
         let port = reader.integer_or("PORT", DEFAULT_PORT);
-        let health_host = reader.string_or("HEALTH_CHECK_HOST", ihb_health::DEFAULT_HOST);
         let health_port: Option<u16> = reader.optional_positive_integer("HEALTH_CHECK_PORT");
 
         let config = Self {
-            listen: socket_addr(&host, port),
-            health_check: socket_addr(
-                &health_host,
+            listen: ihb_config::socket_address(&mut reader, "HOST", "127.0.0.1", port),
+            health_check: ihb_config::socket_address(
+                &mut reader,
+                "HEALTH_CHECK_HOST",
+                ihb_health::DEFAULT_HOST,
                 health_port.unwrap_or(ihb_health::DEFAULT_PORT),
             ),
             egress_topic_name: reader.optional_string("EGRESS_TOPIC_NAME"),

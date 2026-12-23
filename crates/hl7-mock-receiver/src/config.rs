@@ -7,7 +7,7 @@
 //! every problem is reported at once (`spec/02-configuration.md` §1.4)
 //! rather than one per restart, and blank is absent uniformly (§1.1).
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 
 use ihb_config::{ConfigErrors, Reader, Secret};
 
@@ -34,8 +34,8 @@ pub const DEFAULT_PORT: u16 = 2576;
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Where the MLLP listener binds (`HOST`, default `127.0.0.1`, and
-    /// `PORT`, default [`DEFAULT_PORT`]). An unparseable `HOST` falls back
-    /// to loopback rather than failing (a hostname is not resolved).
+    /// `PORT`, default [`DEFAULT_PORT`]). A `HOST` that is
+    /// not an address stops startup (`spec/02-configuration.md` §2.2).
     pub listen: SocketAddr,
     /// Where the health check binds (`HEALTH_CHECK_HOST`/`HEALTH_CHECK_PORT`),
     /// kept separate from [`Self::listen`] so a probe never touches MLLP.
@@ -87,17 +87,17 @@ impl Config {
 
     /// The shared body of the two constructors.
     fn read(mut reader: Reader) -> Result<Self, ConfigErrors> {
-        let host = reader.string_or("HOST", "127.0.0.1");
         let port = reader.integer_or("PORT", DEFAULT_PORT);
         let egress_queue_name = reader.required_string("EGRESS_QUEUE_NAME");
 
-        let health_host = reader.string_or("HEALTH_CHECK_HOST", ihb_health::DEFAULT_HOST);
         let health_port: Option<u16> = reader.optional_positive_integer("HEALTH_CHECK_PORT");
 
         let config = Self {
-            listen: socket_addr(&host, port),
-            health_check: socket_addr(
-                &health_host,
+            listen: ihb_config::socket_address(&mut reader, "HOST", "127.0.0.1", port),
+            health_check: ihb_config::socket_address(
+                &mut reader,
+                "HEALTH_CHECK_HOST",
+                ihb_health::DEFAULT_HOST,
                 health_port.unwrap_or(ihb_health::DEFAULT_PORT),
             ),
             egress_queue_name,
@@ -124,18 +124,6 @@ impl Config {
     pub const fn has_broker(&self) -> bool {
         self.connection_string.is_some() || self.namespace.is_some()
     }
-}
-
-/// `HOST`/`PORT` as a socket address.
-///
-/// A `HOST` that is not an IP literal (a hostname) becomes loopback rather
-/// than an error: the mock is a developer tool, and refusing to start over
-/// a bind address would be a worse failure than binding locally.
-pub(crate) fn socket_addr(host: &str, port: u16) -> SocketAddr {
-    let ip = host
-        .parse::<IpAddr>()
-        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
-    SocketAddr::new(ip, port)
 }
 
 #[cfg(test)]

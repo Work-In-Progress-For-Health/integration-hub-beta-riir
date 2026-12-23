@@ -88,8 +88,7 @@ struct Config {
 /// # Errors
 ///
 /// Every unusable variable, together, so one deployment attempt surfaces
-/// all of them. An unparseable `HEALTH_CHECK_HOST` is not one of them: it
-/// falls back to loopback rather than failing.
+/// all of them.
 fn config() -> Result<Config, ihb_config::ConfigErrors> {
     config_from(Reader::from_env())
 }
@@ -104,8 +103,13 @@ fn config_from(mut reader: Reader) -> Result<Config, ihb_config::ConfigErrors> {
         .optional_positive_integer::<u32>("MAX_BATCH_SIZE")
         .unwrap_or(100);
 
-    let health_host = reader.string_or("HEALTH_CHECK_HOST", ihb_health::DEFAULT_HOST);
     let health_port: Option<u16> = reader.optional_positive_integer("HEALTH_CHECK_PORT");
+    let health_check = ihb_config::socket_address(
+        &mut reader,
+        "HEALTH_CHECK_HOST",
+        ihb_health::DEFAULT_HOST,
+        health_port.unwrap_or(ihb_health::DEFAULT_PORT),
+    );
 
     let connection_string = reader.optional_secret("SERVICE_BUS_CONNECTION_STRING");
     let namespace = reader.optional_string("SERVICE_BUS_NAMESPACE");
@@ -134,12 +138,7 @@ fn config_from(mut reader: Reader) -> Result<Config, ihb_config::ConfigErrors> {
         microservice_id,
         health_board,
         peer_service,
-        health_check: std::net::SocketAddr::new(
-            health_host
-                .parse()
-                .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
-            health_port.unwrap_or(ihb_health::DEFAULT_PORT),
-        ),
+        health_check,
         endpoint,
         redaction_enabled,
         sql,

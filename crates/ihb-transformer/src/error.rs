@@ -10,10 +10,9 @@
 /// logged with the field it failed on, and the fields a transformer touches
 /// are names, addresses and dates of birth.
 ///
-/// The one deliberate exception is [`TransformError::Datetime`], whose
-/// message is normative: `spec/09-transformers.md` §5.6 gives the exact
-/// text, quoting the offending value, and the source systems' support teams
-/// match on it. A timestamp is not patient-identifying.
+/// [`TransformError::Datetime`] carries normative text
+/// (`spec/09-transformers.md` §3.4, §5.6) that names the field, never the
+/// value: the same mapper reads a date of birth.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum TransformError {
     /// A field could not be read or written.
@@ -102,7 +101,7 @@ mod tests {
     fn the_datetime_message_is_carried_verbatim() {
         // spec/09-transformers.md §5.6 — normative text, matched on by the
         // source systems' support teams.
-        let text = "Invalid datetime format after timezone removal: 'x'. \
+        let text = "Invalid datetime format after timezone removal in PID-7.1. \
                     Expected format: YYYYMMDD (8 digits) or YYYYMMDDHHMMSS (14 digits)";
 
         assert_eq!(TransformError::Datetime(text.to_string()).to_string(), text);

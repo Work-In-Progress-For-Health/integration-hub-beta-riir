@@ -192,6 +192,49 @@ pub fn yes_or_no(reader: &mut Reader, name: &str, default: bool) -> bool {
     }
 }
 
+/// The address to listen on: the host in the variable `name`, and `port`.
+///
+/// The host is an IP address or `localhost`. Anything else is recorded as a
+/// problem, so `finish` refuses to start the service (`spec/02-configuration.md`
+/// §2.2). Falling back to the loopback, as most services did, turned a
+/// mistyped `0.0.0.0` into a service that ran and could be reached by nobody.
+///
+/// An address is returned for a bad host too, so the rest of the configuration
+/// is still read and its problems reported with this one.
+///
+/// # Examples
+///
+/// ```
+/// use ihb_config::{Reader, socket_address};
+///
+/// let mut reader = Reader::from_pairs([("HOST", "0.0.0.0")]);
+/// let listen = socket_address(&mut reader, "HOST", "127.0.0.1", 8080);
+/// assert_eq!(listen.to_string(), "0.0.0.0:8080");
+/// assert!(reader.finish().is_ok());
+///
+/// let mut reader = Reader::from_pairs([("HOST", "0.0.0.0.")]);
+/// socket_address(&mut reader, "HOST", "127.0.0.1", 8080);
+/// assert!(reader.finish().is_err());
+/// ```
+pub fn socket_address(
+    reader: &mut Reader,
+    name: &str,
+    default_host: &str,
+    port: u16,
+) -> std::net::SocketAddr {
+    let loopback = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+    let host = reader.string_or(name, default_host);
+    let ip = if host == "localhost" {
+        loopback
+    } else {
+        host.parse().unwrap_or_else(|_| {
+            reader.invalid(name, "an IP address or localhost", host.as_str());
+            loopback
+        })
+    };
+    std::net::SocketAddr::new(ip, port)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,6 +387,28 @@ mod tests {
                 error.contains("SQL_TRUST_SERVER_CERTIFICATE") && error.contains("Yes or No"),
                 "{error}"
             );
+        }
+    }
+
+    #[test]
+    fn a_listen_address_is_an_address_or_a_startup_failure() {
+        // spec/02-configuration.md §2.2.
+        for (host, expected) in [
+            ("0.0.0.0", "0.0.0.0:80"),
+            ("localhost", "127.0.0.1:80"),
+            ("::", "[::]:80"),
+            ("  ", "127.0.0.9:80"),
+        ] {
+            let mut reader = Reader::from_pairs([("HOST", host)]);
+            let address = socket_address(&mut reader, "HOST", "127.0.0.9", 80);
+            assert_eq!(address.to_string(), expected, "{host}");
+            assert!(reader.finish().is_ok(), "{host}");
+        }
+        for host in ["0.0.0.0.", "0.0.0", "hub.example", "0.0.0.0:80"] {
+            let mut reader = Reader::from_pairs([("HOST", host)]);
+            socket_address(&mut reader, "HOST", "127.0.0.1", 80);
+            let error = reader.finish().unwrap_err().to_string();
+            assert!(error.contains("HOST"), "{host}: {error}");
         }
     }
 }

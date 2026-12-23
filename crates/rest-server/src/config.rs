@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use hl7_rest_server::config::{
-    Egress, Hl7Settings, Identity, SERVICE_BUS_LIMIT, Tls, Wrrs, read_tls, socket_addr,
+    Egress, Hl7Settings, Identity, SERVICE_BUS_LIMIT, Tls, Wrrs, read_tls,
 };
 use ihb_config::{ConfigErrors, Reader};
 use ihb_validation::Flow;
@@ -173,7 +173,6 @@ impl Config {
             }
         };
 
-        let host = reader.string_or("HOST", "127.0.0.1");
         let port = reader.integer_or("PORT", DEFAULT_PORT);
 
         // A value is returned even when the pipeline could not be read, so
@@ -185,7 +184,7 @@ impl Config {
         let config = Self {
             identity,
             pipeline,
-            listen: socket_addr(&host, port),
+            listen: ihb_config::socket_address(&mut reader, "HOST", "127.0.0.1", port),
             health_check: read_health_check(&mut reader),
             environment: reader.string_or("ENVIRONMENT", "DEV").to_uppercase(),
             max_request_size: read_max_request_size(&mut reader),
@@ -206,8 +205,14 @@ impl Config {
 fn read_health_check(reader: &mut Reader) -> Option<SocketAddr> {
     let port: Option<u16> = reader.optional_positive_integer("HEALTH_CHECK_PORT");
     let configured = port.is_some() || reader.is_set("HEALTH_CHECK_HOST");
-    let host = reader.string_or("HEALTH_CHECK_HOST", ihb_health::DEFAULT_HOST);
-    configured.then(|| socket_addr(&host, port.unwrap_or(ihb_health::DEFAULT_PORT)))
+    configured.then(|| {
+        ihb_config::socket_address(
+            reader,
+            "HEALTH_CHECK_HOST",
+            ihb_health::DEFAULT_HOST,
+            port.unwrap_or(ihb_health::DEFAULT_PORT),
+        )
+    })
 }
 
 /// The `generic` pipeline's variables (`spec/02-configuration.md` §12).

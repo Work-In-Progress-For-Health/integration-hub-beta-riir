@@ -8,7 +8,7 @@
 //! between flows actually live, and reading it is the fastest way to see
 //! what a flow *is*.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 
 use ihb_config::{ConfigErrors, Reader, Secret};
 use ihb_validation::Flow;
@@ -186,7 +186,6 @@ impl Config {
         let health_board = reader.required_string("HEALTH_BOARD");
         let peer_service = reader.required_string("PEER_SERVICE");
 
-        let host = reader.string_or("HOST", "127.0.0.1");
         let port = reader.integer_or("PORT", DEFAULT_PORT);
 
         let egress = read_egress(&mut reader);
@@ -201,7 +200,7 @@ impl Config {
             microservice_id,
             health_board,
             peer_service,
-            listen: socket_addr(&mut reader, "HOST", &host, port),
+            listen: ihb_config::socket_address(&mut reader, "HOST", "127.0.0.1", port),
             health_check: read_health_check(&mut reader),
             egress,
             egress_session_id,
@@ -236,21 +235,6 @@ impl Config {
     }
 }
 
-/// `HOST`/`PORT`, or their health-check pair, as a socket address.
-///
-/// A host that is not an IP address is a startup failure. It used to bind the
-/// loopback, so a mistyped `0.0.0.0` gave a service that started, passed its
-/// own checks and could be reached by nobody. The address returned for a bad
-/// one is only there so the rest of the configuration is read and its problems
-/// reported too; `finish` refuses regardless.
-fn socket_addr(reader: &mut Reader, name: &str, host: &str, port: u16) -> SocketAddr {
-    let ip = host.parse::<IpAddr>().unwrap_or_else(|_| {
-        reader.invalid(name, "an IP address", host);
-        IpAddr::V4(Ipv4Addr::LOCALHOST)
-    });
-    SocketAddr::new(ip, port)
-}
-
 /// `HEALTH_CHECK_HOST`/`HEALTH_CHECK_PORT`.
 ///
 /// Always yields an address. `spec/05-health-check.md` §2.1 is explicit
@@ -261,11 +245,10 @@ fn socket_addr(reader: &mut Reader, name: &str, host: &str, port: u16) -> Socket
 /// rather than a lighter configuration.
 fn read_health_check(reader: &mut Reader) -> SocketAddr {
     let port: Option<u16> = reader.optional_positive_integer("HEALTH_CHECK_PORT");
-    let host = reader.string_or("HEALTH_CHECK_HOST", ihb_health::DEFAULT_HOST);
-    socket_addr(
+    ihb_config::socket_address(
         reader,
         "HEALTH_CHECK_HOST",
-        &host,
+        ihb_health::DEFAULT_HOST,
         port.unwrap_or(ihb_health::DEFAULT_PORT),
     )
 }
@@ -426,11 +409,11 @@ mod tests {
     fn a_host_that_is_not_an_address_is_a_startup_failure() {
         // `spec/07-hl7-server.md` §2.1a — it used to bind the loopback.
         for name in ["HOST", "HEALTH_CHECK_HOST"] {
-            for bad in ["0.0.0.0.", "0.0.0", "hub.example", "localhost"] {
+            for bad in ["0.0.0.0.", "0.0.0", "hub.example"] {
                 let error = with(&[(name, bad)]).unwrap_err().to_string();
                 assert!(error.contains(name), "{name}={bad}: {error}");
             }
-            for good in ["0.0.0.0", "127.0.0.1", "::"] {
+            for good in ["0.0.0.0", "127.0.0.1", "::", "localhost"] {
                 assert!(with(&[(name, good)]).is_ok(), "{name}={good}");
             }
         }
