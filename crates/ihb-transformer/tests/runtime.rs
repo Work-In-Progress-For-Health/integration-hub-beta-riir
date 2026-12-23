@@ -296,8 +296,9 @@ async fn a_transformer_may_correct_an_outgoing_property() {
     assert_eq!(sent[0].properties["CorrelationId"], "minted-at-ingress");
 }
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Once;
 
 use tracing::Subscriber;
 use tracing::field::{Field, Visit};
@@ -322,8 +323,19 @@ impl Visit for EventFieldVisitor {
     }
 }
 
-#[derive(Clone, Default)]
-struct EventCapture(Arc<Mutex<Vec<CapturedEvent>>>);
+thread_local! {
+    /// What this thread has emitted, while it is capturing.
+    static CAPTURED: RefCell<Option<Vec<CapturedEvent>>> = const { RefCell::new(None) };
+}
+
+/// The process's one subscriber, which hands each event to the thread that
+/// emitted it.
+///
+/// Installed globally, not with `with_default`. `tracing` caches for the whole
+/// process whether anyone wants a callsite, so a test that reached one while no
+/// subscriber was in scope could switch it off for a test capturing at the same
+/// moment: 78 failures in 300 runs on eight threads, none on one.
+struct EventCapture;
 
 impl Subscriber for EventCapture {
     fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
@@ -337,10 +349,11 @@ impl Subscriber for EventCapture {
     fn event(&self, event: &tracing::Event<'_>) {
         let mut visitor = EventFieldVisitor::default();
         event.record(&mut visitor);
-        self.0
-            .lock()
-            .unwrap()
-            .push(CapturedEvent { fields: visitor.0 });
+        CAPTURED.with_borrow_mut(|captured| {
+            if let Some(events) = captured {
+                events.push(CapturedEvent { fields: visitor.0 });
+            }
+        });
     }
     fn enter(&self, _span: &Id) {}
     fn exit(&self, _span: &Id) {}
@@ -386,23 +399,25 @@ impl MessageSink for FailingSink {
 }
 
 fn capture_batch<T: Transformer>(transformer: T, body: &str) -> (Vec<Outcome>, Vec<CapturedEvent>) {
-    let capture = EventCapture::default();
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        tracing::subscriber::set_global_default(EventCapture).expect("the only subscriber");
+    });
+    // One thread, so every event lands in this thread's capture.
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     let bus = FakeBus::new();
     let mut rt_runner = Runtime::new(config(), transformer, bus.sender(EGRESS));
-    let outcomes = tracing::subscriber::with_default(capture.clone(), || {
-        rt.block_on(async {
-            let message = received(body, tracking()).await;
-            rt_runner
-                .process_batch(std::slice::from_ref(&message))
-                .await
-        })
+    CAPTURED.set(Some(Vec::new()));
+    let outcomes = rt.block_on(async {
+        let message = received(body, tracking()).await;
+        rt_runner
+            .process_batch(std::slice::from_ref(&message))
+            .await
     });
-    let captured = capture.0.lock().unwrap().clone();
-    (outcomes, captured)
+    (outcomes, CAPTURED.take().expect("this thread is capturing"))
 }
 
 #[test]
