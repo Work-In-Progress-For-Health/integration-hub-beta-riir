@@ -19,6 +19,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use hl7_pims_transformer::Pims;
+use hl7_pims_transformer::reference_data::{Dataset, LookupError, ReferenceData};
 use ihb_transformer::Transformer;
 
 /// The Python's captured behaviour.
@@ -76,5 +77,36 @@ fn every_audit_text_matches_the_pythons() {
         let message = ihb_validation::parse(&input).unwrap();
 
         assert_eq!(Pims.processed_audit_text(&message), expected, "{name}");
+    }
+}
+
+/// A lookup table in which every code translates to itself, so the output shows
+/// the code that was asked for.
+struct Identity;
+
+impl ReferenceData for Identity {
+    fn lookup(&self, _: Dataset, code: &str) -> Result<String, LookupError> {
+        Ok(code.to_owned())
+    }
+}
+
+#[test]
+fn every_enriched_message_asks_for_the_codes_the_python_asks_for() {
+    // spec/09-transformers.md §5.10 and §5.10.1a. The corpus above was captured
+    // before the Python had the lookup, so nothing compared these four fields,
+    // and the NHS status was asked for as `03` where the Python asks for `3`.
+    // Captured on 2026-12-23 at `3d2aaeb`, with the same table.
+    let corpus: serde_json::Value =
+        serde_json::from_str(include_str!("corpus/python-enriched.json")).unwrap();
+    let corpus = corpus.as_object().unwrap();
+    assert_eq!(corpus.len(), 5);
+
+    for (name, case) in corpus {
+        let message = ihb_validation::parse(case["input"].as_str().unwrap()).unwrap();
+        let out = Pims
+            .map_enriched(&message, &Identity)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+
+        assert_eq!(out.to_er7(), case["output"].as_str().unwrap(), "{name}");
     }
 }
