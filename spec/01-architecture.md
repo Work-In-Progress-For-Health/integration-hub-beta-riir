@@ -313,8 +313,23 @@ minutes, reset on any success.
 [`03-message-bus.md`](03-message-bus.md) §5.
 
 §6.4 Service Bus's own `MaxDeliveryCount` (10 in the local configuration)
-eventually dead-letters a message that never succeeds. Nothing in this
-workspace dead-letters explicitly.
+eventually dead-letters a message that never succeeds. With the waits of §6.3
+that takes about 36 minutes.
+
+§6.4a **A service dead-letters a message itself only when no retry can
+succeed**, so that it stops holding back the flow behind it. These do:
+
+| Service | When | Clause |
+| --- | --- | --- |
+| `hl7-sender`, `soap-sender` | the receiver answered `AR` | [`10-senders.md`](10-senders.md) §3.7.1 |
+| `db-sender` | the body or its identifiers cannot be used, or the server refused the procedure for good | [`10-senders.md`](10-senders.md) §7.2, §7.3, §7.8 |
+| `fhir-sender` | the submission was refused for good | [`10-senders.md`](10-senders.md) §8 |
+| `hl7-lims-wrrs-transformer`, `lims-trrr-mapper` | the message cannot be classified or mapped | [`09-transformers.md`](09-transformers.md) §10.5, §11.6 |
+
+Everything else abandons the message and leaves the decision to
+`MaxDeliveryCount`. The transformers of [`09-transformers.md`](09-transformers.md)
+§1 and `message-store-service` never dead-letter. This clause used to say that
+nothing in the workspace did, which stopped being true with the first `AR`.
 
 ---
 
