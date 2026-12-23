@@ -10,7 +10,7 @@
 
 use hl7_2::Message;
 use ihb_bus::metadata::Properties;
-use ihb_fields::{authority_codes, pipe_wrap, read};
+use ihb_fields::{authority_codes, date_of_death, pipe_wrap, read, reason_of_death};
 
 use crate::config::FlowRule;
 use crate::rules::resolve_structure;
@@ -64,8 +64,8 @@ pub fn flow_properties(flow: Option<FlowRule>, message: &Message) -> Properties 
                 ASSIGNING_AUTHORITIES.to_string(),
                 pipe_wrap(&authority_codes(message, 3)),
             );
-            properties.insert(DATE_DEATH.to_string(), read(message, "PID-29.1"));
-            properties.insert(REASON_DEATH.to_string(), read(message, "PID-30"));
+            properties.insert(DATE_DEATH.to_string(), date_of_death(message));
+            properties.insert(REASON_DEATH.to_string(), reason_of_death(message));
         }
         Some(FlowRule::Risp) => {
             properties.insert(MESSAGE_TYPE.to_string(), read(message, "MSH-9.2"));
@@ -96,6 +96,20 @@ mod tests {
         assert_eq!(properties[MESSAGE_TYPE], "A31");
         assert_eq!(properties[UPDATE_SOURCES], "|252|109|");
         assert_eq!(properties[ASSIGNING_AUTHORITIES], "|NHS|");
+    }
+
+    #[test]
+    fn a_death_that_is_null_or_withdrawn_is_no_death() {
+        // spec/03-message-bus.md §4.1a, upstream `#525`.
+        for (date, expected) in [("RESURREC", ""), ("\"\"", ""), (" 20241231 ", "20241231")] {
+            let message = parse(&format!(
+                "MSH|^~\\&|100|100|252|252|2024||ADT^A31^ADT_A05|M|P|2.5\rPID{}{date}|\"\"",
+                "|".repeat(29)
+            ));
+            let properties = flow_properties(Some(FlowRule::Mpi), &message);
+            assert_eq!(properties[DATE_DEATH], expected);
+            assert_eq!(properties[REASON_DEATH], "");
+        }
     }
 
     #[test]

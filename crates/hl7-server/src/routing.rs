@@ -19,7 +19,7 @@
 
 use hl7_2::Message;
 use ihb_bus::metadata::Properties;
-use ihb_fields::{authority_codes, pipe_wrap, read};
+use ihb_fields::{authority_codes, date_of_death, pipe_wrap, read, reason_of_death};
 
 /// `MSH-9.2`, the trigger event.
 pub const MESSAGE_TYPE: &str = "MessageType";
@@ -167,8 +167,8 @@ pub fn mpi_properties(message: &Message) -> Properties {
         ASSIGNING_AUTHORITIES.to_string(),
         pipe_wrap(&authority_codes(message, 3)),
     );
-    properties.insert(DATE_DEATH.to_string(), read(message, "PID-29.1"));
-    properties.insert(REASON_DEATH.to_string(), read(message, "PID-30"));
+    properties.insert(DATE_DEATH.to_string(), date_of_death(message));
+    properties.insert(REASON_DEATH.to_string(), reason_of_death(message));
 
     properties
 }
@@ -347,6 +347,26 @@ mod tests {
         let sources = &mpi_properties(&similar)[UPDATE_SOURCES];
         assert_eq!(sources, "|1084|");
         assert!(!sources.contains("|108|"));
+    }
+
+    #[test]
+    fn a_death_that_is_null_or_withdrawn_is_no_death() {
+        // spec/03-message-bus.md §4.1a, upstream `#525`: a filter testing for
+        // a value took all of these for a death.
+        for (date, reason) in [
+            ("\"\"", "\"\""),
+            ("  \"\"  ", " \"\" "),
+            ("RESURREC", ""),
+            ("  Resurrec  ", "   "),
+        ] {
+            let message = parse(&format!(
+                "MSH|^~\\&|100|100|252|252|20250505232332||ADT^A31^ADT_A05|M1|P|2.5\r{}",
+                pid(&[(1, "1"), (29, date), (30, reason)])
+            ));
+            let properties = mpi_properties(&message);
+            assert_eq!(properties[DATE_DEATH], "", "{date:?}");
+            assert_eq!(properties[REASON_DEATH], "", "{reason:?}");
+        }
     }
 
     #[test]

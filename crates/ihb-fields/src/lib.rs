@@ -173,6 +173,69 @@ pub fn source_system(message: &Message) -> String {
         .unwrap_or_default()
 }
 
+/// The `DateDeath` property: `PID-29.1`, or `""` when it says the patient is
+/// not dead.
+///
+/// `spec/03-message-bus.md` §4.1a, upstream `#525`. A subscription filter tests
+/// this property for a value, so an HL7 null (`""`, "delete this field") or
+/// MPI's `RESURREC`, a death recorded in error, read as a death.
+///
+/// # Examples
+///
+/// ```
+/// # fn main() -> Result<(), hl7_2::Error> {
+/// use ihb_fields::date_of_death;
+///
+/// let with = |value: &str| {
+///     hl7_2::parse(&format!("MSH|^~\\&|A\rPID{}{value}", "|".repeat(29)))
+/// };
+/// assert_eq!(date_of_death(&with(" 20241231 ")?), "20241231");
+/// assert_eq!(date_of_death(&with("Resurrec")?), "");
+/// assert_eq!(date_of_death(&with("\"\"")?), "");
+/// # Ok(())
+/// # }
+/// ```
+#[must_use]
+pub fn date_of_death(message: &Message) -> String {
+    let value = present(&read(message, "PID-29.1"));
+    if value.eq_ignore_ascii_case("RESURREC") {
+        String::new()
+    } else {
+        value
+    }
+}
+
+/// The `ReasonDeath` property: `PID-30`, or `""` for an HL7 null.
+///
+/// `spec/03-message-bus.md` §4.1a, upstream `#525`.
+///
+/// # Examples
+///
+/// ```
+/// # fn main() -> Result<(), hl7_2::Error> {
+/// use ihb_fields::reason_of_death;
+///
+/// let with = |value: &str| {
+///     hl7_2::parse(&format!("MSH|^~\\&|A\rPID{}{value}", "|".repeat(30)))
+/// };
+/// assert_eq!(reason_of_death(&with(" Y ")?), "Y");
+/// assert_eq!(reason_of_death(&with("\"\"")?), "");
+/// # Ok(())
+/// # }
+/// ```
+#[must_use]
+pub fn reason_of_death(message: &Message) -> String {
+    present(&read(message, "PID-30"))
+}
+
+/// `value` without surrounding white space, or `""` for an HL7 null.
+fn present(value: &str) -> String {
+    match value.trim() {
+        r#""""# => String::new(),
+        value => value.to_string(),
+    }
+}
+
 /// Every repetition of a field.
 ///
 /// The mapping tables say "every repetition" for `PID-13` in both the PIMS

@@ -176,8 +176,8 @@ MPI-outbound routing properties, added by `hl7-server` when
 | `MessageType` | `MSH-9.2` |
 | `UpdateSources` | Pipe-wrapped `PID-2` assigning authority codes |
 | `AssigningAuthorities` | Pipe-wrapped `PID-3` assigning authority codes |
-| `DateDeath` | `PID-29.1` |
-| `ReasonDeath` | `PID-30` |
+| `DateDeath` | `PID-29.1`, normalised (§4.1a) |
+| `ReasonDeath` | `PID-30`, normalised (§4.1a) |
 
 Standard routing properties, added by `hl7-server` for **every** flow except
 `mosaiq` (`build_routing_properties`, upstream `d9cc216`); `mpi` and `wds`
@@ -199,6 +199,14 @@ RISP (`hl7-rest-server`, `19-rest-servers.md` §7.2) adds `MessageType` and
 `"|" + join("|") + "|"`; an empty list renders as `""`. The leading and
 trailing pipes exist so a SQL `LIKE '%|108|%'` cannot match inside `|1088|`.
 This MUST be reproduced exactly, including the empty-list case.
+
+§4.1a **A death that is null or withdrawn is no death.** `DateDeath` and
+`ReasonDeath` are trimmed, and an HL7 null (`""`) becomes empty; so does a
+`DateDeath` of `RESURREC` in any case, which records a death entered in error.
+Subscription filters test these for a value, so before upstream `#525`
+(2026-12-17) a living patient's message could match as a death.
+`ihb_fields::date_of_death` and `reason_of_death`, used by `hl7-server` and
+`hl7-rest-server`.
 
 §4.2 **Reading metadata.** Values arrive as AMQP-typed values. A reader MUST
 decode `bytes` as UTF-8 and stringify textual, symbol, char, UUID and timestamp
