@@ -406,9 +406,11 @@ pub async fn run<S: Source, H: Handler>(
                 tracing::warn!(?ended, "the session lock renewer ended badly");
             }
         }
-        if let Err(error) = receiver.close().await {
+        // §1.4c — a connection that will not close a link will not open one.
+        let unanswered = receiver.close().await.is_err_and(|error| {
             tracing::warn!(%error, "the receiver did not close cleanly");
-        }
+            error.needs_rebuild()
+        });
 
         match end {
             End::Stopped => return Finished::Stopped,
@@ -421,7 +423,7 @@ pub async fn run<S: Source, H: Handler>(
                 if wait && !retry.wait(&entity, metrics, watcher).await {
                     return Finished::Stopped;
                 }
-                rebuild = stale;
+                rebuild = stale || unanswered;
             }
         }
     }
@@ -810,6 +812,7 @@ mod tests {
         opens: VecDeque<BusError>,
         receives: VecDeque<BusError>,
         settles: VecDeque<BusError>,
+        closes: VecDeque<BusError>,
         /// What was done to the connection, in order.
         log: Vec<&'static str>,
         /// Every open fails with this, once set.
@@ -982,8 +985,9 @@ mod tests {
 
         #[allow(clippy::unused_async_trait_impl, reason = "a fake answers at once")]
         async fn close(self) -> Result<(), BusError> {
-            self.broker.state.borrow_mut().log.push("close");
-            Ok(())
+            let mut state = self.broker.state.borrow_mut();
+            state.log.push("close");
+            state.closes.pop_front().map_or(Ok(()), Err)
         }
     }
 
@@ -1039,6 +1043,38 @@ mod tests {
     const LINK_DEAD: &str = "Local error: ExpectImmediateDetach";
     const HELD: &str = "com.microsoft:session-cannot-be-locked";
     const MISSING: &str = "Error { condition: AmqpError(NotFound), description: None }";
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_will_not_close_a_receiver_is_rebuilt_before_the_next() {
+        // spec/03-message-bus.md §1.4c.
+        for (reason, rebuilds) in [
+            ("the broker did not answer, so the connection is closed", 1),
+            ("the peer sent an unexpected detach reply", 0),
+        ] {
+            let broker = Broker::with(&["1"]);
+            broker
+                .state
+                .borrow_mut()
+                .closes
+                .push_back(BusError::Receive {
+                    entity: "in".into(),
+                    reason: reason.into(),
+                });
+            broker.stop_after(Duration::from_secs(60));
+            let mut attempts = 0;
+            let mut handler = Each::new(|_: &str| {
+                attempts += 1;
+                if attempts == 1 {
+                    Settlement::Abandon
+                } else {
+                    Settlement::Complete
+                }
+            });
+            assert_eq!(broker.run(&mut handler).await, Finished::Stopped);
+            assert_eq!(broker.state.borrow().completed, ["1"], "{reason}");
+            assert_eq!(broker.count("rebuild"), rebuilds, "{reason}");
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn an_undelivered_batch_is_retried_on_the_back_off_schedule() {

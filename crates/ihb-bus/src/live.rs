@@ -99,6 +99,50 @@ pub const SESSION_RECEIVE_WAIT: Duration = Duration::from_secs(15);
 /// is already using up, and the latency a person notices.
 pub const BATCH_LINGER: Duration = Duration::from_millis(500);
 
+/// How long closing a link or a connection may take.
+///
+/// It is a courtesy to the broker, so it is not worth waiting long for.
+const CLOSE_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long opening a link may take: five times the timeout of one attempt.
+///
+/// The SDK makes at most four attempts, and accepting a session may use a whole
+/// timeout for each on an idle queue, so this is reached only when nobody is
+/// answering (`spec/03-message-bus.md` §1.4c).
+fn open_limit(try_timeout: Option<Duration>) -> Duration {
+    try_timeout
+        .and_then(|each| each.checked_mul(5))
+        .unwrap_or(Duration::from_secs(300))
+}
+
+/// Wait for the broker's answer to an open or a close, up to `limit`.
+///
+/// The SDK puts no limit on attaching or detaching a link. On a connection that
+/// has stopped answering, it waits for ever, and the service with it
+/// (`spec/03-message-bus.md` §1.4c). The text is one that
+/// [`BusError::needs_rebuild`] recognises: a new connection is the remedy.
+///
+/// Boxed before it is wrapped. The SDK's futures are tens of kilobytes, and
+/// carrying one inside another overflowed the two-megabyte stack of a test
+/// thread, which is also what a tokio worker has.
+fn answered<T, E: std::fmt::Display>(
+    limit: Duration,
+    operation: impl Future<Output = Result<T, E>>,
+) -> impl Future<Output = Result<T, String>> {
+    let operation = Box::pin(operation);
+    async move {
+        tokio::time::timeout(limit, operation).await.map_or_else(
+            |_elapsed| {
+                Err(format!(
+                    "the broker did not answer within {} seconds, so the connection is closed",
+                    limit.as_secs()
+                ))
+            },
+            |result| result.map_err(|error| error.to_string()),
+        )
+    }
+}
+
 /// One AMQP connection, and a token that lives exactly as long as it does.
 struct Connection {
     /// The client that owns the connection.
@@ -147,22 +191,30 @@ impl BusInner {
             return Err(BusError::NotConfigured);
         };
 
+        let limit = open_limit(try_timeout);
         let client = if endpoint.is_plaintext() {
             // The local emulator only. See spec/03-message-bus.md §8.1.1.
             tracing::warn!(
                 %namespace,
                 "connecting over PLAINTEXT AMQP; this must only ever be the local emulator"
             );
-            azservicebus::client::service_bus_client::WithCustomRetryPolicy::<BasicRetryPolicy>::unsecured()
-                .new_from_connection_string(connection_string, options)
-                .await
+            answered(
+                limit,
+                azservicebus::client::service_bus_client::WithCustomRetryPolicy::<BasicRetryPolicy>::unsecured()
+                    .new_from_connection_string(connection_string, options),
+            )
+            .await
         } else {
-            ServiceBusClient::new_from_connection_string(connection_string, options).await
+            answered(
+                limit,
+                ServiceBusClient::new_from_connection_string(connection_string, options),
+            )
+            .await
         };
 
-        client.map_err(|error| BusError::Connect {
+        client.map_err(|reason| BusError::Connect {
             namespace: namespace.to_string(),
-            reason: error.to_string(),
+            reason,
         })
     }
 
@@ -184,6 +236,11 @@ impl BusInner {
         }
     }
 
+    /// How long opening a link may take on this connection.
+    fn open_limit(&self) -> Duration {
+        open_limit(self.try_timeout)
+    }
+
     /// Create a sender for `entity` on the current client.
     async fn create_sender(&self, entity: &str) -> Result<SenderLink, BusError> {
         if self.closed.load(Ordering::SeqCst) {
@@ -191,14 +248,17 @@ impl BusInner {
         }
         let mut guard = self.client.lock().await;
         let connection = guard.as_mut().ok_or_else(|| self.closed_error())?;
-        let sender = connection
-            .client
-            .create_sender(entity, ServiceBusSenderOptions::default())
-            .await
-            .map_err(|error| BusError::Connect {
-                namespace: self.namespace.clone(),
-                reason: error.to_string(),
-            })?;
+        let sender = answered(
+            self.open_limit(),
+            connection
+                .client
+                .create_sender(entity, ServiceBusSenderOptions::default()),
+        )
+        .await
+        .map_err(|reason| BusError::Connect {
+            namespace: self.namespace.clone(),
+            reason,
+        })?;
         let link = SenderLink {
             sender,
             connection: Arc::downgrade(&connection.alive),
@@ -217,7 +277,7 @@ impl BusInner {
             return Err(self.closed_error());
         }
         if let Some(old) = guard.take()
-            && let Err(error) = old.client.dispose().await
+            && let Err(error) = answered(CLOSE_LIMIT, old.client.dispose()).await
         {
             tracing::warn!(
                 namespace = %self.namespace,
@@ -359,13 +419,15 @@ impl LiveBus {
             .as_mut()
             .ok_or_else(|| self.inner.closed_error())?
             .client;
-        let receiver = client
-            .create_receiver_for_queue(queue, ServiceBusReceiverOptions::default())
-            .await
-            .map_err(|error| BusError::Connect {
-                namespace: self.inner.namespace.clone(),
-                reason: error.to_string(),
-            })?;
+        let receiver = answered(
+            self.inner.open_limit(),
+            client.create_receiver_for_queue(queue, ServiceBusReceiverOptions::default()),
+        )
+        .await
+        .map_err(|reason| BusError::Connect {
+            namespace: self.inner.namespace.clone(),
+            reason,
+        })?;
         drop(guard);
 
         Ok(LiveReceiver::new(Inner::Queue(receiver), queue.to_string()))
@@ -392,13 +454,19 @@ impl LiveBus {
             .as_mut()
             .ok_or_else(|| self.inner.closed_error())?
             .client;
-        let receiver = client
-            .accept_session_for_queue(queue, session, ServiceBusSessionReceiverOptions::default())
-            .await
-            .map_err(|error| BusError::Receive {
-                entity: queue.to_string(),
-                reason: error.to_string(),
-            })?;
+        let receiver = answered(
+            self.inner.open_limit(),
+            client.accept_session_for_queue(
+                queue,
+                session,
+                ServiceBusSessionReceiverOptions::default(),
+            ),
+        )
+        .await
+        .map_err(|reason| BusError::Receive {
+            entity: queue.to_string(),
+            reason,
+        })?;
         drop(guard);
 
         Ok(LiveReceiver::new(
@@ -451,13 +519,16 @@ impl LiveBus {
             .as_mut()
             .ok_or_else(|| self.inner.closed_error())?
             .client;
-        let receiver = client
-            .accept_next_session_for_queue(queue, ServiceBusSessionReceiverOptions::default())
-            .await
-            .map_err(|error| BusError::Receive {
-                entity: queue.to_string(),
-                reason: error.to_string(),
-            })?;
+        let receiver = answered(
+            self.inner.open_limit(),
+            client
+                .accept_next_session_for_queue(queue, ServiceBusSessionReceiverOptions::default()),
+        )
+        .await
+        .map_err(|reason| BusError::Receive {
+            entity: queue.to_string(),
+            reason,
+        })?;
         drop(guard);
 
         Ok(LiveReceiver::new(
@@ -483,17 +554,19 @@ impl LiveBus {
             .as_mut()
             .ok_or_else(|| self.inner.closed_error())?
             .client;
-        let receiver = client
-            .accept_next_session_for_subscription(
+        let receiver = answered(
+            self.inner.open_limit(),
+            client.accept_next_session_for_subscription(
                 topic,
                 subscription,
                 ServiceBusSessionReceiverOptions::default(),
-            )
-            .await
-            .map_err(|error| BusError::Receive {
-                entity: entity.clone(),
-                reason: error.to_string(),
-            })?;
+            ),
+        )
+        .await
+        .map_err(|reason| BusError::Receive {
+            entity: entity.clone(),
+            reason,
+        })?;
         drop(guard);
 
         Ok(LiveReceiver::new(Inner::Session(receiver), entity))
@@ -519,17 +592,19 @@ impl LiveBus {
             .as_mut()
             .ok_or_else(|| self.inner.closed_error())?
             .client;
-        let receiver = client
-            .create_receiver_for_subscription(
+        let receiver = answered(
+            self.inner.open_limit(),
+            client.create_receiver_for_subscription(
                 topic,
                 subscription,
                 ServiceBusReceiverOptions::default(),
-            )
-            .await
-            .map_err(|error| BusError::Connect {
-                namespace: self.inner.namespace.clone(),
-                reason: error.to_string(),
-            })?;
+            ),
+        )
+        .await
+        .map_err(|reason| BusError::Connect {
+            namespace: self.inner.namespace.clone(),
+            reason,
+        })?;
         drop(guard);
 
         Ok(LiveReceiver::new(Inner::Queue(receiver), entity))
@@ -555,18 +630,20 @@ impl LiveBus {
             .as_mut()
             .ok_or_else(|| self.inner.closed_error())?
             .client;
-        let receiver = client
-            .accept_session_for_subscription(
+        let receiver = answered(
+            self.inner.open_limit(),
+            client.accept_session_for_subscription(
                 topic,
                 subscription,
                 session,
                 ServiceBusSessionReceiverOptions::default(),
-            )
-            .await
-            .map_err(|error| BusError::Receive {
-                entity: entity.clone(),
-                reason: error.to_string(),
-            })?;
+            ),
+        )
+        .await
+        .map_err(|reason| BusError::Receive {
+            entity: entity.clone(),
+            reason,
+        })?;
         drop(guard);
 
         Ok(LiveReceiver::new(Inner::Session(receiver), entity))
@@ -593,6 +670,10 @@ impl SenderLink {
 /// A receive loop that rebuilds the connection (`spec/03-message-bus.md`
 /// §1.4) takes every sender's link away with it. The next send notices and
 /// opens a new one (§1.4a), so an owner never has to be told.
+///
+/// **Keep it as long as the [`LiveBus`].** Dropping one closes its link without
+/// waiting for the broker, and the connection then answers nothing more until it
+/// is rebuilt (§1.4c).
 pub struct LiveSender {
     /// Shared bus client, used to recreate a stale sender or connection.
     bus: Arc<BusInner>,
@@ -1260,14 +1341,11 @@ impl LiveReceiver {
 
         let state = state.into_inner();
         let result = match state.inner {
-            Inner::Queue(receiver) => receiver.dispose().await,
-            Inner::Session(receiver) => receiver.dispose().await,
+            Inner::Queue(receiver) => answered(CLOSE_LIMIT, receiver.dispose()).await,
+            Inner::Session(receiver) => answered(CLOSE_LIMIT, receiver.dispose()).await,
         };
 
-        result.map_err(|error| BusError::Receive {
-            entity,
-            reason: error.to_string(),
-        })
+        result.map_err(|reason| BusError::Receive { entity, reason })
     }
 }
 
@@ -1500,6 +1578,41 @@ impl MessageSink for LiveSender {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_broker_that_never_answers_is_a_closed_connection_not_a_wait() {
+        // spec/03-message-bus.md §1.4c.
+        let never = std::future::pending::<Result<(), BusError>>();
+        let reason = answered(open_limit(None), never).await.unwrap_err();
+        assert!(reason.contains("300 seconds"), "{reason}");
+        let error = BusError::Connect {
+            namespace: "n".into(),
+            reason,
+        };
+        assert!(error.needs_rebuild(), "{error}");
+        assert!(!error.is_permanent(), "{error}");
+
+        // An answer is passed on as it came.
+        let held = answered(CLOSE_LIMIT, async {
+            Err::<(), _>("session-cannot-be-locked")
+        })
+        .await;
+        assert_eq!(held.unwrap_err(), "session-cannot-be-locked");
+        assert_eq!(
+            answered(CLOSE_LIMIT, async { Ok::<_, String>(7) }).await,
+            Ok(7)
+        );
+    }
+
+    #[test]
+    fn the_open_limit_follows_the_timeout_of_one_attempt() {
+        assert_eq!(open_limit(None), Duration::from_secs(300));
+        assert_eq!(
+            open_limit(Some(Duration::from_secs(2))),
+            Duration::from_secs(10)
+        );
+        assert_eq!(open_limit(Some(Duration::MAX)), Duration::from_secs(300));
+    }
 
     #[test]
     fn the_receive_wait_matches_the_specification() {

@@ -48,6 +48,21 @@ which nothing may undo. Reopening the link does not rebuild when the failure is
 permanent (§5.3.2): a new connection does not create a missing queue, and it
 would drop every other link for nothing.
 
+§1.4c **Opening and closing a link are limited in time.** The SDK waits for ever
+for the broker to answer an attach or a detach. Measured on the emulator on
+2026-12-23: after one sender had been dropped without being closed, the connection
+answered nothing more, and an open was still waiting after four minutes. A
+connection that dies without a reset looks the same. The receive loop would stop
+there, behind a green health check, and no counter of failures (§5.1.5a) would
+ever move. An open is therefore given five times the timeout of one attempt (300
+seconds by default, more than an idle session accept takes with all its
+retries), and a close 10 seconds. Reaching either limit is reported as a **closed
+connection**, which is rebuilt before the next attempt. A sender MUST be kept as
+long as its connection. Tests:
+`a_broker_that_never_answers_is_a_closed_connection_not_a_wait`,
+`a_connection_that_will_not_close_a_receiver_is_rebuilt_before_the_next`, and on a
+broker `a_connection_that_stops_answering_is_noticed_and_rebuilt`.
+
 ---
 
 ## §2 Clients
@@ -228,9 +243,17 @@ timeout, and what the second one's credit brings in after it ends stays buffered
 on the link for the next receive. A batch may be smaller than the queue, so a
 caller MUST NOT read a short batch as an empty queue. `receive_within` is
 unchanged. If the second receive fails, the first message is still returned: it
-is locked and can be processed. Confirming the timing needs a live broker:
-`a_lone_message_is_returned_without_waiting_for_a_full_batch`
-(`crates/ihb-bus/tests/emulator.rs`).
+is locked and can be processed. Confirmed on the emulator on 2026-12-23: a message
+sent every 0 to 2 seconds was returned in about 510 ms each time
+(`a_lone_message_is_returned_without_waiting_for_a_full_batch`,
+`crates/ihb-bus/tests/emulator.rs`).
+
+**After an abandon, open a new receiver.** The second receive ends by telling the
+broker to drain the link. On the emulator, a message abandoned straight after that
+missed the whole next window on the same receiver, 60 seconds, and arrived in the
+one after. On a new receiver it arrived at once, in order, with its count raised.
+The receive loop always opens a new one (§5.4.6). The cause was not established,
+nor whether Azure does the same.
 
 §5.1.2d **Checked arithmetic** (`rust-checked-arithmetic`; the crate denies
 `arithmetic_side_effects`, `as_conversions`, `indexing_slicing`, `string_slice`,

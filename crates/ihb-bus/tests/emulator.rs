@@ -257,6 +257,11 @@ async fn abandoning_redelivers_with_a_raised_delivery_count() {
         receiver.settle(message, outcome).await.unwrap();
     }
 
+    // Reopened, as the receive loop does after an abandon (§5.4.6). On the same
+    // receiver the message can miss one whole receive window (§5.1.2c).
+    receiver.close().await.unwrap();
+    let receiver = bus.queue_receiver(PLAIN_QUEUE).await.unwrap();
+
     let second = receiver.receive(10).await.unwrap();
     let again = second
         .iter()
@@ -452,6 +457,28 @@ async fn a_sender_still_sends_after_the_connection_is_rebuilt() {
         }
     }
     assert!(seen, "the message sent after the rebuild arrived");
+    receiver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_connection_that_stops_answering_is_noticed_and_rebuilt() {
+    // spec/03-message-bus.md §1.4c — dropping a sender leaves the connection
+    // answering nothing, which is the one way a test can cause it.
+    let _turn = PLAIN_QUEUE_LOCK.lock().await;
+    require_emulator();
+    let endpoint = Endpoint::from_config(Some(EMULATOR), None).unwrap();
+    let bus = LiveBus::connect_within(&endpoint, Some(Duration::from_secs(1)))
+        .await
+        .unwrap();
+    drop(bus.sender(PLAIN_QUEUE).await.unwrap());
+
+    // If a later SDK recovers from the drop by itself, there is nothing to
+    // notice and the receiver simply opens.
+    if let Err(error) = bus.queue_receiver(PLAIN_QUEUE).await {
+        assert!(error.needs_rebuild(), "{error}");
+        bus.rebuild().await.unwrap();
+    }
+    let receiver = bus.queue_receiver(PLAIN_QUEUE).await.unwrap();
     receiver.close().await.unwrap();
 }
 
