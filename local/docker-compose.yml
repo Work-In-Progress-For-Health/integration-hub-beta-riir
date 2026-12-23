@@ -173,9 +173,7 @@ services:
 
   # The LIMS ingress (spec/19-rest-servers.md section 9): the generic REST pipeline
   # configured as the SOAP server it replaced. Upstream deleted `hl7_soap_server` in #455
-  # for exactly this, and it matters: the subscriptions of the LIMS topic filter on
-  # `MessageType`, which the generic pipeline sets (spec/19 section 10.1) and the legacy
-  # `hl7-soap-server` does not. The `hl7-soap-server` crate is kept but is not run here.
+  # for exactly this. The `hl7-soap-server` crate is kept but is not run here.
   lims-soap-hl7-server:
     container_name: "ihb-rs-lims-soap-hl7-server"
     image: "ihb-rs/rest-server:${IHB_TAG:-dev}"

@@ -82,9 +82,9 @@ subscriptions, copied exactly from upstream's emulator configuration after
 `…-lims-wrrs-sender-sub` (rule `lims-wrrs-filter`, the same expression; read by
 `wrrs-idupd-dbsender`, `10-senders.md` §7.8). The LIMS ingress is the
 `rest-server` (generic pipeline, SOAP adapter, `19-rest-servers.md` §9);
-`hl7-soap-server` can publish to it too but is **not** run in Compose, because
-it stamps no `MessageType` and the two filtered subscriptions below match on
-it (found by the `lims-to-wrrs` compose test). Either publishes with `EGRESS_TOPIC_NAME` and `EGRESS_SESSION_ID=
+`hl7-soap-server` can publish to it too, stamping the `MessageType` the two
+filtered subscriptions below match on ([`08`](08-hl7-soap-server.md) §3.8), but
+is **not** run in Compose. Either publishes with `EGRESS_TOPIC_NAME` and `EGRESS_SESSION_ID=
 "lims-soapserver"`. A session-enabled subscription only yields its own session,
 so every reader of this topic MUST use `INGRESS_SESSION_ID="lims-soapserver"`.
 
@@ -289,7 +289,8 @@ already has one.
 
 §5.2 The Service Bus `message_id` MUST be set to `MSH-10` on ingress
 (`generic_handler.py :: _send_to_service_bus`), so Service Bus duplicate
-detection, where enabled, keys on the source system's own identifier.
+detection, where enabled, keys on the source system's own identifier. An empty
+`MSH-10` is sent without a `message_id` ([`07`](07-hl7-server.md) §6.3).
 
 ---
 

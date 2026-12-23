@@ -70,7 +70,7 @@ Python are replaced by environment variables — see §7.
 | `MICROSERVICE_ID` | string | — | **Required.** This component's identifier; a telemetry dimension and the OTel service name. |
 | `HEALTH_BOARD` | string | — | **Required** for services that emit metrics. Metric dimension. |
 | `PEER_SERVICE` | string | — | **Required** for services that emit metrics. Metric dimension and the message store's default `TargetSystem`. |
-| `HEALTH_CHECK_HOST` | string | `127.0.0.1` | Health-check bind address. |
+| `HEALTH_CHECK_HOST` | string | `127.0.0.1` | Health-check bind address (§2.2). |
 | `HEALTH_CHECK_PORT` | u16 | `9000` | Health-check port. Absent means the default; see [`05-health-check.md`](05-health-check.md) §2. |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | string | *(unset)* | Blank or absent disables telemetry export entirely. |
 | `INSIGHTS_UAMI_CLIENT_ID` | string | *(unset)* | Client id of a user-assigned managed identity for telemetry ingestion. Absent uses the ambient credential. |
@@ -126,7 +126,7 @@ service started, passed its own checks and could be reached by nobody. Test:
 
 | Variable | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `HOST` | string | `127.0.0.1` | MLLP bind address. |
+| `HOST` | string | `127.0.0.1` | MLLP bind address (§2.2). |
 | `PORT` | u16 | `2575` | MLLP port. |
 | `EGRESS_QUEUE_NAME` | string | — | Destination queue. |
 | `EGRESS_TOPIC_NAME` | string | — | Destination topic. |
@@ -164,7 +164,7 @@ fails. This reproduces `_read_and_validate_message_size` and is deliberate.
 
 | Variable | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `HOST` | string | `127.0.0.1` | HTTP bind address. |
+| `HOST` | string | `127.0.0.1` | HTTP bind address (§2.2). |
 | `PORT` | u16 | `8080` | HTTP port. |
 | `SOAP_ENDPOINT_PATH` | path | `/soap` | MUST start with `/`, else a startup failure. |
 | `EGRESS_QUEUE_NAME` / `EGRESS_TOPIC_NAME` | string | — | As §3.1. |
@@ -248,7 +248,7 @@ a plain one; with it set, a session receiver.
 | `MESSAGE_STORE_ENABLED` | bool | `false` | Gates the store (§2.1.2). |
 | `ACK_TIMEOUT_SECONDS` | u64 | `30` | |
 | `MAX_MESSAGES_PER_MINUTE` | u32 | *(unset)* | Absent means unthrottled. A value ≤ 0 is a startup failure. |
-| `MAX_BATCH_SIZE` | usize | `100` | Reduced automatically per [`10-senders.md`](10-senders.md) §2.3. |
+| `MAX_BATCH_SIZE` | usize | `100` | Positive; zero is a startup failure ([`10-senders.md`](10-senders.md) §2.3.1). Reduced automatically per §2.3 there. |
 | `LOG_LEVEL` | level | `ERROR` | |
 
 §6.1.1 Ingress is a queue **xor** a topic with its subscription, with the
@@ -393,7 +393,7 @@ is a developer wondering why.
 | `AZURE_APP_INSIGHTS_RESOURCE_ID` | string | *(unset)* | Narrows the queries that honour it to one resource ([`15-dashboard.md`](15-dashboard.md) §4.3.3). |
 | `AZURE_CONTAINER_APPS_ENVIRONMENT` | string | *(unset)* | |
 | `AZURE_CONTAINER_APPS_RESOURCE_GROUP` | string | *(`AZURE_RESOURCE_GROUP`)* | Defaults to the main resource group. |
-| `FLASK_SECRET_KEY` | secret | *(unset)* | Session signing key; kept under its Python name for deployment compatibility. **Absent means a key generated at startup**, not the Python's hardcoded default — see §9.2.3. |
+| `FLASK_SECRET_KEY` | secret | *(unset)* | **Accepted and ignored**: nothing is signed (§9.2.3). |
 | `COSMOS_ENDPOINT` | url | *(unset)* | Blank disables alarm persistence; reads return empty. |
 | `COSMOS_KEY` | secret | *(unset)* | Present selects key auth and auto-creation; blank selects AAD RBAC. |
 | `COSMOS_DATABASE` | string | `integration-hub` | The Python's default. See §9.2.2. |
@@ -406,7 +406,10 @@ is a developer wondering why.
 | `DEFAULT_LANGUAGE` | string | `en` | `en` or `cy`. |
 | `DASHBOARD_REDACT_MESSAGES` | bool | `true` | [`15-dashboard.md`](15-dashboard.md) §1.3. No Python equivalent: the Python never redacts. |
 | `ALERT_EMAIL_ENABLED` | bool | `false` | |
-| `ALERT_EMAIL_TO` | string | *(unset)* | |
+| `ALERT_EMAIL_TO` | string | *(unset)* | One address, or several separated by commas ([`15-dashboard.md`](15-dashboard.md) §5.8.2). |
+| `ALARM_BACKGROUND_EVAL_ENABLED` | bool | `true` | Evaluate alarms without a page view ([`15-dashboard.md`](15-dashboard.md) §5.9). Off in all but one replica. |
+| `ALARM_BACKGROUND_EVAL_INTERVAL_SECONDS` | u64 | `60` | At least 30; less is a startup failure. |
+| `DASHBOARD_FLOW_QUEUES` | list | *(unset)* | `{WORKFLOW_ID}.pre={queue}` or `{WORKFLOW_ID}.post={queue}`, comma-separated ([`15-dashboard.md`](15-dashboard.md) §3.4). A flow not named here reads Unknown. |
 | `ALERT_EMAIL_FROM` | string | *(unset)* | |
 | `ALERT_EMAIL_MAX_RETRIES` | u32 | `3` | Retries on an ACS `429`. |
 | `ALERT_EMAIL_RETRY_BACKOFF_SECONDS` | f64 | `2` | Doubled per attempt, unless the response carries `Retry-After`. |
@@ -427,12 +430,11 @@ every alarm rule silently disappear at cutover while the dashboard reported
 no error at all — it would simply have found an empty database. Corrected
 against the source.
 
-§9.2.3 `FLASK_SECRET_KEY` absent MUST mean **a key generated at startup**.
-The Python defaults it to the literal `dev-secret-key-change-in-production`,
-which is in a public repository: any deployment that has not set the
-variable is signing its sessions with a key an attacker already has. A
-generated key costs a logout on restart and is the safe end of that trade.
-Raised as [`15-dashboard.md`](15-dashboard.md) §9.3.
+§9.2.3 **`FLASK_SECRET_KEY` has no effect.** This dashboard keeps no session and
+signs no cookie, so there is nothing to sign with and no key is generated. The
+name is accepted so a deployment that sets it still starts. If a session is ever
+added, a missing key MUST NOT become the Python's literal default, which is in a
+public repository ([`15-dashboard.md`](15-dashboard.md) §9.3).
 
 §9.2.4 `FLASK_DEBUG`, `DEMO_MODE`, `SPLASH_SCREEN_ENABLED`,
 `ENVIRONMENT_LABEL_MAP` and `ENVIRONMENT_COLOR_MAP` are **not** read. Debug

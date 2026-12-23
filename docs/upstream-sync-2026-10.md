@@ -50,7 +50,7 @@ nothing in the gap is missed.
 ## Not yet ported
 | `62b8c34`, `349351a` server side | `hl7-server`: `ack::build_nack`, `build_generic_nack`, `Rejection::ack_code` (`AR` validation / `AE` everything else), `Pipeline::nack`; oversized and non-UTF-8 frames get a generic `AE`. Deviation: `MSA-3` delimiters are escaped | `07-hl7-server.md` §4.3–§4.3.4 |
 | `330f1a7` | `hl7-mock-receiver`: `reject` trigger answers `AR`, beats `fail` | `11-mock-receivers.md` §1.1 |
-| `bd6c697` | Already true: `hl7-sender` `is_stale` treats a socket error as closed | none needed |
+| `bd6c697` | Already true: `hl7-sender` `probe` (then `is_stale`) treats a socket error as closed | none needed |
 
 ### LIMS ingress moved to a topic
 

@@ -77,7 +77,7 @@ code (2026-11-22):
 | `dashboard/src/contacts.rs:454` | `(page.max(1) - 1).saturating_mul(per_page)` | done: `page=0` is a `400` |
 | `dashboard/src/azure/token.rs:195` | `Instant::now() + expires_in.saturating_sub(..)` | done: `checked_*`, declared margin/fallback |
 | `dashboard/src/web.rs:444` | `.clamp(1, MAX_THROUGHPUT_HOURS)` | done: an out-of-range `hours` is a `400` |
-| `ihb-sender/src/main_loop.rs:85`, `throttle.rs:158` | `saturating_sub` | done: `checked_sub` and declared margin/ceiling |
+| `ihb-sender/src/main_loop.rs`, `throttle.rs` | `saturating_sub` | done: `checked_sub` and declared margin/ceiling |
 | `dashboard/src/azure/email.rs:164` | `backoff * 2_u32.saturating_pow(attempt)` | done: `checked_*` with declared retry ceiling |
 | `hl7-server/src/listener.rs:199` | `len().saturating_sub(buffered())` | done: `checked_sub`, the connection closes on divergence |
 | `lookup-service/src/security.rs:753` | `len().saturating_sub(1)` | done: `der_integer` rewritten |

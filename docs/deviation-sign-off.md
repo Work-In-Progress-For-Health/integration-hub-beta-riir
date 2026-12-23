@@ -3,7 +3,7 @@
 Implements [`spec/18-deployment.md`](../spec/18-deployment.md) §7.2 step 1
 and closes `tasks.md` P9.6.
 
-Thirteen places where the Rust knowingly differs from the Python, from
+Thirty-one places where the Rust knowingly differs from the Python, from
 [`plan.md` §9](../plan.md#9-deliberate-deviations-from-the-python). §7.2
 requires every deviation touching a container to be confirmed with the Hub
 team **before that container is cut over**.
@@ -45,12 +45,30 @@ ever deployed**. Do not let it ride along as a cutover detail.
 | 12 | BusWatch broker timeouts are seconds | `buswatch` | Visible difference |
 | 14 | `lims-trrr-mapper` refuses multi-patient `NHS_ID_UPDATE` | `lims-trrr-mapper` | Safety tightening |
 | 13 | BusWatch uses the brand's blue | `buswatch` | Cosmetic |
+| 15 | A message that names two patients is refused | the PHW, ChemoCare, PIMS and core-reference transformers; `db-sender` | Safety tightening |
+| 16 | ChemoCare and PIMS forward every repeated segment | the ChemoCare and PIMS transformers | Fixes a Python defect |
+| 17 | Audit and error text names the field, not its value | the PHW, PIMS and PROMs transformers | Safety tightening |
+| 18 | PIMS refuses a message with no usable patient identifier | the PIMS transformer | Safety tightening |
+| 19 | The TRRR mapper picks the superseded identifier only when it is certain | `lims-trrr-mapper` | Safety tightening |
+| 20 | PROMs refuses a booking whose date or time cannot be read | the PROMs transformer | Safety tightening |
+| 21 | An acknowledgement must be for the message that was sent | `hl7-sender` | Fixes a message-loss defect |
+| 22 | A 200 that is not SOAP is not a delivery | `soap-sender` | Safety tightening |
+| 23 | When the receive loop waits, and when it gives up | every queue consumer | Behaviour change, bounded |
+| 24 | More database errors are retried | `db-sender`, `message-store-service`, `message-replay-job` | Behaviour change, bounded |
+| 25 | Replay restores the receive time and source | `message-replay-job`, the senders, `message-store-service` | Fixes a Python defect |
+| 26 | v2.xml that cannot be converted exactly is refused | `hl7-soap-server`, `rest-server` | Safety tightening |
+| 27 | Limits on what one connection can hold | `hl7-server`, `hl7-soap-server`, `hl7-rest-server`, `rest-server`, `hl7-mock-receiver` | Behaviour change, bounded |
+| 28 | A listen address or batch size that cannot work stops startup | all | Fails earlier and louder |
+| 29 | The dashboard reads each flow's queues from configuration, and has no e-mail lease | `dashboard` | Visible difference |
+| 30 | A lookup CSV that ends inside a quoted field is refused | `lookup-service` | Safety tightening |
+| 31 | BusWatch clears only the queues it lists | `buswatch` | Safety tightening |
 
-**Every container is covered.** Deviations 4, 5 and 7 apply to *all* of
-them, so a container not named above — `http-mock-receiver`, `hl7-sender`,
-the transformers, `message-replay-job`, `dashboard` — still has three rows
-to fill in before it is cut over. It has no container-specific deviation,
-which is not the same as having none.
+**Every container is covered.** Deviations 4, 5, 7 and 28 apply to *all* of
+them, so a container that no other row names still has those to fill in before
+it is cut over.
+
+**21 needs an answer from outside the Hub team**: what each receiver puts in
+`MSA-2`. Ask early.
 
 ---
 
@@ -343,10 +361,6 @@ specification is wrong and should be corrected.
 
 ---
 
-## Recording the outcome
-
----
-
 ## 14 — `lims-trrr-mapper` refuses multi-patient groups in `NHS_ID_UPDATE` too
 
 **Python.** Rejects >1 `PID`/`MRG` segment only on `MERGE`; flattens all `PID-3`
@@ -361,6 +375,329 @@ associate one patient's LIMS identifier with another patient's NHS number.
 association mapping instead of dead-lettering.
 
 Evidence: [`spec/09-transformers.md`](../spec/09-transformers.md) §11.3, §11.6.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 15 — A message that names two patients is refused
+
+**Python.** Reads the first `PID` and `MRG` of a multi-patient `A31`/`A40`, or
+mixes fields of both.
+
+**Rust.** Refuses more than one `PID` or `MRG`. The transformers abandon the
+message, so it is retried and then dead-lettered; `db-sender` dead-letters it
+at once. As deviation 14, in five more places.
+
+**What is being decided.** Whether any source sends several patients in one
+message on purpose and, if so, whether it should be split instead.
+
+Evidence: [`spec/09-transformers.md`](../spec/09-transformers.md) §2.2.3, [`spec/10-senders.md`](../spec/10-senders.md) §7.8.3.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 16 — ChemoCare and PIMS forward every repeated segment
+
+**Python.** Copies one segment of each name, so a second `NK1`, `OBX` or
+insurance group is lost without a warning.
+
+**Rust.** Forwards all of them in the source's order.
+
+**What is being decided.** That MPI accepts the segments it has not been
+receiving.
+
+Evidence: [`spec/09-transformers.md`](../spec/09-transformers.md) §2.2.4, §4.5, §5.8.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 17 — Audit and error text names the field, not its value
+
+**Python.** Writes the date it changed or could not read, and quotes parts of
+a payload it refused.
+
+**Rust.** Names the field, for example `DateTime transformed (MSH-7.1
+changed)`. The same code reads a date of birth.
+
+**What is being decided.** Whether any support procedure or alert matches on
+the old text.
+
+Evidence: [`spec/09-transformers.md`](../spec/09-transformers.md) §3.5.2, §5.6.2, [`spec/16-proms-transformer.md`](../spec/16-proms-transformer.md) §2.3.1.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 18 — PIMS refuses a message with no usable patient identifier
+
+**Python.** Forwards it with `PID-3` empty.
+
+**Rust.** Refuses it. That includes a `PID-3` whose `PI` comes before its
+`NI`.
+
+**What is being decided.** Whether PIMS can send `PI` before `NI`. If it can,
+this must be changed before cutover.
+
+Evidence: [`spec/09-transformers.md`](../spec/09-transformers.md) §5.3.2b.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 19 — The TRRR mapper picks the superseded identifier only when it is certain
+
+**Python.** Takes the first repetition of `MRG-1`, whoever issued it.
+
+**Rust.** Takes the one the sending LIMS issued and refuses an ambiguous one,
+an explicit null, and an old identifier equal to the new one.
+
+**What is being decided.** That the superseded identifier is always the
+sending LIMS's own.
+
+Evidence: [`spec/09-transformers.md`](../spec/09-transformers.md) §11.3.1–3.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 20 — PROMs refuses a booking whose date or time cannot be read
+
+**Python.** Sends the appointment without the time it could not read, and
+guesses at some run-together values (`202608220915` is read as 09:01:05).
+
+**Rust.** Refuses a booked appointment with an unreadable date or time, and
+does not read the ambiguous forms. One with no time supplied is still sent, as
+in the Python.
+
+**What is being decided.** Whether a booking with no time supplied should be
+sent at all.
+
+Evidence: [`spec/16-proms-transformer.md`](../spec/16-proms-transformer.md) §6.1.1a–b, §6.6.1–2.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 21 — An acknowledgement must be for the message that was sent
+
+**Python.** Takes the next frame on the connection as the reply, so a late or
+repeated ACK is credited to the next message.
+
+**Rust.** Compares `MSA-2` with the message's `MSH-10`; a reply naming another
+message is not a delivery. A blank `MSA-2` is accepted. `ACK_TIMEOUT_SECONDS`
+limits the whole attempt, not only the wait for the reply.
+
+**What is being decided.** **Check every receiver before cutover.** One that
+shortens or rewrites `MSH-10` in `MSA-2` would have every message retried and
+then dead-lettered.
+
+Evidence: [`spec/10-senders.md`](../spec/10-senders.md) §3.8, §3.9.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 22 — A 200 that is not SOAP is not a delivery
+
+**Python.** Accepts any 200 or 202 without a fault, such as a proxy's sign-in
+page.
+
+**Rust.** Retries a body that is not a SOAP envelope. An empty body, and a
+`Status` of `AA` or `CA`, are still accepted.
+
+**What is being decided.** That no endpoint answers success in plain text or
+JSON.
+
+Evidence: [`spec/10-senders.md`](../spec/10-senders.md) §4.4.1b.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 23 — When the receive loop waits, and when it gives up
+
+**Python.** Waits after any dead letter; sleeps a flat 60 s when another
+receiver holds the session; retries every other error for ever, reporting
+itself unhealthy after three permanent ones.
+
+**Rust.** Waits only after a message that was not delivered; retries a held
+session at 5 s, doubling to 60 s; exits non-zero after six failures to open
+the queue (about two and a quarter minutes) or three permanent errors, so the
+platform restarts it. A batch may be smaller than the queue.
+
+**What is being decided.** That a restart is wanted when a queue is missing or
+access is denied. Both versions share one limit: an outage of more than about
+36 minutes dead-letters the messages waiting behind the failing one.
+
+Evidence: [`spec/03-message-bus.md`](../spec/03-message-bus.md) §5.1.5a, §5.3, §5.4.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 24 — More database errors are retried
+
+**Python.** Retries a short list of SQL error numbers.
+
+**Rust.** Also retries the ones Azure SQL uses for a failover, throttling and
+a lock timeout, and limits the time to connect.
+
+**What is being decided.** Nothing clinical: a message that was dead-lettered
+during a failover is now delivered after it.
+
+Evidence: [`spec/10-senders.md`](../spec/10-senders.md) §7.3b, [`spec/12-message-store.md`](../spec/12-message-store.md) §5.9.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 25 — Replay restores the receive time and source
+
+**Python.** Replays without them, and the store then holds `N/A`.
+
+**Rust.** Sends `MessageReceivedAt` and `SourceSystem` too. A store event
+holds a blank for an unknown value, never `N/A`, and is not sent without a
+receive time; the message is still delivered.
+
+**What is being decided.** That nothing reads the literal `N/A`.
+
+Evidence: [`spec/13-message-replay.md`](../spec/13-message-replay.md) §4.1.3, [`spec/10-senders.md`](../spec/10-senders.md) §2.5.1.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 26 — v2.xml that cannot be converted exactly is refused
+
+**Python.** Drops or moves unknown, misplaced or repeated elements.
+
+**Rust.** Refuses them, and content after the SOAP envelope. Errors name only
+recognised HL7 codes. ACKs echo header values as they were sent.
+
+**What is being decided.** That the LIMS sends no elements outside the HL7
+v2.xml names.
+
+Evidence: [`spec/06-validation.md`](../spec/06-validation.md) §5.10, §8.2a, [`spec/08-hl7-soap-server.md`](../spec/08-hl7-soap-server.md) §3.1a.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 27 — Limits on what one connection can hold
+
+**Python.** Closes an MLLP connection that is silent for
+`MLLP_TIMEOUT_SECONDS`, and limits neither a whole frame nor the number of
+connections.
+
+**Rust.** 512 connections; 300 s for one MLLP frame or HTTP body; 30 s for
+HTTP headers and an idle connection; 20 s to finish at shutdown. The
+platform's termination grace period must be longer than 20 s.
+
+**What is being decided.** That no sender holds more than 512 connections
+open.
+
+Evidence: [`spec/07-hl7-server.md`](../spec/07-hl7-server.md) §2.8, §8.4, [`spec/08-hl7-soap-server.md`](../spec/08-hl7-soap-server.md) §2.4, [`spec/19-rest-servers.md`](../spec/19-rest-servers.md) §1.4.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 28 — A listen address or batch size that cannot work stops startup
+
+**Python.** `MAX_BATCH_SIZE=0` starts and receives nothing.
+
+**Rust.** `MAX_BATCH_SIZE=0` in a sender, and a `HOST` or `HEALTH_CHECK_HOST`
+that is neither an IP address nor `localhost`, stop startup.
+
+**What is being decided.** Nothing, if the deployed values are valid. Check
+them before cutover.
+
+Evidence: [`spec/02-configuration.md`](../spec/02-configuration.md) §2.2, [`spec/10-senders.md`](../spec/10-senders.md) §2.3.1.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 29 — The dashboard reads each flow's queues from configuration, and has no e-mail lease
+
+**Python.** Finds a flow's queues by discovery. A lease in Cosmos stops two
+replicas sending the same alarm e-mail. A partial Log Analytics answer reads
+as no rows.
+
+**Rust.** Takes them from `DASHBOARD_FLOW_QUEUES`; a flow with none reads
+Unknown, and so does a partial Log Analytics answer or an unusable threshold.
+Exception text is masked. There is no lease yet.
+
+**What is being decided.** The queue map for each environment, and that only
+**one** replica has `ALARM_BACKGROUND_EVAL_ENABLED` on until the lease is
+written.
+
+Evidence: [`spec/15-dashboard.md`](../spec/15-dashboard.md) §3.4, §5.9, §7.4.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 30 — A lookup CSV that ends inside a quoted field is refused
+
+**Python.** Loads it, with the rest of the file inside one value.
+
+**Rust.** Refuses the file and names the line where the quote opens.
+
+**What is being decided.** Nothing, unless a file loaded today has this fault.
+
+Evidence: [`spec/20-lookup-service.md`](../spec/20-lookup-service.md) §6.1a.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 31 — BusWatch clears only the queues it lists
+
+**Python.** Clears any queue it is given the name of.
+
+**Rust.** Clears only a configured one. A developer tool; no service uses it.
+
+**What is being decided.** Nothing clinical.
+
+Evidence: [`spec/14-buswatch.md`](../spec/14-buswatch.md) §3.6.
 
 | Confirmed by | Date | Decision |
 |---|---|---|

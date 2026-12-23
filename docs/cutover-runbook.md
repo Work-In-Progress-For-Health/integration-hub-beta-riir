@@ -105,7 +105,7 @@ are running.
 ### Step 1 — confirm the deviations (§7.2.1)
 
 Before anything is deployed. [`deviation-sign-off.md`](deviation-sign-off.md)
-is the pack: all thirteen deviations from
+is the pack: all thirty-one deviations from
 [`plan.md` §9](../plan.md#9-deliberate-deviations-from-the-python), each
 with what the Python does, what the Rust does instead, and a row to record
 who confirmed it and when.
@@ -306,9 +306,9 @@ least.
 | 4 | `hl7-sender`, one flow then the rest | queue consumer | first delivery-affecting move, contained to one flow |
 | 5 | one transformer, then the rest | queue consumer | |
 | 6 | `hl7-server`, one flow then the rest | ingress (MLLP) | the sending systems connect here; moved once the rest of the flow is known good |
-| 7 | `hl7-soap-server` | ingress (HTTP) | |
+| 7 | `rest-server`, `hl7-rest-server`, `hl7-soap-server` | ingress (HTTP) | whichever the environment runs; the LIMS flow has used `rest-server` since `#455` |
 | 8 | `message-replay-job` | queue consumer | |
-| 9 | `buswatch`, then `dashboard` | ingress (HTTP) | operational tools; moved last so they are trustworthy while the rest moves |
+| 9 | `buswatch`, then `dashboard` | ingress (HTTP) | operational tools; moved last so they are trustworthy while the rest moves. The dashboard needs `DASHBOARD_FLOW_QUEUES`, or every flow reads Unknown, and its identity needs to read the Key Vault secret, because alarm e-mails are now really sent |
 
 Confirm the kind with the `az containerapp show` query in §1.2 rather than
 trusting this column — the deployment is the authority, not this table.

@@ -15,7 +15,7 @@ binaries that assemble them.
 | `ihb-fields` | HL7 field navigation, copying, timestamps |
 | `ihb-validation` | HL7 validation, ER7 ↔ v2.xml |
 | `ihb-runtime` | Signals, graceful shutdown, backoff |
-| `ihb-bus` | Azure Service Bus: sessions, peek-lock, renewal |
+| `ihb-bus` | Azure Service Bus: sessions, peek-lock, renewal, and the one receive loop every queue consumer runs |
 | `ihb-sql` | Azure SQL over TDS — see `spec/12` §5.8 |
 | `ihb-tls` | Client trust roots, the CA-bundle startup check, and the one named TLS provider (`aws-lc-rs`, post-quantum key exchange preferred; `spec/17` §8.2a) |
 | `ihb-identity` | A managed-identity token for Azure SQL, cached until shortly before it expires |
@@ -24,7 +24,7 @@ binaries that assemble them.
 
 | Crate | What it owns |
 | --- | --- |
-| `ihb-transformer` | The transformer trait, runtime and receive loop |
+| `ihb-transformer` | The transformer trait and runtime |
 | `ihb-sender` | The sender runtime, throttle and delivery pipeline |
 
 A transformer binary is eight lines around a `PayloadTransformer`. A sender

@@ -982,8 +982,9 @@ Reference implementation:
 is published **unchanged** once for every rule it satisfies, to a topic
 whose subscriptions filter on the application property `MappingType`. It is
 therefore *not* a [`Transformer`](#1-the-runtime): §1 is strictly one message
-in and one message out, and this service is one in and N out. It has its own
-receive loop and reuses only the configuration of
+in and one message out, and this service is one in and N out. It runs the shared
+receive loop ([`03`](03-message-bus.md) §5) with its own handler, and reuses the
+configuration of
 [`02-configuration.md`](02-configuration.md) §5 (topic ingress, topic
 egress).
 
@@ -1080,8 +1081,8 @@ topic. The per-board `db-sender` instances
 ([`10-senders.md`](10-senders.md) §7.10) read that topic and only execute the
 procedure; before `#467` each ran the HL7 mapping itself, once per board.
 Like §10 it is not the §1 runtime (the body is replaced, not transformed
-field by field) and has its own receive loop, borrowing the shared
-configuration.
+field by field); it runs the shared receive loop with its own handler, and
+borrows the shared configuration.
 
 §11.2 **Configuration**: [`02-configuration.md`](02-configuration.md) §5,
 with a topic ingress and `EGRESS_TOPIC_NAME` **both required**, and

@@ -577,6 +577,85 @@ and each is specified in the relevant `spec/` section.
     mappings so an association never silently pairs one patient's LIMS id with
     another patient's NHS number (`spec/09-transformers.md` §11.3, §11.6).
 
+The rest were added by the fixes to the 2026-12-22 audit. Each is set out in
+[`docs/deviation-sign-off.md`](docs/deviation-sign-off.md) under the same number.
+
+15. **A message that names two patients is refused.** Refuses more than one
+    `PID` or `MRG`. The transformers abandon the message, so it is retried and
+    then dead-lettered; `db-sender` dead-letters it at once. As deviation 14,
+    in five more places. [`spec/09-transformers.md`](spec/09-transformers.md)
+    §2.2.3, [`spec/10-senders.md`](spec/10-senders.md) §7.8.3.
+16. **ChemoCare and PIMS forward every repeated segment.** Forwards all of
+    them in the source's order.
+    [`spec/09-transformers.md`](spec/09-transformers.md) §2.2.4, §4.5, §5.8.
+17. **Audit and error text names the field, not its value.** Names the field,
+    for example `DateTime transformed (MSH-7.1 changed)`. The same code reads
+    a date of birth. [`spec/09-transformers.md`](spec/09-transformers.md)
+    §3.5.2, §5.6.2,
+    [`spec/16-proms-transformer.md`](spec/16-proms-transformer.md) §2.3.1.
+18. **PIMS refuses a message with no usable patient identifier.** Refuses it.
+    That includes a `PID-3` whose `PI` comes before its `NI`.
+    [`spec/09-transformers.md`](spec/09-transformers.md) §5.3.2b.
+19. **The TRRR mapper picks the superseded identifier only when it is
+    certain.** Takes the one the sending LIMS issued and refuses an ambiguous
+    one, an explicit null, and an old identifier equal to the new one.
+    [`spec/09-transformers.md`](spec/09-transformers.md) §11.3.1–3.
+20. **PROMs refuses a booking whose date or time cannot be read.** Refuses a
+    booked appointment with an unreadable date or time, and does not read the
+    ambiguous forms. One with no time supplied is still sent, as in the
+    Python. [`spec/16-proms-transformer.md`](spec/16-proms-transformer.md)
+    §6.1.1a–b, §6.6.1–2.
+21. **An acknowledgement must be for the message that was sent.** Compares
+    `MSA-2` with the message's `MSH-10`; a reply naming another message is not
+    a delivery. A blank `MSA-2` is accepted. `ACK_TIMEOUT_SECONDS` limits the
+    whole attempt, not only the wait for the reply.
+    [`spec/10-senders.md`](spec/10-senders.md) §3.8, §3.9.
+22. **A 200 that is not SOAP is not a delivery.** Retries a body that is not a
+    SOAP envelope. An empty body, and a `Status` of `AA` or `CA`, are still
+    accepted. [`spec/10-senders.md`](spec/10-senders.md) §4.4.1b.
+23. **When the receive loop waits, and when it gives up.** Waits only after a
+    message that was not delivered; retries a held session at 5 s, doubling to
+    60 s; exits non-zero after six failures to open the queue (about two and a
+    quarter minutes) or three permanent errors, so the platform restarts it. A
+    batch may be smaller than the queue.
+    [`spec/03-message-bus.md`](spec/03-message-bus.md) §5.1.5a, §5.3, §5.4.
+24. **More database errors are retried.** Also retries the ones Azure SQL uses
+    for a failover, throttling and a lock timeout, and limits the time to
+    connect. [`spec/10-senders.md`](spec/10-senders.md) §7.3b,
+    [`spec/12-message-store.md`](spec/12-message-store.md) §5.9.
+25. **Replay restores the receive time and source.** Sends `MessageReceivedAt`
+    and `SourceSystem` too. A store event holds a blank for an unknown value,
+    never `N/A`, and is not sent without a receive time; the message is still
+    delivered. [`spec/13-message-replay.md`](spec/13-message-replay.md)
+    §4.1.3, [`spec/10-senders.md`](spec/10-senders.md) §2.5.1.
+26. **v2.xml that cannot be converted exactly is refused.** Refuses them, and
+    content after the SOAP envelope. Errors name only recognised HL7 codes.
+    ACKs echo header values as they were sent.
+    [`spec/06-validation.md`](spec/06-validation.md) §5.10, §8.2a,
+    [`spec/08-hl7-soap-server.md`](spec/08-hl7-soap-server.md) §3.1a.
+27. **Limits on what one connection can hold.** 512 connections; 300 s for one
+    MLLP frame or HTTP body; 30 s for HTTP headers and an idle connection; 20
+    s to finish at shutdown. The platform's termination grace period must be
+    longer than 20 s. [`spec/07-hl7-server.md`](spec/07-hl7-server.md) §2.8,
+    §8.4, [`spec/08-hl7-soap-server.md`](spec/08-hl7-soap-server.md) §2.4,
+    [`spec/19-rest-servers.md`](spec/19-rest-servers.md) §1.4.
+28. **A listen address or batch size that cannot work stops startup.**
+    `MAX_BATCH_SIZE=0` in a sender, and a `HOST` or `HEALTH_CHECK_HOST` that
+    is neither an IP address nor `localhost`, stop startup.
+    [`spec/02-configuration.md`](spec/02-configuration.md) §2.2,
+    [`spec/10-senders.md`](spec/10-senders.md) §2.3.1.
+29. **The dashboard reads each flow's queues from configuration, and has no
+    e-mail lease.** Takes them from `DASHBOARD_FLOW_QUEUES`; a flow with none
+    reads Unknown, and so does a partial Log Analytics answer or an unusable
+    threshold. Exception text is masked. There is no lease yet.
+    [`spec/15-dashboard.md`](spec/15-dashboard.md) §3.4, §5.9, §7.4.
+30. **A lookup CSV that ends inside a quoted field is refused.** Refuses the
+    file and names the line where the quote opens.
+    [`spec/20-lookup-service.md`](spec/20-lookup-service.md) §6.1a.
+31. **BusWatch clears only the queues it lists.** Clears only a configured
+    one. A developer tool; no service uses it.
+    [`spec/14-buswatch.md`](spec/14-buswatch.md) §3.6.
+
 ---
 
 ## 10. Phasing

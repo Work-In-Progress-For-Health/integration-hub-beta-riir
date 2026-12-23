@@ -24,7 +24,9 @@ defaults ([`02-configuration.md`](02-configuration.md)).
 mounted volume's ownership does not change.
 
 §1.4 **`SIGTERM` means shut down gracefully**, within the platform's
-termination grace period.
+termination grace period, which MUST be longer than the 20 seconds a server
+takes to drain ([`07-hl7-server.md`](07-hl7-server.md) §8.4). Azure Container
+Apps gives 30 by default.
 
 §1.5 **Exit non-zero on a configuration error**, before binding anything, so
 a misconfigured revision fails fast rather than crash-looping on the first
@@ -471,7 +473,8 @@ failure costs least.
 4. `hl7-sender` for one flow, then the rest.
 5. One transformer, then the rest.
 6. `hl7-server` for one flow, then the rest.
-7. `hl7-soap-server`.
+7. `rest-server`, `hl7-rest-server` and `hl7-soap-server`, whichever the
+   environment runs.
 8. `message-replay-job`.
 9. `buswatch`, then `dashboard`.
 

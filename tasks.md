@@ -121,7 +121,9 @@ everything after them.
 - [x] **P1.5** `ihb-telemetry::metrics`: the three instruments, the four
   standard dimensions, the disabled-export log line.
   [`spec/04`](spec/04-observability.md) §3
-- [x] **P1.6** `ihb-telemetry::otel`: subscriber, W3C inject/extract, the
+- [ ] **P1.6** (reopened 2026-12-23: no service calls the extract, inject or
+  handler-span helpers, so no trace crosses a queue; audit F27, W4 below)
+  `ihb-telemetry::otel`: subscriber, W3C inject/extract, the
   handler span. **Subscriber, filter resolution, propagation helpers and the
   span are done; the two pieces below are deliberately deferred rather than
   faked.** [`spec/04`](spec/04-observability.md) §4, §5, §6
@@ -986,7 +988,7 @@ Different product; two practices transfer.
 - [x] **R2a** `a_connection_the_peer_closed_is_rebuilt_rather_than_reused`
   now proves the rebuild: the receiver replies once and closes
   (`Answer::AcceptThenClose`), and the test asserts a second connection was
-  opened. Run 40 times, no failure. **Found on the way:** `is_stale` peeks
+  opened. Run 40 times, no failure. **Found on the way:** `probe` (then `is_stale`) peeks
   with a no-op waker, so it sees a peer's close only after the runtime's I/O
   driver has turned; a connection that closed in the instant before a send is
   not detected and that send fails ("the receiver closed the connection
@@ -1409,3 +1411,29 @@ the fix unblocks.
       hit `0.13s` real.
       Not verified locally: Podman Tier 2 (`stack` emulator/SQL Server suites)
       and Tier 3 (`flows` compose profiles) were not run during this pass.
+
+## Audit of 2026-12-22 (docs/audits/2026-12-22.md)
+
+Fixed 2026-12-23, each with a regression test and its clause in `spec/`: F1 to
+F26, F28, F29, F34 to F43. Found while fixing them and fixed too: four more
+services fell back to the loopback on a bad `HOST` (spec/02 §2.2), and an
+accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
+
+- [ ] **W1** Bad row in the message store: one still fails its whole batch, which
+      spec/12 §4.3 requires. Needs the Hub team's decision. (F8)
+- [ ] **W2** Dashboard: the Cosmos lease that stops two replicas sending the same
+      alarm e-mail (the Python's `alarm_base.verify_and_renew_email_lease`). Until
+      then one replica evaluates. (F6)
+- [ ] **W3** Dashboard: match transformer containers to their real names
+      (`…-phw-hl7transformer-ca`), and read topic-fed flows. Those flows
+      cannot read Healthy until then. (F7)
+- [ ] **W4** Call trace propagation from the services. First decide which log
+      records are exported with spans, which is a patient-data question
+      (spec/04). (F27)
+- [ ] **W5** Hub team: may PIMS send `PI` before `NI`; should a multi-patient
+      `A40` be split; should a PROMs booking with no time be sent; does any
+      receiver alter `MSH-10` in `MSA-2` (sign-off pack, 15, 18, 20, 21).
+- [ ] **W6** Repository owner: protect `main` (F30), turn on secret scanning
+      (F31), merge so the advisories workflow runs (F32), choose a licence (F33).
+- [ ] **W7** ChemoCare sends an `A40` as `ADT_A05` with no `MRG`, as the Python
+      does. Ask the Hub team whether a merge is meant to reach MPI that way.
