@@ -341,6 +341,19 @@ status to error before propagating.
 §4.7.3 When tracing is not configured, the handler MUST be invoked with
 **zero** wrapping overhead.
 
+§4.7.4 **Status 2026-12-22: §4.6.1 to §4.6.3 and §4.7 are not wired up.**
+`ihb_telemetry::otel` has the pieces (`inject`, `extract`, `handler_span`,
+`warn_missing_trace_context`), and no service calls them, so every event carries
+the all-zero ids of §4.5a and a `traceparent` is passed on only because it is one
+of the incoming properties. The place to call them now exists: the one receive
+loop of [`03-message-bus.md`](03-message-bus.md) §5.3.3 and `LiveSender::send`.
+What holds it back is the log filter. It is applied to the whole subscriber, so
+at `LOG_LEVEL=ERROR`, most services' default, the handler span (an info span) is
+never created. Giving the trace layer a filter of its own means deciding which
+log records are exported **as span events**, SDK ones included, and that is a
+question about patient data (§2) to settle first. Until then `CorrelationId` is
+how an attempt is followed across services.
+
 ---
 
 ## §5 Logging
