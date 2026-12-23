@@ -171,15 +171,26 @@ touched crates were. `spUpdateIdentifier`'s parameter widths are unknown, so
 non-1433 port when port 1433 is occupied); anything against real Azure Service
 Bus or Log Analytics (no credentials); the dashboard's new KQL.
 
-## Upstream commits observed after `#488` (2026-12-20, not yet ported)
+## Upstream commits after `#488`, to `#536` (`9411113`, 2026-12-23)
+
+Listed from a fresh clone on 2026-12-23. The local reference copy had stopped at
+`#493` (3 December), so comparisons "with the current Python" before this date
+were with that copy.
 
 | Upstream | Summary | Status |
 | --- | --- | --- |
-| `#489` (`855f548`) | `ultra7`: multi-format message validation and Validation Inspector | Not yet ported |
-| `#490` (`989ed05`) | `dashboard`: align `SeverityLevel`, harden KQL/traces/APIs/emails, polish UI thresholds & i18n | Not yet ported |
-| `#491` (`cd3a905`) | `dashboard`: vendor Rubik brand font, add TRRR flow metadata, sync Babel catalogs | Not yet ported |
-| `#492` (`7b7fe31`) | `dashboard`: redesign Overview page with exception-first triage | Not yet ported |
-| `#493` (`770659c`) | `dashboard`: contextual online help drawer and `/help` runbook page | Not yet ported |
-| `#494` (`087358c`) | `agents`: explicit-only `adr` skill for DHCW Architecture Design Overviews | Not yet ported |
-| `3d2aaeb` | Local upstream commit: add validation | Not yet ported |
+| `#519` (`f5f4ecf`), `#535` (`da4d287`), `#506` (`54c4b1a`) | FHIR sender: never resend after a `202`; a `404` from the status URL is unconfirmed; read `statusUrl` and the status wrapper | **Ported 2026-12-23.** `fhir-sender`, [`spec/10`](../spec/10-senders.md) §8.1a, §8.2a, §8.2b, with two deviations |
+| `#525` (`bc616f4`) | `DateDeath` and `ReasonDeath` normalised | **Ported 2026-12-23.** `ihb-fields`, `hl7-server`, `hl7-rest-server`, [`spec/03`](../spec/03-message-bus.md) §4.1a |
+| `#536` (`9411113`) | Log redaction masks text that is not a segment name | **Ported 2026-12-23.** `hl7-2-redact` 0.2, [`spec/04`](../spec/04-observability.md) §2.7a |
+| `#520` (`e079a59`) | Log every `OperationOutcome` issue in full | **Not ported, on purpose**: the text can quote the patient ([`spec/10`](../spec/10-senders.md) §8.6) |
+| `#523` (`907f243`) | Core reference transformer: `SUPPORTED_REFERENCE_TYPES`, so WDS to CDR translates only `Sex` and `Title` | Read, not yet ported. Without it, WDS to CDR translates four more fields than the Python |
+| `#512`, `#514`–`#517`, `#532`–`#534` | PROMs transformer: Surgery, Inpatient, To Come In, Discharge and Cancelled bundles to the WPAS IG; `basedOn`; GP `gmpNumber`; `Appointment.start` required | Not yet ported. `#534` bears on W5 |
+| `#503`, `#531`, `#530`, `#518` | WDS to CDR: `rest_sender` replaces `fhir_sender` and gains the CDR profile, topic ingress and `REST_*` names; `soap_sender` topic ingress; core reference through the lookup service; a shared lookup client | Not yet ported |
+| `#498`, `#499`, `#500`, `#502`, `#504`, `#505`, `#507`, `#508` | Message bus, REST server, MLLP and transformer reliability fixes | **Not yet read** against this port. `#498` (messages dropped silently after send retries) and `#500` (dead-letter propagation) first |
+| `#490`–`#493`, `#521`, `#522`, `#524`, `#526` | Dashboard: overview redesign, help pages, Welsh chart text, threshold inputs, `SeverityLevel` | Not yet ported |
+| `#489`, `#497`, `#509`, `#511`, `#528` | `ultra7`, `promslens` and mock receivers | Not yet ported; developer tools |
+| `#494`, `#510`, `#513`, `#527`, `#529`, `3d2aaeb` | Agent skills, their release pipeline, `uv` flags, a local commit | Not applicable |
 
+The captured outputs were replayed through the Python at `9411113`: PHW (2),
+ChemoCare (9), PIMS with its looked-up fields (5, `python-enriched.json`) and XML
+to ER7 (11) are all unchanged.

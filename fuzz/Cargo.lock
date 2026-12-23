@@ -451,14 +451,14 @@ dependencies = [
 
 [[package]]
 name = "ihb-config"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "env-reader",
 ]
 
 [[package]]
 name = "ihb-fields"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "hl7-2",
  "roxmltree 0.21.3",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "ihb-telemetry"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "hl7-2-redact",
  "opentelemetry",
@@ -493,7 +493,7 @@ dependencies = [
 
 [[package]]
 name = "ihb-validation"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "hl7-2",
  "hl7-2-from-er7-into-xml",

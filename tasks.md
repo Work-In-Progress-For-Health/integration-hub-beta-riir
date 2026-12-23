@@ -1452,5 +1452,12 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
 - [x] **W10** (SEC-3) Log redaction kept free text that stood where a segment
       name goes. The Hub fixed the Python in `#536`; fixed here with
       `hl7-2-redact` 0.2, and compared with theirs (spec/04 §2.5b, §2.7a–c).
+- [x] **W12** `fhir-sender` sent a PROMs message again after Promptly accepted it,
+      and did not read Promptly's own `statusUrl`, so every one would have been
+      resent. Fixed (spec/10 §8.1a, §8.2a). `DateDeath` no longer reports a null
+      or `RESURREC` as a death (spec/03 §4.1a). Not run against Promptly.
+- [ ] **W13** Port upstream `#489` to `#535`. The list and the order are in
+      [`docs/upstream-sync-2026-10.md`](docs/upstream-sync-2026-10.md); read
+      `#498` and `#500` first, because they are about losing messages.
 - [ ] **W11** Hub team or PHW: do live PHW control ids end with the patient's NHS
       number, as the test messages do? Not confirmed (spec/04 §2.13).
