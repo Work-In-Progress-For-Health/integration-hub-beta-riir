@@ -1,0 +1,12 @@
+{# `spec/15-dashboard.md` §5.8.2. Styles are inline because a mail client drops
+   a stylesheet. Nothing here comes from a message. #}
+<html><body style="font-family:Arial,sans-serif;color:#333;max-width:600px">
+<h2 style="color:#c0392b">Integration Hub &mdash; {{ alarm }}</h2>
+<table cellpadding="8" cellspacing="0" style="border-collapse:collapse;font-size:14px;border:1px solid #ddd">
+<tr><td><strong>Rule</strong></td><td>{{ rule }}</td></tr>
+<tr><td><strong>Workflow ID</strong></td><td>{{ workflow_id }}</td></tr>
+<tr><td><strong>Limit</strong></td><td>{{ limit }}</td></tr>
+<tr><td><strong>Seen at (UTC)</strong></td><td>{{ at }}</td></tr>
+</table>
+<p style="font-size:12px;color:#666">While the alarm lasts, the next e-mail is in {{ gap }}. See the Alarms page of the dashboard.</p>
+</body></html>

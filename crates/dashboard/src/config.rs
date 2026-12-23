@@ -27,7 +27,14 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use ihb_config::{ConfigErrors, Reader, Secret};
 
+use crate::azure::email::{AcsEndpoint, recipients};
 use crate::flow_queues::FlowQueues;
+
+/// `ALARM_BACKGROUND_EVAL_INTERVAL_SECONDS` (§5.9.2).
+pub const DEFAULT_EVALUATION_SECONDS: u64 = 60;
+
+/// The shortest interval accepted (§5.9.2), which is upstream's.
+pub const MIN_EVALUATION_SECONDS: u64 = 30;
 
 /// `QUEUE_WARNING_THRESHOLD` (§9.2).
 pub const DEFAULT_QUEUE_WARNING: u64 = 10;
@@ -204,6 +211,129 @@ impl AzureTargets {
     }
 }
 
+/// Whether an alarm can send e-mail (§5.8.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AlertEmail {
+    /// `ALERT_EMAIL_ENABLED` is false.
+    Off,
+    /// It is true, and these are missing or unusable.
+    Incomplete(Vec<&'static str>),
+    /// Everything needed is here.
+    On(MailSettings),
+}
+
+impl AlertEmail {
+    /// Which of the three this is, for a log line and the page.
+    #[must_use]
+    pub const fn describe(&self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Incomplete(_) => "incomplete",
+            Self::On(_) => "on",
+        }
+    }
+
+    /// The variables to set, when it is incomplete.
+    #[must_use]
+    pub fn missing(&self) -> &[&'static str] {
+        match self {
+            Self::Incomplete(names) => names,
+            Self::Off | Self::On(_) => &[],
+        }
+    }
+
+    /// Read the `ALERT_EMAIL_*` and `ACS_*` variables.
+    fn read(reader: &mut Reader) -> Self {
+        let enabled = reader.bool_or("ALERT_EMAIL_ENABLED", false);
+        let max_retries = reader.integer_or("ALERT_EMAIL_MAX_RETRIES", 3);
+        let seconds = reader.parse_or(
+            "ALERT_EMAIL_RETRY_BACKOFF_SECONDS",
+            "a number of seconds",
+            2.0,
+        );
+        let backoff = std::time::Duration::try_from_secs_f64(seconds).unwrap_or_else(|_| {
+            reader.invalid(
+                "ALERT_EMAIL_RETRY_BACKOFF_SECONDS",
+                "a number of seconds from 0",
+                seconds.to_string(),
+            );
+            std::time::Duration::ZERO
+        });
+        let key_vault = reader
+            .optional_string("AZURE_KEY_VAULT_URL")
+            .map(|url| KeyVault {
+                url: url.trim_end_matches('/').to_string(),
+                secret_name: reader
+                    .string_or("ACS_EMAIL_SECRET_NAME", "acs-email-connection-string"),
+                keep: std::time::Duration::from_secs(
+                    reader.integer_or("ACS_SECRET_CACHE_TTL", 3600),
+                ),
+            });
+        let connection_string = reader.optional_secret("ACS_CONNECTION_STRING");
+        let to = reader.string_or("ALERT_EMAIL_TO", "");
+        let from = reader.string_or("ALERT_EMAIL_FROM", "");
+
+        if !enabled {
+            return Self::Off;
+        }
+
+        let mut missing = Vec::new();
+        if recipients(&to).is_empty() {
+            missing.push("ALERT_EMAIL_TO");
+        }
+        if from.trim().is_empty() {
+            missing.push("ALERT_EMAIL_FROM");
+        }
+        // The vault's is not known until it is read. This one is.
+        let usable = connection_string
+            .as_ref()
+            .is_some_and(|text| AcsEndpoint::parse(text.expose()).is_ok());
+        if key_vault.is_none() && !usable {
+            missing.push("AZURE_KEY_VAULT_URL or a usable ACS_CONNECTION_STRING");
+        }
+        if !missing.is_empty() {
+            return Self::Incomplete(missing);
+        }
+
+        Self::On(MailSettings {
+            to,
+            from,
+            max_retries,
+            backoff,
+            key_vault,
+            connection_string,
+        })
+    }
+}
+
+/// What sending an alarm e-mail needs (§5.8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MailSettings {
+    /// `ALERT_EMAIL_TO`, as written.
+    pub to: String,
+    /// `ALERT_EMAIL_FROM`.
+    pub from: String,
+    /// `ALERT_EMAIL_MAX_RETRIES`.
+    pub max_retries: u32,
+    /// `ALERT_EMAIL_RETRY_BACKOFF_SECONDS`.
+    pub backoff: std::time::Duration,
+    /// Where the connection string is kept, when it is in a vault (§5.8.7).
+    pub key_vault: Option<KeyVault>,
+    /// `ACS_CONNECTION_STRING`.
+    pub connection_string: Option<Secret>,
+}
+
+/// The vault holding the ACS connection string (§5.8.7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyVault {
+    /// `AZURE_KEY_VAULT_URL`, with no trailing slash.
+    pub url: String,
+    /// `ACS_EMAIL_SECRET_NAME`.
+    pub secret_name: String,
+    /// `ACS_SECRET_CACHE_TTL`.
+    pub keep: std::time::Duration,
+}
+
 /// Everything the dashboard was configured with.
 ///
 /// # Examples
@@ -260,6 +390,11 @@ pub struct Config {
     pub thresholds: Thresholds,
     /// `DASHBOARD_FLOW_QUEUES` — which queues are whose (§3.4).
     pub flow_queues: FlowQueues,
+    /// Whether an alarm can send e-mail (§5.8.5).
+    pub alert_email: AlertEmail,
+    /// How often the alarms are evaluated in the background, or `None` when
+    /// `ALARM_BACKGROUND_EVAL_ENABLED` is false (§5.9.2).
+    pub evaluation_interval: Option<std::time::Duration>,
     /// `API_CACHE_TTL` — how long `/api/status` is cached (§2.2.1).
     pub api_cache_ttl: std::time::Duration,
     /// `DEFAULT_LANGUAGE` (§6).
@@ -284,6 +419,15 @@ pub struct Config {
 }
 
 impl Config {
+    /// How often to evaluate the alarms in the background, or `None` when
+    /// there is no reason to: it is off, there is nowhere for rules to be, or
+    /// there is nothing to measure them with (§5.9.2).
+    #[must_use]
+    pub fn background_evaluation(&self) -> Option<std::time::Duration> {
+        self.evaluation_interval
+            .filter(|_| self.cosmos.is_enabled() && self.azure.has_log_analytics())
+    }
+
     /// Read from the process environment.
     ///
     /// # Errors
@@ -392,6 +536,21 @@ impl Config {
                 FlowQueues::default()
             });
 
+        let evaluation_seconds = reader.integer_or(
+            "ALARM_BACKGROUND_EVAL_INTERVAL_SECONDS",
+            DEFAULT_EVALUATION_SECONDS,
+        );
+        if evaluation_seconds < MIN_EVALUATION_SECONDS {
+            reader.invalid(
+                "ALARM_BACKGROUND_EVAL_INTERVAL_SECONDS",
+                format!("a whole number from {MIN_EVALUATION_SECONDS}"),
+                evaluation_seconds.to_string(),
+            );
+        }
+        let evaluation_interval = reader
+            .bool_or("ALARM_BACKGROUND_EVAL_ENABLED", true)
+            .then(|| std::time::Duration::from_secs(evaluation_seconds));
+
         let config = Self {
             listen: SocketAddr::new(host, port),
             auth,
@@ -414,6 +573,8 @@ impl Config {
                 dlq_warning: reader.integer_or("DLQ_WARNING_THRESHOLD", DEFAULT_DLQ_WARNING),
             },
             flow_queues,
+            alert_email: AlertEmail::read(reader),
+            evaluation_interval,
             api_cache_ttl: std::time::Duration::from_secs(
                 reader.integer_or("API_CACHE_TTL", DEFAULT_API_CACHE_TTL),
             ),
@@ -574,6 +735,72 @@ mod tests {
         )])
         .unwrap();
         assert_eq!(config.flow_queues.names(), ["hub-mpi", "hub-phw"]);
+    }
+
+    #[test]
+    fn alarm_e_mail_is_off_complete_or_says_what_is_missing() {
+        // `spec/15-dashboard.md` §5.8.5.
+        const ACS: &str = "endpoint=https://x.example.invalid;accesskey=c2VjcmV0";
+        let read = |pairs: &[(&str, &str)]| {
+            Config::from_pairs(pairs.iter().copied())
+                .unwrap()
+                .alert_email
+        };
+        let to = ("ALERT_EMAIL_TO", "to@example.invalid");
+        let from = ("ALERT_EMAIL_FROM", "from@example.invalid");
+        let on = ("ALERT_EMAIL_ENABLED", "true");
+
+        assert_eq!(read(&[to, from]), AlertEmail::Off);
+        assert_eq!(read(&[on]).missing().len(), 3);
+        assert_eq!(
+            read(&[on, from, ("ACS_CONNECTION_STRING", ACS)]).missing(),
+            ["ALERT_EMAIL_TO"]
+        );
+        assert_eq!(
+            read(&[on, to, from, ("ACS_CONNECTION_STRING", "nonsense")])
+                .missing()
+                .len(),
+            1
+        );
+        for connection in [
+            ("ACS_CONNECTION_STRING", ACS),
+            ("AZURE_KEY_VAULT_URL", "https://v.example.invalid/"),
+        ] {
+            let complete = read(&[on, to, from, connection]);
+            assert_eq!(complete.describe(), "on", "{complete:?}");
+            assert!(!format!("{complete:?}").contains("c2VjcmV0"));
+        }
+    }
+
+    #[test]
+    fn the_background_evaluation_runs_only_with_rules_and_something_to_measure() {
+        // `spec/15-dashboard.md` §5.9.2.
+        let rules = ("COSMOS_ENDPOINT", "https://c.example.invalid");
+        let logs = ("AZURE_LOG_ANALYTICS_WORKSPACE_ID", "w");
+        let every = |pairs: &[(&str, &str)]| {
+            Config::from_pairs(pairs.iter().copied())
+                .unwrap()
+                .background_evaluation()
+                .map(|interval| interval.as_secs())
+        };
+
+        assert_eq!(every(&[rules, logs]), Some(60));
+        assert_eq!(every(&[rules]), None);
+        assert_eq!(every(&[logs]), None);
+        assert_eq!(
+            every(&[rules, logs, ("ALARM_BACKGROUND_EVAL_ENABLED", "false")]),
+            None
+        );
+
+        for bad in [
+            ("ALARM_BACKGROUND_EVAL_INTERVAL_SECONDS", "29"),
+            ("ALARM_BACKGROUND_EVAL_ENABLED", "maybe"),
+            ("ALERT_EMAIL_RETRY_BACKOFF_SECONDS", "-1"),
+            ("ALERT_EMAIL_MAX_RETRIES", "many"),
+        ] {
+            let error = Config::from_pairs([bad]).unwrap_err().to_string();
+            assert!(error.contains(bad.0), "{error}");
+        }
     }
 
     #[test]

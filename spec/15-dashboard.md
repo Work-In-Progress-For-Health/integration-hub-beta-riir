@@ -452,7 +452,8 @@ order decides what an operator sees:
    state entry — so the next trip fires immediately rather than being
    swallowed by a stale cooldown.
 5. At or above the trip condition with no `last_alarm_at` reports
-   `critical`, stamps `last_alarm_at`, and escalates.
+   `critical`, stamps `last_alarm_at`, and escalates. (Only the background
+   evaluation stamps and escalates: §5.9.)
 6. At or above it within `alerting_gap_minutes` of `last_alarm_at` reports
    `suppressed` and does not escalate. Past that gap it reports `critical`
    again, re-stamps, and escalates again.
@@ -586,7 +587,9 @@ the next cycle reads the old state, finds no `last_alarm_at`, and escalates
 again — every thirty seconds, for as long as the write keeps failing.
 
 So the implementation holds the state it wrote **in memory** as well, and
-uses that when Cosmos cannot be read or written. The cost is that a restart
+uses that when Cosmos cannot be read or written. While the last write did not
+land, the memory is used **even if a read succeeds**: a throttled account
+answers reads with the state from before the alarm. The cost is that a restart
 during an outage loses the cooldowns, which is the durability §5.1.3 asks
 for and is a smaller harm than the alternative. Raised as §9.9.
 
@@ -627,6 +630,11 @@ holding the base64 SHA-256 of the body.
 §5.8.2 The message is
 `{"senderAddress", "recipients": {"to": [{"address"}]}, "content": {"subject", "html"}}`
 — the Python's shape, so a working sender configuration keeps working.
+`ALERT_EMAIL_TO` may name several addresses, separated by commas or semicolons,
+each its own entry of `to` and a repeated one sent once, as in the Python. The
+subject and body name the alarm, the rule, its `workflow_id`, its limit and the
+time. They carry no message content, and a rule's name is escaped in the body
+and loses its control characters in the subject.
 
 §5.8.3 **Sending MUST NOT be able to fail an evaluation.** A failure is
 logged and the cycle continues. An alarm that could not be e-mailed is
@@ -636,16 +644,65 @@ evaluating the other rules.
 §5.8.4 **A `429` is retried with backoff**, honouring `Retry-After` when the
 response carries one and doubling `ALERT_EMAIL_RETRY_BACKOFF_SECONDS`
 otherwise, up to `ALERT_EMAIL_MAX_RETRIES`. The ACS sandbox domain has a
-low fixed quota and several alarms firing in one cycle reach it easily.
+low fixed quota and several alarms firing in one cycle reach it easily. One
+wait is at most 60 seconds. A `Retry-After` longer than that is not shortened:
+the send is given up (§5.9.3), and no other is tried until the time has passed.
 
 §5.8.5 E-mail is sent only when every part is configured:
 `ALERT_EMAIL_ENABLED`, a connection string, `ALERT_EMAIL_TO` and
 `ALERT_EMAIL_FROM`. A partially configured deployment MUST NOT enable the
 controls that offer it, or an operator ticks a box that silently does
-nothing.
+nothing. `ALERT_EMAIL_ENABLED` with a part missing is said at start-up, in the
+log and on `/alarms`, naming the variable. It does not stop the dashboard: the
+pages are still needed. Every escalation is then a failed send (§5.9.3).
 
 §5.8.6 The connection string is a secret and MUST NOT reach a log line, an
 error or a `Debug` rendering — it carries the account access key.
+
+§5.8.7 With `AZURE_KEY_VAULT_URL` set, the connection string is the secret
+`ACS_EMAIL_SECRET_NAME` of that vault, read as
+`GET {vault}/secrets/{name}?api-version=7.4` with a token for
+`https://vault.azure.net`, and kept for `ACS_SECRET_CACHE_TTL` seconds. When it
+cannot be read, the last one read is used, then `ACS_CONNECTION_STRING`, as in
+the Python; with neither the send fails (§5.9.3).
+
+### §5.9 Background evaluation
+
+§5.9.1 **Looking at an alarm does not change it.** A page or an API route
+evaluates the rules to show them. It writes no state, starts no cooldown and
+sends nothing. Until 2026-12-22 a page view was the only evaluation there was: it
+stamped `last_alarm_at` and discarded the escalation, nothing called the mailer,
+and so no alarm ever sent an e-mail, while the page said `suppressed`, which
+means "already sent".
+
+§5.9.2 A background task evaluates every rule, sends what escalates, and stores
+the state: at start, then `ALARM_BACKGROUND_EVAL_INTERVAL_SECONDS` after each
+evaluation ends (default 60; below 30 is a startup failure). It runs when
+`ALARM_BACKGROUND_EVAL_ENABLED` is true (the default) and both `COSMOS_ENDPOINT`
+and `AZURE_LOG_ANALYTICS_WORKSPACE_ID` are set; without the first there are no
+rules, and without the second nothing to measure. The names and defaults are
+upstream's (`#487`).
+
+§5.9.3 **A failed send does not start the cooldown.** The rule's stored state
+stays as it was, the failure is logged, and the next evaluation tries again.
+Otherwise one failed send would silence the alarm for a whole
+`alerting_gap_minutes` with nobody told. The rule stays `critical` on the page
+meanwhile. A send that timed out may have been delivered, so an e-mail can arrive
+twice; twice is better than never. With e-mail off (`ALERT_EMAIL_ENABLED`
+false), or for a rule that may not send (§5.2.1), there is no send to fail, and
+the cooldown starts.
+
+§5.9.4 One alarm's failure does not stop the other two (§5.6.3). On shutdown the
+task starts no further query or send and cuts a retry wait short; a send already
+under way is finished and its state stored. The process waits 20 seconds for it.
+
+§5.9.5 **Run one replica with the background evaluation on.** Each process
+evaluates for itself, so two would send two e-mails. Upstream prevents this with
+a lease in Cosmos; that is not ported.
+
+§5.9.6 `/alarms` says whether the background evaluation is on, when it last
+finished, and whether e-mail is off, on, or on and incomplete, so that a task
+that has stopped can be seen.
 
 ---
 

@@ -32,6 +32,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use dashboard::alarm::cosmos_store::{CosmosStore, Credential};
+use dashboard::alarm::evaluator;
+use dashboard::alarm::notify::AlarmMail;
 use dashboard::azure::http::HttpsClient;
 use dashboard::azure::live::LiveObservatory;
 use dashboard::azure::token::TokenSource;
@@ -90,31 +92,7 @@ async fn run() -> ExitCode {
         "dashboard starting"
     );
 
-    // §1.2's whole point: with nothing configured the dashboard still
-    // serves, reporting unknown rather than zero. `LiveObservatory` is
-    // built either way — it is the *configuration* that decides what it can
-    // answer, not a branch here, so there is no second code path that only
-    // runs in production.
-    if !config.azure.has_log_analytics() && !config.azure.has_service_bus() {
-        tracing::info!(
-            "no Azure configuration found; every page will render with unknown values \
-             (spec/15-dashboard.md §1.2)"
-        );
-    }
-    let unmapped = config.flow_queues.unmapped();
-    if config.azure.has_service_bus() && !unmapped.is_empty() {
-        tracing::warn!(
-            flows = ?unmapped,
-            "these flows have no queue in DASHBOARD_FLOW_QUEUES, so their health is unknown \
-             (spec/15-dashboard.md §3.4)"
-        );
-    }
-    if config.cosmos == CosmosMode::Disabled {
-        tracing::info!(
-            "COSMOS_ENDPOINT is not set, so alarm configuration is not persisted \
-             (spec/15-dashboard.md §5.6)"
-        );
-    }
+    log_what_is_not_configured(&config);
 
     // `spec/18-deployment.md` §4.3 — before binding a port. A service
     // that answers its health check while unable to complete a TLS
@@ -169,6 +147,87 @@ async fn run() -> ExitCode {
     }
 }
 
+/// Say what this deployment cannot show or do, once, at start.
+fn log_what_is_not_configured(config: &Config) {
+    // §1.2's whole point: with nothing configured the dashboard still
+    // serves, reporting unknown rather than zero. `LiveObservatory` is
+    // built either way — it is the *configuration* that decides what it can
+    // answer, not a branch here, so there is no second code path that only
+    // runs in production.
+    if !config.azure.has_log_analytics() && !config.azure.has_service_bus() {
+        tracing::info!(
+            "no Azure configuration found; every page will render with unknown values \
+             (spec/15-dashboard.md §1.2)"
+        );
+    }
+    let unmapped = config.flow_queues.unmapped();
+    if config.azure.has_service_bus() && !unmapped.is_empty() {
+        tracing::warn!(
+            flows = ?unmapped,
+            "these flows have no queue in DASHBOARD_FLOW_QUEUES, so their health is unknown \
+             (spec/15-dashboard.md §3.4)"
+        );
+    }
+    if !config.alert_email.missing().is_empty() {
+        tracing::error!(
+            missing = ?config.alert_email.missing(),
+            "ALERT_EMAIL_ENABLED is set and no alarm e-mail can be sent \
+             (spec/15-dashboard.md §5.8.5)"
+        );
+    }
+    if config.background_evaluation().is_none() {
+        tracing::warn!(
+            alert_email = config.alert_email.describe(),
+            "the alarms are not evaluated in the background, so none sends an e-mail; it needs \
+             COSMOS_ENDPOINT, AZURE_LOG_ANALYTICS_WORKSPACE_ID and ALARM_BACKGROUND_EVAL_ENABLED \
+             (spec/15-dashboard.md §5.9.2)"
+        );
+    }
+    if config.cosmos == CosmosMode::Disabled {
+        tracing::info!(
+            "COSMOS_ENDPOINT is not set, so alarm configuration is not persisted \
+             (spec/15-dashboard.md §5.6)"
+        );
+    }
+}
+
+/// How long a stop waits for an alarm e-mail under way (§5.9.4).
+///
+/// Under the 30 seconds Container Apps allows before it kills the process.
+const EVALUATION_STOP: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Start evaluating the alarms in the background, when configured (§5.9.2).
+fn start_evaluation<O, S>(
+    state: &Arc<AppState<O, S>>,
+    shutdown: &Shutdown,
+) -> Result<Option<tokio::task::JoinHandle<()>>, ihb_tls::TrustError>
+where
+    O: dashboard::observe::Observatory,
+    S: dashboard::alarm::store::AlarmStore,
+{
+    let Some(interval) = state.config.background_evaluation() else {
+        return Ok(None);
+    };
+    let mail = AlarmMail::new(
+        &state.config.alert_email,
+        &state.config.auth,
+        HttpsClient::new()?,
+        shutdown.watcher(),
+    );
+    tracing::info!(
+        every_seconds = interval.as_secs(),
+        alert_email = state.config.alert_email.describe(),
+        "evaluating the alarms in the background"
+    );
+
+    Ok(Some(tokio::spawn(evaluator::run(
+        Arc::clone(state),
+        mail,
+        interval,
+        shutdown.watcher(),
+    ))))
+}
+
 /// Bind, serve and shut down.
 async fn serve<O, S>(state: Arc<AppState<O, S>>, listen: std::net::SocketAddr) -> ExitCode
 where
@@ -186,12 +245,30 @@ where
         }
     };
 
+    let evaluation = match start_evaluation(&state, &shutdown) {
+        Ok(evaluation) => evaluation,
+        Err(error) => {
+            tracing::error!(%error, "could not build the HTTPS client for the alarm e-mail");
+            return ExitCode::FAILURE;
+        }
+    };
+
     tracing::info!(%listen, "dashboard listening");
 
     let watcher = shutdown.watcher();
     let served = axum::serve(listener, router(state))
         .with_graceful_shutdown(async move { watcher.wait().await })
         .await;
+
+    // The server can also end by failing, which no signal announced.
+    shutdown.stop();
+    if let Some(evaluation) = evaluation {
+        match tokio::time::timeout(EVALUATION_STOP, evaluation).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::error!(%error, "the alarm evaluation had failed"),
+            Err(_) => tracing::warn!("the alarm evaluation did not stop in time"),
+        }
+    }
 
     match served {
         Ok(()) => {

@@ -1397,3 +1397,153 @@ async fn each_rule_is_evaluated_with_its_own_thresholds_and_window() {
         assert_eq!(statuses[id], expected, "{id}: {statuses:?}");
     }
 }
+
+/// Records what it was told of, and signals each time.
+struct Recorder(tokio::sync::mpsc::UnboundedSender<String>);
+
+impl dashboard::alarm::notify::Notifier for Recorder {
+    async fn notify(
+        &self,
+        _partition: dashboard::alarm::store::Partition,
+        row: &dashboard::alarm::rules::Row,
+        _now: time::OffsetDateTime,
+    ) -> dashboard::alarm::notify::Delivery {
+        self.0.send(row.rule.id.clone()).unwrap();
+        dashboard::alarm::notify::Delivery::Settled
+    }
+}
+
+/// An application with one rule that has tripped and wants an e-mail at any
+/// hour.
+fn app_in_alarm() -> App<OneFailureAMinute, dashboard::alarm::store::InMemory> {
+    use dashboard::alarm::RuleConfig;
+    use dashboard::alarm::store::{InMemory, Partition};
+
+    let store = InMemory::new();
+    store.add(
+        Partition::Alarm3,
+        RuleConfig {
+            email_alerts_enabled: true,
+            email_ooh_enabled: true,
+            ..RuleConfig::for_test("phw-to-mpi")
+        },
+    );
+    let config = Config::from_pairs([
+        ("COSMOS_ENDPOINT", "https://cosmos.example.invalid"),
+        ("AZURE_LOG_ANALYTICS_WORKSPACE_ID", "w"),
+    ])
+    .unwrap();
+    App {
+        state: Arc::new(AppState::with_alarms(OneFailureAMinute, store, config)),
+    }
+}
+
+#[tokio::test]
+async fn looking_at_an_alarm_does_not_use_up_its_e_mail() {
+    // `spec/15-dashboard.md` §5.9.1. The first page view stamped the cooldown
+    // and dropped the escalation, so no alarm ever sent an e-mail.
+    let app = app_in_alarm();
+    for route in [
+        "/alarms",
+        "/api/alarms/status",
+        "/api/status",
+        "/api/refresh",
+    ] {
+        app.get(route).await;
+        assert_eq!(
+            rule_statuses(&app).await["phw-to-mpi"],
+            "critical",
+            "{route}"
+        );
+    }
+
+    let shutdown = ihb_runtime::shutdown::Shutdown::new();
+    let (told, mut heard) = tokio::sync::mpsc::unbounded_channel();
+    let notifier = Recorder(told);
+    let now = time::OffsetDateTime::now_utc();
+    app.state
+        .escalate_alarms(now, &notifier, &shutdown.watcher())
+        .await;
+    assert_eq!(heard.try_recv().unwrap(), "phw-to-mpi");
+
+    // Sent, so now it is in its cooldown: on the page, and for the next one.
+    assert_eq!(rule_statuses(&app).await["phw-to-mpi"], "suppressed");
+    app.state
+        .escalate_alarms(now, &notifier, &shutdown.watcher())
+        .await;
+    assert!(heard.try_recv().is_err(), "one e-mail, not two");
+}
+
+#[tokio::test]
+async fn the_background_evaluation_sends_with_no_page_open_and_stops_when_told() {
+    // `spec/15-dashboard.md` §5.9.2 and §5.9.4.
+    let app = app_in_alarm();
+    let shutdown = ihb_runtime::shutdown::Shutdown::new();
+    let (told, mut heard) = tokio::sync::mpsc::unbounded_channel();
+
+    let task = tokio::spawn(dashboard::alarm::evaluator::run(
+        Arc::clone(&app.state),
+        Recorder(told),
+        std::time::Duration::from_secs(3600),
+        shutdown.watcher(),
+    ));
+    let limit = std::time::Duration::from_secs(10);
+    let rule = tokio::time::timeout(limit, heard.recv()).await.unwrap();
+    assert_eq!(rule.as_deref(), Some("phw-to-mpi"));
+
+    // It is waiting an hour for the next one, and does not finish waiting.
+    shutdown.stop();
+    tokio::time::timeout(limit, task).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn an_evaluation_told_to_stop_sends_nothing() {
+    // §5.9.4 — and stores nothing, so the next process sends it.
+    let app = app_in_alarm();
+    let shutdown = ihb_runtime::shutdown::Shutdown::new();
+    shutdown.stop();
+    let (told, mut heard) = tokio::sync::mpsc::unbounded_channel();
+
+    app.state
+        .escalate_alarms(
+            time::OffsetDateTime::now_utc(),
+            &Recorder(told),
+            &shutdown.watcher(),
+        )
+        .await;
+
+    assert!(heard.try_recv().is_err());
+    assert_eq!(rule_statuses(&app).await["phw-to-mpi"], "critical");
+}
+
+#[tokio::test]
+async fn the_alarm_page_says_whether_anybody_will_be_told() {
+    // `spec/15-dashboard.md` §5.8.5 and §5.9.6.
+    let (_, page) = app_with(Unconfigured).get("/alarms").await;
+    assert!(page.contains("<strong>not running</strong>"), "{page}");
+
+    let app = app_in_alarm();
+    let (_, page) = app.get("/alarms").await;
+    assert!(page.contains("every 60 seconds"), "{page}");
+    assert!(page.contains("not yet"), "{page}");
+    assert!(page.contains("Alarm e-mail is off"), "{page}");
+
+    let (told, _heard) = tokio::sync::mpsc::unbounded_channel();
+    app.state
+        .escalate_alarms(
+            time::macros::datetime!(2026-12-22 10:00 UTC),
+            &Recorder(told),
+            &ihb_runtime::shutdown::Shutdown::new().watcher(),
+        )
+        .await;
+    let (_, page) = app.get("/alarms").await;
+    assert!(page.contains("last at 2026-12-22T10:00:00Z"), "{page}");
+
+    let config = Config::from_pairs([("ALERT_EMAIL_ENABLED", "true")]).unwrap();
+    let app = App {
+        state: Arc::new(AppState::new(Unconfigured, config)),
+    };
+    let (_, page) = app.get("/alarms").await;
+    assert!(page.contains("<strong>cannot be sent</strong>"), "{page}");
+    assert!(page.contains("ALERT_EMAIL_TO"), "{page}");
+}

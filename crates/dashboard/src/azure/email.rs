@@ -6,12 +6,13 @@
 //!
 //! §5.8.3. An alarm that could not be e-mailed is still an alarm on the
 //! page, and an ACS outage must not stop the dashboard evaluating the other
-//! rules. So [`Mailer::send`] returns whether it worked and nothing above
-//! it treats that as fatal.
+//! rules. So nothing above [`Mailer::send`] treats an [`Unsent`] as fatal; it
+//! decides only whether the cooldown starts (§5.9.3).
 
 use std::time::Duration;
 
 use ihb_config::Secret;
+use ihb_runtime::shutdown::Watcher;
 
 use crate::azure::http::{HttpError, HttpsClient};
 
@@ -20,6 +21,60 @@ use crate::azure::http::{HttpError, HttpsClient};
 /// Pinned here for the reason the ARM versions are: the SDK owned it in the
 /// Python and this workspace owns it now.
 pub const ACS_API_VERSION: &str = "2023-03-31";
+
+/// The longest wait between two tries of one send (§5.8.4).
+pub const MAX_RETRY_WAIT: Duration = Duration::from_secs(60);
+
+/// A message that was not sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unsent {
+    /// How long ACS asked to be left alone, when it said.
+    pub retry_after: Option<Duration>,
+}
+
+/// The addresses in an `ALERT_EMAIL_TO`, each once (§5.8.2).
+///
+/// # Examples
+///
+/// ```
+/// use dashboard::azure::email::recipients;
+///
+/// assert_eq!(recipients("a@x; b@x,A@x ,"), ["a@x", "b@x"]);
+/// ```
+#[must_use]
+pub fn recipients(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for address in text.split([',', ';']).map(str::trim) {
+        if !address.is_empty() && !found.iter().any(|f| f.eq_ignore_ascii_case(address)) {
+            found.push(address.to_string());
+        }
+    }
+    found
+}
+
+/// How long to wait before trying a failed send again, or `None` when it is
+/// not to be tried again (§5.8.4).
+fn retry_wait(error: &HttpError, attempt: u32, backoff: Duration) -> Option<Duration> {
+    let HttpError::Status {
+        code: 429,
+        retry_after,
+        ..
+    } = error
+    else {
+        return None;
+    };
+    // The wait doubles each time. One that cannot be computed is not
+    // invented, so the send gives up as it does when the retries run out
+    // (RCA-INT-4). Nor is one over the ceiling shortened: trying sooner than
+    // ACS asked is what §5.8.4 rules out.
+    retry_after
+        .or_else(|| {
+            2_u32
+                .checked_pow(attempt)
+                .and_then(|factor| backoff.checked_mul(factor))
+        })
+        .filter(|wait| *wait <= MAX_RETRY_WAIT)
+}
 
 /// Where an ACS connection string's parts come from.
 ///
@@ -90,8 +145,8 @@ pub struct Mailer {
     acs: AcsEndpoint,
     /// `ALERT_EMAIL_FROM`.
     from: String,
-    /// `ALERT_EMAIL_TO`.
-    to: String,
+    /// `ALERT_EMAIL_TO`, never empty.
+    to: Vec<String>,
     /// `ALERT_EMAIL_MAX_RETRIES`.
     max_retries: u32,
     /// `ALERT_EMAIL_RETRY_BACKOFF_SECONDS`.
@@ -118,12 +173,12 @@ impl Mailer {
         // than none: it makes the page offer a control that does nothing.
         let acs = AcsEndpoint::parse(connection_string?.expose()).ok()?;
         let from = from.filter(|value| !value.trim().is_empty())?;
-        let to = to.filter(|value| !value.trim().is_empty())?;
+        let to = to.map(recipients).filter(|to| !to.is_empty())?;
 
         Some(Self {
             acs,
             from: from.to_string(),
-            to: to.to_string(),
+            to,
             max_retries,
             backoff,
             client,
@@ -135,18 +190,28 @@ impl Mailer {
     pub fn message(&self, subject: &str, html: &str) -> String {
         serde_json::json!({
             "senderAddress": self.from,
-            "recipients": { "to": [{ "address": self.to }] },
+            "recipients": {
+                "to": self
+                    .to
+                    .iter()
+                    .map(|address| serde_json::json!({ "address": address }))
+                    .collect::<Vec<_>>(),
+            },
             "content": { "subject": subject, "html": html },
         })
         .to_string()
     }
 
-    /// Send one message.
+    /// Send one message, trying again when ACS is throttling.
     ///
-    /// Returns whether it was sent. **Never** an error the caller must
-    /// handle: §5.8.3 makes an ACS failure a log line, not something that
-    /// can stop an evaluation cycle.
-    pub async fn send(&self, subject: &str, html: &str) -> bool {
+    /// A stop cuts a wait short and gives the send up, so that shutdown does
+    /// not wait on a quota (§5.9.4).
+    ///
+    /// # Errors
+    ///
+    /// [`Unsent`], already logged. §5.8.3 makes an ACS failure a log line, not
+    /// something that can stop an evaluation cycle.
+    pub async fn send(&self, subject: &str, html: &str, watcher: &Watcher) -> Result<(), Unsent> {
         let body = self.message(subject, html);
         let url = format!(
             "{}/emails:send?api-version={ACS_API_VERSION}",
@@ -154,39 +219,37 @@ impl Mailer {
         );
 
         for attempt in 0..=self.max_retries {
-            match self.attempt(&url, &body).await {
-                Ok(()) => return true,
-                Err(error) => {
-                    let retryable = matches!(error, HttpError::Status { code: 429, .. });
-                    // §5.8.4 — the sandbox quota is low and several alarms
-                    // firing in one cycle reach it easily. The wait doubles
-                    // each time; one that cannot be computed is not
-                    // invented (no ceiling is declared), so the send gives
-                    // up as it does when the retries run out (RCA-INT-4).
-                    let wait = 2_u32
-                        .checked_pow(attempt)
-                        .and_then(|factor| self.backoff.checked_mul(factor));
-                    if retryable
-                        && attempt < self.max_retries
-                        && let (Some(wait), Some(next)) = (wait, attempt.checked_add(1))
-                    {
-                        tracing::warn!(
-                            %error,
-                            attempt = next,
-                            wait_seconds = wait.as_secs(),
-                            "ACS throttled the alert e-mail; retrying"
-                        );
-                        tokio::time::sleep(wait).await;
-                        continue;
-                    }
+            let Err(error) = self.attempt(&url, &body).await else {
+                return Ok(());
+            };
 
-                    tracing::error!(%error, %subject, "could not send the alert e-mail");
-                    return false;
+            if attempt < self.max_retries
+                && let Some(wait) = retry_wait(&error, attempt, self.backoff)
+            {
+                tracing::warn!(
+                    %error,
+                    wait_seconds = wait.as_secs(),
+                    "ACS throttled the alert e-mail; retrying"
+                );
+                if watcher.sleep(wait).await {
+                    continue;
                 }
             }
+
+            tracing::error!(%error, %subject, "could not send the alert e-mail");
+            let retry_after = match error {
+                HttpError::Status {
+                    code: 429,
+                    retry_after,
+                    ..
+                } => retry_after,
+                _ => None,
+            };
+            return Err(Unsent { retry_after });
         }
 
-        false
+        // The range is never empty, so this is not reached.
+        Err(Unsent { retry_after: None })
     }
 
     /// One send attempt.
@@ -384,7 +447,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_send_failure_is_false_rather_than_an_error() {
+    async fn a_failed_send_is_reported_and_not_fatal() {
         // §5.8.3 — an ACS outage must not stop the dashboard evaluating
         // the other rules. `.invalid` is reserved by RFC 2606 and never
         // resolves, so this is a real failure rather than a mocked one.
@@ -400,7 +463,61 @@ mod tests {
         )
         .unwrap();
 
-        assert!(!mailer.send("subject", "<p>body</p>").await);
+        let shutdown = ihb_runtime::shutdown::Shutdown::new();
+        assert_eq!(
+            mailer
+                .send("subject", "<p>body</p>", &shutdown.watcher())
+                .await,
+            Err(Unsent { retry_after: None })
+        );
+    }
+
+    #[test]
+    fn only_a_throttled_send_is_tried_again_and_as_late_as_asked() {
+        // `spec/15-dashboard.md` §5.8.4.
+        let answered = |code, retry_after: Option<u64>| HttpError::Status {
+            code,
+            body: String::new(),
+            retry_after: retry_after.map(Duration::from_secs),
+        };
+        let wait = |error: &HttpError, attempt| {
+            retry_wait(error, attempt, Duration::from_secs(2)).map(|wait| wait.as_secs())
+        };
+
+        assert_eq!(wait(&answered(429, None), 0), Some(2));
+        assert_eq!(wait(&answered(429, None), 3), Some(16));
+        assert_eq!(wait(&answered(429, Some(45)), 0), Some(45));
+
+        // Longer than the ceiling is given up, not shortened.
+        assert_eq!(wait(&answered(429, Some(61)), 0), None);
+        assert_eq!(wait(&answered(429, None), 5), None);
+        assert_eq!(wait(&answered(429, None), u32::MAX), None);
+
+        assert_eq!(wait(&answered(500, Some(1)), 0), None);
+        assert_eq!(wait(&HttpError::Timeout, 0), None);
+    }
+
+    #[test]
+    fn every_recipient_is_an_entry_of_its_own() {
+        // §5.8.2 — a list in one entry is one address that does not exist.
+        let mailer = Mailer::new(
+            Some(&Secret::new("endpoint=https://x/;accesskey=c2VjcmV0")),
+            Some("from@example.invalid"),
+            Some("one@example.invalid; two@example.invalid"),
+            0,
+            Duration::ZERO,
+            client(),
+        )
+        .unwrap();
+        let body: serde_json::Value = serde_json::from_str(&mailer.message("s", "h")).unwrap();
+
+        assert_eq!(
+            body["recipients"]["to"],
+            serde_json::json!([
+                {"address": "one@example.invalid"},
+                {"address": "two@example.invalid"}
+            ])
+        );
     }
 
     #[test]

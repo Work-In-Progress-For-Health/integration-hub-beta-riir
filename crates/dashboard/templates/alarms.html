@@ -26,6 +26,23 @@
 </p>
 {% endif %}
 
+{# §5.9.6 -- nobody is told of an alarm unless both of these are on, and a page
+   that looked the same either way hid it. #}
+{% if !email_missing.is_empty() %}
+<p class="unavailable">
+  Alarm e-mail is on but <strong>cannot be sent</strong>. Not set:
+  {% for name in email_missing %}<code>{{ name }}</code>{% if !loop.last %}, {% endif %}{% endfor %}.
+</p>
+{% endif %}
+<p class="muted">
+  {% match every %}
+  {% when Some with (seconds) %}Evaluated in the background every {{ seconds }} seconds;
+  {% match last_evaluated %}{% when Some with (at) %}last at {{ at }}{% when None %}not yet{% endmatch %}.
+  {% when None %}The background evaluation is <strong>not running</strong>, so no alarm e-mail is sent.
+  {% endmatch %}
+  {% if email == "off" %}Alarm e-mail is off.{% endif %}
+</p>
+
 <p class="pause-indicator">
   <a href="/alarms/pauses">{{ pauses.active }} paused / {{ pauses.scheduled }} scheduled</a>
   &middot; <a href="/alarms/pauses">Manage alarm pauses</a>

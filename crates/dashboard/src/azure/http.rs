@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Bytes;
-use hyper::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HOST};
+use hyper::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HOST, RETRY_AFTER};
 use hyper::{Request, Uri};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
@@ -56,6 +56,8 @@ pub enum HttpError {
         code: u16,
         /// As much of the body as is worth logging.
         body: String,
+        /// How long the service asked to be left alone, when it said.
+        retry_after: Option<Duration>,
     },
     /// The answer arrived and was not what was expected.
     Body(String),
@@ -67,7 +69,7 @@ impl std::fmt::Display for HttpError {
             Self::Url(reason) => write!(f, "the URL is not usable: {reason}"),
             Self::Connect(reason) => write!(f, "could not connect: {reason}"),
             Self::Timeout => write!(f, "no answer within {REQUEST_TIMEOUT:?}"),
-            Self::Status { code, body } => write!(f, "the service answered {code}: {body}"),
+            Self::Status { code, body, .. } => write!(f, "the service answered {code}: {body}"),
             Self::Body(reason) => write!(f, "the answer could not be read: {reason}"),
         }
     }
@@ -372,6 +374,11 @@ impl HttpsClient {
             .map_err(|e| HttpError::Connect(e.to_string()))?;
 
         let status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get(RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|text| parse_retry_after(text, time::OffsetDateTime::now_utc()));
         let collected = Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
             .collect()
             .await
@@ -385,6 +392,7 @@ impl HttpsClient {
                 // Truncated on a character boundary: a body that is not
                 // UTF-8 must not panic the slice.
                 body: body.chars().take(ERROR_BODY_LIMIT).collect(),
+                retry_after,
             });
         }
 
@@ -395,6 +403,24 @@ impl HttpsClient {
 
         serde_json::from_slice(&collected).map_err(|e| HttpError::Body(e.to_string()))
     }
+}
+
+/// Read a `Retry-After`: seconds, or the date to wait for (RFC 9110 §10.2.3).
+///
+/// A date already past is no wait. Anything else is no answer, and the caller
+/// uses its own schedule (§5.8.4).
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "RCA-EXC-2: the difference of two OffsetDateTime always fits a Duration"
+)]
+fn parse_retry_after(text: &str, now: time::OffsetDateTime) -> Option<Duration> {
+    let text = text.trim();
+    if let Ok(seconds) = text.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let until =
+        time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc2822).ok()?;
+    Some(Duration::try_from(until - now).unwrap_or(Duration::ZERO))
 }
 
 /// The verbs used here.
@@ -480,6 +506,7 @@ mod tests {
             HttpError::Status {
                 code: 403,
                 body: "Forbidden".to_string(),
+                retry_after: None,
             },
             HttpError::Body("expected object".to_string()),
         ];
@@ -496,12 +523,30 @@ mod tests {
         assert!(
             HttpError::Status {
                 code: 403,
-                body: "Forbidden".to_string()
+                body: "Forbidden".to_string(),
+                retry_after: None,
             }
             .to_string()
             .contains("403"),
             "the status is the first thing to look at"
         );
+    }
+
+    #[test]
+    fn retry_after_is_seconds_or_a_date() {
+        // `spec/15-dashboard.md` §5.8.4.
+        let now = time::macros::datetime!(2026-12-22 10:00:00 UTC);
+        let parse = |text| parse_retry_after(text, now);
+
+        assert_eq!(parse("120"), Some(Duration::from_secs(120)));
+        assert_eq!(
+            parse("Tue, 22 Dec 2026 10:00:30 GMT"),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(parse("Tue, 22 Dec 2026 09:00:00 GMT"), Some(Duration::ZERO));
+        for other in ["", "soon", "-5", "1.5"] {
+            assert_eq!(parse(other), None, "{other}");
+        }
     }
 
     #[test]

@@ -115,6 +115,16 @@ impl std::fmt::Debug for Credential {
     }
 }
 
+/// The state this process last wrote, or tried to (§5.6.2).
+#[derive(Debug, Clone)]
+struct Remembered {
+    /// The state.
+    state: BTreeMap<String, RuleState>,
+    /// Whether the write landed. Until it does, what Cosmos holds is older
+    /// than this.
+    stored: bool,
+}
+
 /// An [`AlarmStore`] backed by Cosmos DB.
 #[derive(Debug)]
 pub struct CosmosStore {
@@ -129,7 +139,7 @@ pub struct CosmosStore {
     /// The HTTPS client.
     client: HttpsClient,
     /// §5.6.2's in-memory layer — see this module's documentation.
-    remembered: Mutex<BTreeMap<Partition, BTreeMap<String, RuleState>>>,
+    remembered: Mutex<BTreeMap<Partition, Remembered>>,
     /// §5.6.4's pause after a connectivity failure.
     backoff: Backoff,
 }
@@ -253,6 +263,12 @@ impl AlarmStore for CosmosStore {
     }
 
     async fn state(&self, partition: Partition) -> Result<BTreeMap<String, RuleState>, StoreError> {
+        // §5.6.2 — a throttled account still answers reads, with the state
+        // from before the alarm. Believing it would escalate again.
+        if let Some(remembered) = self.remembered(partition).filter(|r| !r.stored) {
+            return Ok(remembered.state);
+        }
+
         match self.read(partition, STATE_DOC_ID).await {
             Ok(Some(document)) => Ok(parse_state(&document)),
             Ok(None) => Ok(BTreeMap::new()),
@@ -266,7 +282,7 @@ impl AlarmStore for CosmosStore {
                         alarm = partition.as_str(),
                         "the alarm state could not be read; using what this process last wrote"
                     );
-                    return Ok(remembered);
+                    return Ok(remembered.state);
                 }
                 Err(error)
             }
@@ -281,7 +297,13 @@ impl AlarmStore for CosmosStore {
         // §5.6.2 — remembered **first**, so the cooldown holds even if the
         // write does not land. This ordering is the whole point.
         if let Ok(mut remembered) = self.remembered.lock() {
-            remembered.insert(partition, state.clone());
+            remembered.insert(
+                partition,
+                Remembered {
+                    state: state.clone(),
+                    stored: false,
+                },
+            );
         }
 
         let link = documents_link(&self.database, &self.container);
@@ -299,7 +321,10 @@ impl AlarmStore for CosmosStore {
         let url = documents_url(&self.endpoint, &self.database, &self.container);
 
         match self.client.post_json_with(&url, &borrowed, body).await {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                self.landed(partition);
+                Ok(())
+            }
             Err(error) => Err(self.failed(&error)),
         }
     }
@@ -435,8 +460,17 @@ pub fn parse_query_response(response: &serde_json::Value) -> Vec<serde_json::Val
 
 impl CosmosStore {
     /// What this process last wrote for a partition (§5.6.2).
-    fn remembered(&self, partition: Partition) -> Option<BTreeMap<String, RuleState>> {
+    fn remembered(&self, partition: Partition) -> Option<Remembered> {
         self.remembered.lock().ok()?.get(&partition).cloned()
+    }
+
+    /// Note that the last write of a partition's state reached Cosmos.
+    fn landed(&self, partition: Partition) {
+        if let Ok(mut remembered) = self.remembered.lock()
+            && let Some(entry) = remembered.get_mut(&partition)
+        {
+            entry.stored = true;
+        }
     }
 }
 
@@ -938,6 +972,7 @@ mod tests {
                 &HttpError::Status {
                     code,
                     body: String::new(),
+                    retry_after: None,
                 },
                 now,
             );
@@ -970,9 +1005,12 @@ mod write_failure_tests {
     use time::OffsetDateTime;
     use time::macros::datetime;
 
+    use crate::alarm::cosmos_store::{CosmosStore, Credential};
     use crate::alarm::rules::evaluate_all;
     use crate::alarm::store::{AlarmStore, Partition, StoreError};
     use crate::alarm::{RuleConfig, RuleState, Status, Trip};
+    use crate::azure::http::HttpsClient;
+    use ihb_config::Secret;
 
     /// A store whose reads work and whose writes are rejected, holding
     /// what it was asked to write the way [`super::CosmosStore`] does.
@@ -1072,6 +1110,36 @@ mod write_failure_tests {
             .unwrap();
         assert_eq!(third[0].outcome.status, Status::Suppressed);
         assert!(!third[0].outcome.escalate);
+    }
+
+    #[tokio::test]
+    async fn a_state_that_was_not_stored_is_used_instead_of_what_cosmos_holds() {
+        // `spec/15-dashboard.md` §5.6.2. Reads that succeed while writes do
+        // not is what a throttled account does, and the read is then of the
+        // state from before the alarm.
+        let store = CosmosStore::new(
+            // Nothing listens on port 1, so the write fails at once.
+            "https://127.0.0.1:1".to_string(),
+            "d".to_string(),
+            "c".to_string(),
+            Credential::Key(Secret::new("c2VjcmV0")),
+            HttpsClient::new().unwrap(),
+        );
+        let state = BTreeMap::from([(
+            "r".to_string(),
+            RuleState {
+                last_alarm_at: Some(NOW),
+                ..RuleState::default()
+            },
+        )]);
+
+        assert!(store.put_state(Partition::Alarm1, &state).await.is_err());
+        assert!(!store.remembered(Partition::Alarm1).unwrap().stored);
+        assert_eq!(store.state(Partition::Alarm1).await.unwrap(), state);
+
+        // Once a write lands, Cosmos is asked again.
+        store.landed(Partition::Alarm1);
+        assert!(store.remembered(Partition::Alarm1).unwrap().stored);
     }
 
     #[tokio::test]

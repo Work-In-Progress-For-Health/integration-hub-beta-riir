@@ -26,6 +26,8 @@ use time::OffsetDateTime;
 
 pub mod cosmos_store;
 pub mod documents;
+pub mod evaluator;
+pub mod notify;
 pub mod pause;
 pub mod rules;
 pub mod store;

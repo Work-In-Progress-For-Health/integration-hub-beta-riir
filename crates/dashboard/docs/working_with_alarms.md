@@ -21,14 +21,31 @@ rules".
 Open **Alarms**. Rows are ordered Paused, Critical, Suppressed, Unknown,
 Healthy.
 
-- **Critical** — in alarm now. An e-mail has gone, if the rule has e-mail on
-  (and, outside office hours, only if the rule allows out-of-hours e-mail).
-- **Suppressed** — still in alarm, but inside the gap since the last e-mail,
-  so no further e-mail is sent.
+- **Critical** — in alarm, and the e-mail has not gone yet. It goes at the next
+  background evaluation, normally within a minute, if the rule has e-mail on
+  (and, outside office hours, only if the rule allows out-of-hours e-mail). A
+  rule that *stays* critical has an e-mail that cannot be sent: see below.
+- **Suppressed** — still in alarm, but inside the gap since it was last
+  raised, so no further e-mail is sent.
 - **Paused** — someone asked for silence. The row says until when, why, and who.
   A *pause starts* note on any row means a pause is scheduled for it.
 
 The line above the tables, *N paused / M scheduled*, links to the pauses page.
+
+Opening the page sends nothing and changes nothing. The line above it says how
+often the alarms are evaluated in the background and when that last finished.
+
+## When no e-mail arrives
+
+- **"The background evaluation is not running"**: nothing sends e-mail. It
+  needs Cosmos and Log Analytics to be configured, and
+  `ALARM_BACKGROUND_EVAL_ENABLED` not to be false.
+- **The "last at" time is old**: the evaluation has stopped. Restart the
+  dashboard and report it.
+- **"Alarm e-mail is on but cannot be sent"**: the settings named are missing.
+- **A rule stays Critical**: the send is failing, and is tried again at each
+  evaluation. The dashboard's log says why.
+- **"Alarm e-mail is off"**: `ALERT_EMAIL_ENABLED` is not set to true.
 
 ## Pausing alarms
 

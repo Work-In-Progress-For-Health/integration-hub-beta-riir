@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 
 use time::OffsetDateTime;
 
+use crate::alarm::notify::{Delivery, Notifier};
 use crate::alarm::pause::{
     Pause, active_for, fields_for, next_scheduled_for, scheduled_fields_for,
 };
@@ -185,32 +186,23 @@ pub struct Row {
     pub scheduled: Option<crate::alarm::pause::ScheduledFields>,
 }
 
-/// Evaluate every rule in a partition (§5.1.2).
+/// Every rule of a partition, evaluated and not yet acted on (§5.9.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Assessed {
+    /// What each rule decided, worst first.
+    pub rows: Vec<Row>,
+    /// The state the store held.
+    held: BTreeMap<String, RuleState>,
+    /// The state it should hold once every escalation has been sent.
+    next: BTreeMap<String, RuleState>,
+}
+
+/// Evaluate a partition's rules (§5.1.2), changing nothing (§5.9.1).
 ///
 /// `measure` answers the alarm's own question for one rule. Returning the
 /// trip condition rather than the raw measurement keeps this function the
 /// same for all three alarms — §5.1.2 is written once here instead of three
 /// times as it is in the Python.
-///
-/// # Errors
-///
-/// [`StoreError`] when the configuration or state could not be read. **Not
-/// an empty list**: a store that is down and a store with no rules must not
-/// look the same, or a Cosmos outage silently disables every alarm.
-pub async fn evaluate_all<S, F>(
-    store: &S,
-    partition: Partition,
-    now: OffsetDateTime,
-    measure: F,
-) -> Result<Vec<Row>, StoreError>
-where
-    S: AlarmStore,
-    F: FnMut(&RuleConfig) -> Trip,
-{
-    evaluate_all_with_pauses(store, partition, now, &[], measure).await
-}
-
-/// [`evaluate_all`] with the pause records of `spec/15-dashboard.md` §10.2.
 ///
 /// A rule covered by an active pause is `Paused` and is neither measured
 /// nor escalated (§10.2.5). Its state entry is **carried forward
@@ -220,24 +212,25 @@ where
 ///
 /// # Errors
 ///
-/// As [`evaluate_all`].
-pub async fn evaluate_all_with_pauses<S, F>(
+/// [`StoreError`] when the state could not be read. **Not an empty list**: a
+/// store that is down and a store with no rules must not look the same, or a
+/// Cosmos outage silently disables every alarm.
+pub async fn assess<S, F>(
     store: &S,
     partition: Partition,
+    rules: Vec<RuleConfig>,
     now: OffsetDateTime,
     pauses: &[Pause],
     mut measure: F,
-) -> Result<Vec<Row>, StoreError>
+) -> Result<Assessed, StoreError>
 where
     S: AlarmStore,
     F: FnMut(&RuleConfig) -> Trip,
 {
-    let rules = store.rules(partition).await?;
     let held = store.state(partition).await?;
 
     let mut rows = Vec::new();
     let mut next: BTreeMap<String, RuleState> = BTreeMap::new();
-    let mut changed = false;
 
     for rule in rules {
         // §5.1.2 step 1 — a disabled or deleted rule is not evaluated.
@@ -274,20 +267,10 @@ where
         let before = held.get(&rule.id).cloned().unwrap_or_default();
         let outcome = evaluate(&rule, &before, measure(&rule), now);
 
-        match &outcome.state {
-            Some(state) => {
-                if *state != before {
-                    changed = true;
-                }
-                next.insert(rule.id.clone(), state.clone());
-            }
-            // §5.1.2 step 4 — the entry is deleted, so the next trip fires
-            // immediately rather than meeting a stale cooldown.
-            None => {
-                if held.contains_key(&rule.id) {
-                    changed = true;
-                }
-            }
+        // §5.1.2 step 4 — with no state the entry is deleted, so the next
+        // trip fires immediately rather than meeting a stale cooldown.
+        if let Some(state) = &outcome.state {
+            next.insert(rule.id.clone(), state.clone());
         }
 
         rows.push(Row {
@@ -298,15 +281,59 @@ where
         });
     }
 
-    // Written only when something moved. An unconditional write would be a
-    // Cosmos request per alarm per refresh for an estate where nothing is
-    // happening, which is most of the time.
-    if changed {
-        store.put_state(partition, &next).await?;
-    }
-
     // §5.1.4 — worst first, so an operator reads the top of the page.
     rows.sort_by_key(|row| row.outcome.status);
+
+    Ok(Assessed { rows, held, next })
+}
+
+/// Send what escalates, then store the state (§5.9.2).
+///
+/// In that order. A process that stops between the two sends again after it
+/// restarts; the other way round it would never have sent.
+///
+/// # Errors
+///
+/// [`StoreError`] when the state could not be written. The e-mails have gone.
+pub async fn escalate<S, N>(
+    store: &S,
+    partition: Partition,
+    assessed: Assessed,
+    now: OffsetDateTime,
+    notifier: &N,
+) -> Result<Vec<Row>, StoreError>
+where
+    S: AlarmStore,
+    N: Notifier,
+{
+    let Assessed {
+        rows,
+        held,
+        mut next,
+    } = assessed;
+
+    for row in rows.iter().filter(|row| row.outcome.escalate) {
+        if notifier.notify(partition, row, now).await == Delivery::Failed {
+            // §5.9.3 — back to what was held, so that the cooldown does not
+            // start and the next evaluation tries again.
+            tracing::error!(
+                alarm = partition.as_str(),
+                rule = %row.rule.id,
+                "an alarm e-mail was not sent; the next evaluation will try again"
+            );
+            match held.get(&row.rule.id) {
+                Some(before) => next.insert(row.rule.id.clone(), before.clone()),
+                None => next.remove(&row.rule.id),
+            };
+        }
+    }
+
+    // Written only when something moved. An unconditional write would be a
+    // Cosmos request per alarm per evaluation for an estate where nothing is
+    // happening, which is most of the time.
+    if next != held {
+        store.put_state(partition, &next).await?;
+    }
 
     Ok(rows)
 }
@@ -347,10 +374,35 @@ impl Summary {
     }
 }
 
+/// One evaluation with e-mail off: assess, then store.
+#[cfg(test)]
+pub(crate) async fn evaluate_all<S, F>(
+    store: &S,
+    partition: Partition,
+    now: OffsetDateTime,
+    measure: F,
+) -> Result<Vec<Row>, StoreError>
+where
+    S: AlarmStore,
+    F: FnMut(&RuleConfig) -> Trip,
+{
+    let rules = store.rules(partition).await?;
+    let assessed = assess(store, partition, rules, now, &[], measure).await?;
+    escalate(
+        store,
+        partition,
+        assessed,
+        now,
+        &crate::alarm::notify::AlarmMail::Off,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::alarm::store::InMemory;
+    use std::sync::Mutex;
     use time::macros::datetime;
 
     /// A Wednesday at 10:00 UTC — the Day window, threshold 60 minutes.
@@ -525,6 +577,105 @@ mod tests {
             .unwrap();
         assert_eq!(third[0].outcome.status, Status::Critical);
         assert!(third[0].outcome.escalate);
+    }
+
+    /// [`evaluate_all`] with pauses.
+    async fn evaluate_all_with_pauses(
+        store: &InMemory,
+        partition: Partition,
+        now: OffsetDateTime,
+        pauses: &[Pause],
+        measure: impl FnMut(&RuleConfig) -> Trip,
+    ) -> Result<Vec<Row>, StoreError> {
+        let rules = store.rules(partition).await?;
+        let assessed = assess(store, partition, rules, now, pauses, measure).await?;
+        escalate(
+            store,
+            partition,
+            assessed,
+            now,
+            &crate::alarm::notify::AlarmMail::Off,
+        )
+        .await
+    }
+
+    /// Answers as told, and remembers which rules it was asked about.
+    struct Recorder {
+        answer: Mutex<Delivery>,
+        asked: Mutex<Vec<String>>,
+    }
+
+    impl Recorder {
+        fn new(answer: Delivery) -> Self {
+            Self {
+                answer: Mutex::new(answer),
+                asked: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Notifier for Recorder {
+        async fn notify(&self, _: Partition, row: &Row, _: OffsetDateTime) -> Delivery {
+            self.asked.lock().unwrap().push(row.rule.id.clone());
+            *self.answer.lock().unwrap()
+        }
+    }
+
+    /// One evaluation of a rule that has tripped, sending through `notifier`.
+    async fn cycle(store: &InMemory, now: OffsetDateTime, notifier: &Recorder) -> Status {
+        let partition = Partition::Alarm1;
+        let rules = store.rules(partition).await.unwrap();
+        let assessed = assess(store, partition, rules, now, &[], |_| Trip::Tripped)
+            .await
+            .unwrap();
+        escalate(store, partition, assessed, now, notifier)
+            .await
+            .unwrap()[0]
+            .outcome
+            .status
+    }
+
+    #[tokio::test]
+    async fn a_failed_send_does_not_start_the_cooldown() {
+        // `spec/15-dashboard.md` §5.9.3. Starting it would silence the alarm
+        // for a whole gap with nobody told.
+        let store = store_with(RuleConfig {
+            email_alerts_enabled: true,
+            ..RuleConfig::for_test("phw-to-mpi")
+        });
+        let notifier = Recorder::new(Delivery::Failed);
+        let at = |minutes| NOW + time::Duration::minutes(minutes);
+
+        assert_eq!(cycle(&store, at(0), &notifier).await, Status::Critical);
+        assert_eq!(cycle(&store, at(1), &notifier).await, Status::Critical);
+        assert_eq!(notifier.asked.lock().unwrap().len(), 2, "tried again");
+        assert!(store.state(Partition::Alarm1).await.unwrap().is_empty());
+
+        // It goes, and the gap is counted from then.
+        *notifier.answer.lock().unwrap() = Delivery::Settled;
+        assert_eq!(cycle(&store, at(2), &notifier).await, Status::Critical);
+        assert_eq!(cycle(&store, at(3), &notifier).await, Status::Suppressed);
+        assert_eq!(cycle(&store, at(61), &notifier).await, Status::Suppressed);
+        assert_eq!(notifier.asked.lock().unwrap().len(), 3);
+
+        // A repeat that fails keeps the old stamp, so it is tried again too.
+        *notifier.answer.lock().unwrap() = Delivery::Failed;
+        assert_eq!(cycle(&store, at(63), &notifier).await, Status::Critical);
+        assert_eq!(cycle(&store, at(64), &notifier).await, Status::Critical);
+        assert_eq!(notifier.asked.lock().unwrap().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn only_a_rule_that_may_send_is_sent() {
+        // §5.2.1 — e-mail off for the rule: in alarm, its cooldown runs, and
+        // the notifier is not asked.
+        let store = store_with(RuleConfig::for_test("phw-to-mpi"));
+        let notifier = Recorder::new(Delivery::Failed);
+
+        assert_eq!(cycle(&store, NOW, &notifier).await, Status::Critical);
+        let later = NOW + time::Duration::minutes(1);
+        assert_eq!(cycle(&store, later, &notifier).await, Status::Suppressed);
+        assert!(notifier.asked.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

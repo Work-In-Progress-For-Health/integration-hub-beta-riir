@@ -20,10 +20,12 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Json, Response};
 use axum::routing::{get, post};
+use ihb_runtime::shutdown::Watcher;
 use serde::Deserialize;
 
-use crate::alarm::rules::{Row, Summary, evaluate_all_with_pauses, failure_trip, inactivity_trip};
-use crate::alarm::store::{AlarmStore, Partition};
+use crate::alarm::notify::Notifier;
+use crate::alarm::rules::{Assessed, Row, Summary, assess, failure_trip, inactivity_trip};
+use crate::alarm::store::{AlarmStore, Partition, StoreError};
 use crate::alarm::{RuleConfig, Trip};
 use crate::azure::http::REQUEST_TIMEOUT;
 use crate::cache::Cached;
@@ -48,6 +50,8 @@ pub struct AppState<O, S = crate::alarm::store::Disabled> {
     /// When the daily contact purge last ran (§10.3.4), so it runs on a page
     /// view at most once a day without a scheduler.
     pub contacts_purged_at: std::sync::Mutex<Option<time::OffsetDateTime>>,
+    /// When the background evaluation last finished (§5.9.6).
+    pub evaluated_at: std::sync::Mutex<Option<time::OffsetDateTime>>,
 }
 
 impl<O: Observatory> AppState<O, crate::alarm::store::Disabled> {
@@ -71,15 +75,13 @@ impl<O: Observatory, S: AlarmStore> AppState<O, S> {
             config,
             status: Cached::new(ttl),
             contacts_purged_at: std::sync::Mutex::new(None),
+            evaluated_at: std::sync::Mutex::new(None),
         }
     }
 
-    /// Evaluate all three alarms (§5.1.2, §5.3–§5.5).
+    /// Evaluate all three alarms (§5.1.2, §5.3–§5.5) to show them.
     ///
-    /// One Log Analytics query per alarm, for every workflow that alarm has
-    /// a rule for — not one per rule. §4.3.1's queries take an `in (...)`
-    /// list precisely so a dozen rules are one query, and a workspace
-    /// charges per query.
+    /// Changes nothing, however often a page is opened (§5.9.1).
     ///
     /// A partition whose store could not be read comes back named in
     /// [`AlarmView::failed`] rather than silently contributing nothing:
@@ -87,42 +89,12 @@ impl<O: Observatory, S: AlarmStore> AppState<O, S> {
     /// must not look like having no rules.
     async fn evaluate_alarms(&self, now: time::OffsetDateTime) -> AlarmView {
         let mut view = AlarmView::default();
-
-        // §10.2.6 — fail open: pauses that cannot be read are no pauses, so
-        // an outage never silences an alarm. Said in the log, because a
-        // pause an operator set that is not being honoured is exactly the
-        // thing they will ask about.
-        let pauses = match crate::alarm::pause::list(&self.alarms).await {
-            Ok(pauses) => pauses,
-            Err(error) => {
-                tracing::warn!(%error, "alarm pauses could not be read; none are applied");
-                Vec::new()
-            }
-        };
+        let pauses = self.pauses().await;
         view.pauses = crate::alarm::pause::summarise(&pauses, now);
 
         for partition in Partition::all() {
-            // The rules first, so the queries ask about exactly the
-            // workflows that are configured.
-            let rules = match self.alarms.rules(partition).await {
-                Ok(rules) => rules,
-                Err(error) => {
-                    tracing::warn!(%error, alarm = partition.as_str(), "the alarm store failed");
-                    view.failed.push(partition.as_str());
-                    continue;
-                }
-            };
-
-            let measurement = self.measure(partition, &rules).await;
-
-            let evaluated =
-                evaluate_all_with_pauses(&self.alarms, partition, now, &pauses, |rule| {
-                    measurement.trip_for(rule, now)
-                })
-                .await;
-
-            match evaluated {
-                Ok(rows) => view.push(partition, rows),
+            match self.assess_alarm(partition, now, &pauses).await {
+                Ok(assessed) => view.push(partition, assessed.rows),
                 Err(error) => {
                     tracing::warn!(%error, alarm = partition.as_str(), "the alarm store failed");
                     view.failed.push(partition.as_str());
@@ -131,6 +103,91 @@ impl<O: Observatory, S: AlarmStore> AppState<O, S> {
         }
 
         view
+    }
+
+    /// Evaluate all three alarms, send what escalates and store the state
+    /// (§5.9.2). For the background task alone.
+    ///
+    /// Once `watcher` says stop, no further query or send starts (§5.9.4). A
+    /// query is dropped; a send under way is not, because the state that
+    /// records it has still to be stored.
+    pub async fn escalate_alarms<N: Notifier>(
+        &self,
+        now: time::OffsetDateTime,
+        notifier: &N,
+        watcher: &Watcher,
+    ) {
+        let pauses = self.pauses().await;
+
+        for partition in Partition::all() {
+            let assessed = tokio::select! {
+                biased;
+                () = watcher.wait() => return,
+                assessed = self.assess_alarm(partition, now, &pauses) => assessed,
+            };
+            let done = match assessed {
+                Ok(assessed) => {
+                    crate::alarm::rules::escalate(&self.alarms, partition, assessed, now, notifier)
+                        .await
+                        .map(|_| ())
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = done {
+                tracing::error!(%error, alarm = partition.as_str(), "the alarm store failed");
+            }
+        }
+
+        if let Ok(mut evaluated_at) = self.evaluated_at.lock() {
+            *evaluated_at = Some(now);
+        }
+    }
+
+    /// The alarm pauses, or none when they cannot be read.
+    async fn pauses(&self) -> Vec<crate::alarm::pause::Pause> {
+        // §10.2.6 — fail open: pauses that cannot be read are no pauses, so
+        // an outage never silences an alarm. Said in the log, because a
+        // pause an operator set that is not being honoured is exactly the
+        // thing they will ask about.
+        match crate::alarm::pause::list(&self.alarms).await {
+            Ok(pauses) => pauses,
+            Err(error) => {
+                tracing::warn!(%error, "alarm pauses could not be read; none are applied");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Measure and evaluate one alarm's rules.
+    ///
+    /// One Log Analytics query for every workflow that alarm has a rule for
+    /// (and per window, for Alarm 3) — not one per rule. §4.3.1's queries take
+    /// an `in (...)` list precisely so a dozen rules are one query, and a
+    /// workspace charges per query.
+    async fn assess_alarm(
+        &self,
+        partition: Partition,
+        now: time::OffsetDateTime,
+        pauses: &[crate::alarm::pause::Pause],
+    ) -> Result<Assessed, StoreError> {
+        // The rules first, so the queries ask about exactly the workflows
+        // that are configured.
+        let rules = self.alarms.rules(partition).await?;
+        let measurement = self.measure(partition, &rules).await;
+
+        assess(&self.alarms, partition, rules, now, pauses, |rule| {
+            measurement.trip_for(rule, now)
+        })
+        .await
+    }
+
+    /// When the background evaluation last finished, in words (§5.9.6).
+    fn last_evaluated(&self) -> Option<String> {
+        let at = (*self.evaluated_at.lock().ok()?)?;
+        at.replace_nanosecond(0)
+            .ok()?
+            .format(&time::format_description::well_known::Rfc3339)
+            .ok()
     }
 
     /// The status payload with §2.3.1's three alarm summaries added.
@@ -823,6 +880,15 @@ struct AlarmsPage {
     failed: Vec<&'static str>,
     /// Pauses in force or waiting (§10.2.9).
     pauses: crate::alarm::pause::PauseSummary,
+    /// How often the background evaluation runs, in seconds, when it does
+    /// (§5.9.6).
+    every: Option<u64>,
+    /// When it last finished.
+    last_evaluated: Option<String>,
+    /// `off`, `on` or `incomplete` (§5.8.5).
+    email: &'static str,
+    /// What the e-mail still needs.
+    email_missing: Vec<&'static str>,
 }
 
 /// One alarm's rules, as the page shows them.
@@ -1039,6 +1105,10 @@ async fn api_alarms<O: Observatory, S: AlarmStore>(
         // Cosmos failure and "no rules configured" are the same JSON.
         "unavailable": view.failed,
         "persistence": state.config.cosmos.describe(),
+        // §5.9.6.
+        "background_evaluation": state.config.background_evaluation().is_some(),
+        "last_evaluated_at": state.last_evaluated(),
+        "email": state.config.alert_email.describe(),
     }))
     .into_response()
 }
@@ -1084,6 +1154,13 @@ async fn alarms_page<O: Observatory, S: AlarmStore>(
             .collect(),
         failed: view.failed.clone(),
         pauses: view.pauses,
+        every: state
+            .config
+            .background_evaluation()
+            .map(|interval| interval.as_secs()),
+        last_evaluated: state.last_evaluated(),
+        email: state.config.alert_email.describe(),
+        email_missing: state.config.alert_email.missing().to_vec(),
     })
 }
 
