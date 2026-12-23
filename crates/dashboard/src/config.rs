@@ -17,6 +17,8 @@
 //!   dashboard nobody else can reach, whose log says it is listening.
 //! - `COSMOS_DISABLE_SSL_VERIFY` with a non-local endpoint (§5.6.1). That
 //!   combination disables certificate verification against a real service.
+//! - A `DASHBOARD_FLOW_QUEUES` entry that cannot be right (§3.4.4). The flow
+//!   would read Unknown with nothing to say why.
 //! - A threshold that is not a number. A dashboard that read
 //!   `QUEUE_CRITICAL_THRESHOLD=fifty` as its default of 50 would look
 //!   right and be wrong.
@@ -24,6 +26,8 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use ihb_config::{ConfigErrors, Reader, Secret};
+
+use crate::flow_queues::FlowQueues;
 
 /// `QUEUE_WARNING_THRESHOLD` (§9.2).
 pub const DEFAULT_QUEUE_WARNING: u64 = 10;
@@ -254,6 +258,8 @@ pub struct Config {
     pub cosmos_disable_ssl_verify: bool,
     /// §3.2's thresholds.
     pub thresholds: Thresholds,
+    /// `DASHBOARD_FLOW_QUEUES` — which queues are whose (§3.4).
+    pub flow_queues: FlowQueues,
     /// `API_CACHE_TTL` — how long `/api/status` is cached (§2.2.1).
     pub api_cache_ttl: std::time::Duration,
     /// `DEFAULT_LANGUAGE` (§6).
@@ -375,6 +381,17 @@ impl Config {
             }
         }
 
+        // §3.4.4 — as `HOST`: reported, and `finish` refuses.
+        let flow_queues =
+            FlowQueues::parse(reader.list("DASHBOARD_FLOW_QUEUES")).unwrap_or_else(|error| {
+                reader.invalid(
+                    "DASHBOARD_FLOW_QUEUES",
+                    "a list of WORKFLOW_ID.pre=QUEUE and WORKFLOW_ID.post=QUEUE",
+                    error,
+                );
+                FlowQueues::default()
+            });
+
         let config = Self {
             listen: SocketAddr::new(host, port),
             auth,
@@ -396,6 +413,7 @@ impl Config {
                     .integer_or("QUEUE_CRITICAL_THRESHOLD", DEFAULT_QUEUE_CRITICAL),
                 dlq_warning: reader.integer_or("DLQ_WARNING_THRESHOLD", DEFAULT_DLQ_WARNING),
             },
+            flow_queues,
             api_cache_ttl: std::time::Duration::from_secs(
                 reader.integer_or("API_CACHE_TTL", DEFAULT_API_CACHE_TTL),
             ),
@@ -539,6 +557,23 @@ mod tests {
         // §10.1.1 — renamed from `alarms` upstream (78f2d23). Reading the
         // old name against a renamed container is a 404 on every request.
         assert_eq!(config.cosmos_container, "dashboard");
+    }
+
+    #[test]
+    fn a_flow_queue_entry_that_cannot_be_right_is_refused() {
+        // `spec/15-dashboard.md` §3.4.4.
+        let error = Config::from_pairs([("DASHBOARD_FLOW_QUEUES", "phw.pre=q")])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("DASHBOARD_FLOW_QUEUES"), "{error}");
+        assert!(error.contains("phw.pre=q"), "{error}");
+
+        let config = Config::from_pairs([(
+            "DASHBOARD_FLOW_QUEUES",
+            "phw-to-mpi.pre=hub-phw, phw-to-mpi.post=hub-mpi",
+        )])
+        .unwrap();
+        assert_eq!(config.flow_queues.names(), ["hub-mpi", "hub-phw"]);
     }
 
     #[test]

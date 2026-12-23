@@ -20,6 +20,7 @@
 //! `queues_unknown` says how many. Recorded as §9.8.
 
 use crate::config::Thresholds;
+use crate::flow_queues::FlowQueues;
 use crate::flows::{FLOWS, Flow};
 use crate::health::{ContainerState, Health, QueueDepths};
 use crate::observe::{Container, Exception, RetryDelay};
@@ -87,7 +88,8 @@ pub struct FlowQueue {
     pub active: u64,
     /// Dead-lettered messages.
     pub dlq: u64,
-    /// Whether the queue was found at all.
+    /// Whether the queue's depths were read. When not, the two numbers are
+    /// placeholders and `health` is `unknown`.
     pub exists: bool,
     /// The health class the script puts on the node box.
     pub health: &'static str,
@@ -105,13 +107,13 @@ impl FlowQueue {
         }
     }
 
-    /// A queue that was read.
-    fn found(name: &str, depths: QueueDepths, thresholds: Thresholds) -> Self {
+    /// A queue the flow has, which may not have been read.
+    fn named(name: &str, depths: QueueDepths, thresholds: Thresholds) -> Self {
         Self {
             name: Some(name.to_owned()),
             active: depths.active.unwrap_or(0),
             dlq: depths.dead_letter.unwrap_or(0),
-            exists: true,
+            exists: depths.is_known(),
             health: crate::health::assess(depths, &[], thresholds).css_class(),
         }
     }
@@ -219,6 +221,7 @@ const RECENT_EXCEPTIONS: usize = 5;
 ///
 /// let status = build(
 ///     &Default::default(),
+///     &Default::default(),
 ///     &[],
 ///     &[],
 ///     &[],
@@ -233,8 +236,11 @@ const RECENT_EXCEPTIONS: usize = 5;
 /// assert_eq!(status.kpis.flows_unknown, 8);
 /// ```
 #[must_use]
+// The seven things the page is made of; a struct would name them twice.
+#[allow(clippy::too_many_arguments)]
 pub fn build(
     depths: &std::collections::BTreeMap<String, QueueDepths>,
+    queues: &FlowQueues,
     containers: &[Container],
     exceptions: &[Exception],
     retry_delays: &[RetryDelay],
@@ -244,7 +250,7 @@ pub fn build(
 ) -> Status {
     let rows: Vec<FlowRow> = FLOWS
         .iter()
-        .map(|flow| flow_row(flow, depths, containers, thresholds))
+        .map(|flow| flow_row(flow, depths, queues, containers, thresholds))
         .collect();
 
     let all: Vec<QueueDepths> = depths.values().copied().collect();
@@ -325,29 +331,34 @@ fn count_of(rows: &[FlowRow], health: Health) -> usize {
 fn flow_row(
     flow: &'static Flow,
     depths: &std::collections::BTreeMap<String, QueueDepths>,
+    queues: &FlowQueues,
     containers: &[Container],
     thresholds: Thresholds,
 ) -> FlowRow {
-    // A flow's queues are whichever ones name it. Queue names come from the
-    // environment (`spec/01-architecture.md` §2.1.1), so this matches on the
-    // workflow id appearing in the name rather than constructing one.
-    let mine: Vec<(&String, QueueDepths)> = depths
-        .iter()
-        .filter(|(name, _)| name.contains(flow.workflow_id))
-        .map(|(name, depths)| (name, *depths))
+    // §3.4 — by whole name, from the configuration. A queue that was mapped
+    // and not reported is unknown, and so is the flow.
+    let pair = queues.of(flow.workflow_id).cloned().unwrap_or_default();
+    let depths_of = |name: &String| {
+        depths
+            .get(name)
+            .copied()
+            .unwrap_or_else(QueueDepths::unknown)
+    };
+    let mine: Vec<QueueDepths> = [&pair.pre, &pair.post]
+        .into_iter()
+        .flatten()
+        .map(depths_of)
         .collect();
 
-    let combined = QueueDepths {
-        active: total(mine.iter().map(|(_, d)| d.active)),
-        dead_letter: total(mine.iter().map(|(_, d)| d.dead_letter)),
-    };
-
-    // A flow with no queues in the map at all knows nothing, rather than
-    // summing an empty list to zero.
+    // A flow with no queue at all knows nothing, rather than summing an empty
+    // list to zero.
     let combined = if mine.is_empty() {
         QueueDepths::unknown()
     } else {
-        combined
+        QueueDepths {
+            active: total(mine.iter().map(|d| d.active)),
+            dead_letter: total(mine.iter().map(|d| d.dead_letter)),
+        }
     };
 
     let states: Vec<ContainerState> = flow
@@ -362,20 +373,13 @@ fn flow_row(
         .collect();
 
     // §2.3.1a — `dashboard.js` reads a queue *pair*, not a combined total.
-    // A transformer ingress queue is the "pre" side and a sender ingress
-    // queue the "post" side; the names carry which is which
-    // (`spec/01-architecture.md` §2.1.1), so this reads them rather than
-    // discovering container environment variables the way the Python does.
-    // §3.1 rejected that discovery deliberately.
-    let pick = |needle: &str| {
-        mine.iter()
-            .find(|(name, _)| name.contains(needle))
-            .map_or_else(FlowQueue::absent, |(name, depths)| {
-                FlowQueue::found(name, *depths, thresholds)
-            })
+    let side = |name: &Option<String>| {
+        name.as_ref().map_or_else(FlowQueue::absent, |name| {
+            FlowQueue::named(name, depths_of(name), thresholds)
+        })
     };
-    let pre_queue = pick("transformer-ingress");
-    let post_queue = pick("sender-ingress");
+    let pre_queue = side(&pair.pre);
+    let post_queue = side(&pair.post);
 
     FlowRow {
         id: flow.workflow_id,
@@ -408,13 +412,33 @@ mod tests {
             .collect()
     }
 
+    /// Every flow with one queue, `local-{id}-ingress`.
+    fn estate() -> FlowQueues {
+        FlowQueues::parse(
+            FLOWS
+                .iter()
+                .map(|f| format!("{0}.post=local-{0}-ingress", f.workflow_id)),
+        )
+        .unwrap()
+    }
+
     fn built(
+        depths: &BTreeMap<String, QueueDepths>,
+        containers: &[Container],
+        configured: bool,
+    ) -> Status {
+        built_with(&estate(), depths, containers, configured)
+    }
+
+    fn built_with(
+        queues: &FlowQueues,
         depths: &BTreeMap<String, QueueDepths>,
         containers: &[Container],
         configured: bool,
     ) -> Status {
         build(
             depths,
+            queues,
             containers,
             &[],
             &[],
@@ -563,7 +587,13 @@ mod tests {
             ("local-phw-to-mpi-post", QueueDepths::known(3, 1)),
         ]);
 
-        let status = built(&two, &[], true);
+        let queues = FlowQueues::parse([
+            "phw-to-mpi.pre=local-phw-to-mpi-pre",
+            "phw-to-mpi.post=local-phw-to-mpi-post",
+        ])
+        .unwrap();
+
+        let status = built_with(&queues, &two, &[], true);
         let phw = status.flows.iter().find(|f| f.id == "phw-to-mpi").unwrap();
 
         assert_eq!(phw.active, Some(5));
@@ -605,6 +635,7 @@ mod tests {
 
         let status = build(
             &BTreeMap::new(),
+            &estate(),
             &[],
             &many,
             &[],
@@ -696,35 +727,60 @@ mod tests {
     }
 
     #[test]
-    fn a_flow_populates_its_pre_and_post_queue_pair_when_matched() {
-        // spec/15-dashboard.md §2.3.1a.
-        let paired = depths(&[
+    fn a_flow_has_the_queues_it_is_configured_with() {
+        // `spec/15-dashboard.md` §2.3.1a and §3.4, with the real local names.
+        // Neither contains the `WORKFLOW_ID`, so matching on it found neither.
+        let queues = FlowQueues::parse([
+            "phw-to-mpi.pre=local-inthub-phw-transformer-ingress",
+            "phw-to-mpi.post=local-inthub-mpi-sender-ingress",
+            "wds-to-mpi.post=local-inthub-mpi-sender-ingress",
+        ])
+        .unwrap();
+        let read = depths(&[
             (
-                "local-phw-to-mpi-transformer-ingress",
+                "local-inthub-phw-transformer-ingress",
                 QueueDepths::known(4, 1),
             ),
-            ("local-phw-to-mpi-sender-ingress", QueueDepths::known(2, 0)),
+            ("local-inthub-mpi-sender-ingress", QueueDepths::known(2, 0)),
         ]);
 
-        let status = built(&paired, &[], true);
-        let phw = status.flows.iter().find(|f| f.id == "phw-to-mpi").unwrap();
+        let status = built_with(&queues, &read, &[], true);
+        let flow = |id: &str| status.flows.iter().find(|f| f.id == id).unwrap();
 
-        assert!(phw.pre_queue.exists);
+        let phw = flow("phw-to-mpi");
         assert_eq!(
             phw.pre_queue.name.as_deref(),
-            Some("local-phw-to-mpi-transformer-ingress")
+            Some("local-inthub-phw-transformer-ingress")
         );
-        assert_eq!(phw.pre_queue.active, 4);
-        assert_eq!(phw.pre_queue.dlq, 1);
+        assert_eq!((phw.pre_queue.active, phw.pre_queue.dlq), (4, 1));
+        assert!(phw.pre_queue.exists);
         assert_eq!(phw.pre_queue.health, "critical");
-
-        assert!(phw.post_queue.exists);
-        assert_eq!(
-            phw.post_queue.name.as_deref(),
-            Some("local-phw-to-mpi-sender-ingress")
-        );
-        assert_eq!(phw.post_queue.active, 2);
-        assert_eq!(phw.post_queue.dlq, 0);
+        assert_eq!((phw.post_queue.active, phw.post_queue.dlq), (2, 0));
         assert_eq!(phw.post_queue.health, "healthy");
+        assert_eq!(phw.active, Some(6));
+
+        // §3.4.2 — shared by both flows, and one queue in the total.
+        assert_eq!(flow("wds-to-mpi").active, Some(2));
+        assert_eq!(status.kpis.total_active_messages, Some(6));
+
+        // §3.4.3 — no entry.
+        assert_eq!(flow("paris-to-mpi").health, Health::Unknown);
+        assert_eq!(flow("paris-to-mpi").active, None);
+    }
+
+    #[test]
+    fn a_queue_whose_name_only_resembles_the_flow_is_not_the_flows() {
+        // §3.4.1.
+        let queues = FlowQueues::parse(["phw-to-mpi.post=hub-mpi"]).unwrap();
+        let read = depths(&[("hub-phw-to-mpi-archive", QueueDepths::known(9, 9))]);
+
+        let status = built_with(&queues, &read, &[], true);
+        let phw = status.flows.iter().find(|f| f.id == "phw-to-mpi").unwrap();
+
+        assert_eq!(phw.active, None);
+        assert_eq!(phw.health, Health::Unknown);
+        assert_eq!(phw.post_queue.name.as_deref(), Some("hub-mpi"));
+        assert!(!phw.post_queue.exists, "mapped, and not in the namespace");
+        assert_eq!(phw.post_queue.health, "unknown");
     }
 }

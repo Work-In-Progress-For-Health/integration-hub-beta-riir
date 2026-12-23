@@ -178,23 +178,13 @@ impl Observatory for LiveObservatory {
 
         match arm::queue_depths(&self.client, &token, scope, namespace).await {
             Ok(found) => {
-                // The caller asked about specific queues. ARM answers for
-                // every queue in the namespace, so this keeps what was
-                // asked for — and a queue ARM did not mention stays
-                // **unknown** rather than being dropped, which is what
-                // makes §2.2.3's total absent rather than wrong.
-                let mut out = unknown();
-                for (name, depths) in found {
-                    // A queue whose name contains the asked-for one, so a
-                    // caller passing a workflow id gets that flow's queues.
-                    for (asked, slot) in &mut out {
-                        if name == *asked || name.contains(asked.as_str()) {
-                            *slot = depths;
-                        }
-                    }
-                    out.entry(name).or_insert(depths);
+                let (depths, absent) = with_asked(found, unknown());
+                if !absent.is_empty() {
+                    // §3.4.3 — most likely a misspelling, which only the
+                    // name shows.
+                    tracing::warn!(queues = ?absent, %namespace, "the namespace has no such queue");
                 }
-                out
+                depths
             }
             Err(error) => {
                 tracing::warn!(%error, %namespace, "could not read queue depths");
@@ -468,6 +458,25 @@ fn event_from(row: &logs::Row) -> MessageEvent {
     }
 }
 
+/// Every queue of the namespace, and every one asked about.
+///
+/// A queue asked about that the namespace does not have stays **unknown**
+/// rather than being dropped, which is what makes §2.2.3's total absent rather
+/// than wrong. It is also returned by name. Whole names only (§3.4.1).
+fn with_asked(
+    found: BTreeMap<String, QueueDepths>,
+    asked: BTreeMap<String, QueueDepths>,
+) -> (BTreeMap<String, QueueDepths>, Vec<String>) {
+    let absent = asked
+        .keys()
+        .filter(|name| !found.contains_key(*name))
+        .cloned()
+        .collect();
+    let mut out = asked;
+    out.extend(found);
+    (out, absent)
+}
+
 /// Read the failures per workflow out of query rows.
 ///
 /// A workflow absent from the result had **no failures**, which is zero and
@@ -708,6 +717,20 @@ mod tests {
 
         assert!(event.timestamp.is_empty());
         assert!(event.payload.is_none());
+    }
+
+    #[test]
+    fn a_queue_is_matched_by_its_whole_name() {
+        // §3.4.1 — a queue asked about used to take the depth of any queue
+        // whose name contained it, and was then counted twice.
+        let found = BTreeMap::from([("hub-phw-archive".to_string(), QueueDepths::known(5, 0))]);
+        let asked = BTreeMap::from([("hub-phw".to_string(), QueueDepths::unknown())]);
+
+        let (depths, absent) = with_asked(found, asked);
+
+        assert!(!depths["hub-phw"].is_known());
+        assert_eq!(depths["hub-phw-archive"], QueueDepths::known(5, 0));
+        assert_eq!(absent, ["hub-phw"]);
     }
 
     #[test]

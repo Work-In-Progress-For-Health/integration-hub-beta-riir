@@ -29,7 +29,6 @@ use crate::alarm::rules::{
 use crate::alarm::store::{AlarmStore, Partition};
 use crate::cache::Cached;
 use crate::config::Config;
-use crate::flows::FLOWS;
 use crate::language::{Language, safe_redirect};
 use crate::observe::{MessageEvent, Observatory};
 use crate::status::Status;
@@ -228,6 +227,7 @@ impl<O: Observatory, S: AlarmStore> AppState<O, S> {
 
         crate::status::build(
             &depths,
+            &self.config.flow_queues,
             &containers,
             &exceptions,
             &retry_delays,
@@ -249,19 +249,9 @@ impl<O: Observatory, S: AlarmStore> AppState<O, S> {
             .collect()
     }
 
-    /// The queues to ask about.
-    ///
-    /// One per flow, named from the flow's `WORKFLOW_ID`. A real deployment
-    /// resolves these from the environment (`spec/01-architecture.md`
-    /// §2.1.1); this is what an unconfigured one asks for so that every
-    /// flow appears on the page as Unknown rather than being absent.
-    // The trait method takes `&self`; an unconfigured observatory has no state.
-    #[allow(clippy::unused_self)]
+    /// The queues to ask about: the configured ones (§3.4).
     fn queue_names(&self) -> Vec<String> {
-        FLOWS
-            .iter()
-            .map(|flow| flow.workflow_id.to_string())
-            .collect()
+        self.config.flow_queues.names()
     }
 }
 

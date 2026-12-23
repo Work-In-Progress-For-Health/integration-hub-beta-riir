@@ -114,12 +114,15 @@ struct Live;
 
 impl Observatory for Live {
     async fn queue_depths(&self, queues: &[String]) -> BTreeMap<String, QueueDepths> {
+        // As ARM does: every queue of the namespace, asked about or not.
         queues
             .iter()
+            .cloned()
+            .chain(["hub-messagestore".to_string()])
             .enumerate()
             .map(|(index, queue)| {
                 (
-                    queue.clone(),
+                    queue,
                     QueueDepths::known(index as u64, u64::from(index == 0)),
                 )
             })
@@ -460,8 +463,18 @@ async fn refresh_rebuilds_and_answers() {
 async fn the_queue_metrics_distinguish_unknown_from_empty() {
     // §2.2.2 on `/api/servicebus-metrics`, which is what the Service Bus
     // page polls.
-    let unknown = app_with(Unconfigured).json("/api/servicebus-metrics").await;
+    let config = Config::from_pairs([(
+        "DASHBOARD_FLOW_QUEUES",
+        "phw-to-mpi.pre=hub-phw,phw-to-mpi.post=hub-mpi",
+    )])
+    .unwrap();
+    let app = App {
+        state: Arc::new(AppState::new(Unconfigured, config)),
+    };
+    let unknown = app.json("/api/servicebus-metrics").await;
 
+    // §3.4 — the mapped queues are present and unknown, not absent.
+    assert_eq!(unknown["queues"].as_array().unwrap().len(), 2);
     for queue in unknown["queues"].as_array().unwrap() {
         assert!(queue["active_message_count"].is_null(), "{queue}");
         assert_eq!(queue["known"], false, "{queue}");
@@ -1207,7 +1220,13 @@ async fn no_page_needs_what_the_content_policy_forbids() {
         for script in body.split("<script").skip(1) {
             assert!(script.starts_with(" src=\"/"), "{route}: <script{script}");
         }
-        for handler in [" onclick=", " onsubmit=", " onchange=", " onload=", "javascript:"] {
+        for handler in [
+            " onclick=",
+            " onsubmit=",
+            " onchange=",
+            " onload=",
+            "javascript:",
+        ] {
             assert!(!body.contains(handler), "{route} has {handler}");
         }
         for link in body.split("rel=\"stylesheet\" href=\"").skip(1) {
@@ -1232,5 +1251,8 @@ async fn the_topics_are_in_the_page_and_not_in_its_title() {
 
     assert!(main.contains("Topics and subscriptions"), "{main}");
     assert!(main.contains("sbt-mpi"), "{main}");
-    assert!(head.contains("<title>Integration Hub — Service Bus</title>"), "{head}");
+    assert!(
+        head.contains("<title>Integration Hub — Service Bus</title>"),
+        "{head}"
+    );
 }

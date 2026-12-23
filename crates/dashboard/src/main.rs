@@ -101,6 +101,14 @@ async fn run() -> ExitCode {
              (spec/15-dashboard.md §1.2)"
         );
     }
+    let unmapped = config.flow_queues.unmapped();
+    if config.azure.has_service_bus() && !unmapped.is_empty() {
+        tracing::warn!(
+            flows = ?unmapped,
+            "these flows have no queue in DASHBOARD_FLOW_QUEUES, so their health is unknown \
+             (spec/15-dashboard.md §3.4)"
+        );
+    }
     if config.cosmos == CosmosMode::Disabled {
         tracing::info!(
             "COSMOS_ENDPOINT is not set, so alarm configuration is not persisted \

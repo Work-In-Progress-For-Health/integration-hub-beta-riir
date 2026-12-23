@@ -10,7 +10,7 @@
 <section class="panel">
   <h2>Queues</h2>
   {% if queues.is_empty() %}
-  <p class="empty">No queues configured.</p>
+  <p class="empty">No queue depths to show: the namespace could not be read, or it has no queues.</p>
   {% else %}
   <table>
     <thead>

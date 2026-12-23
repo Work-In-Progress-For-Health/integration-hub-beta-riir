@@ -51,9 +51,12 @@ struct Answering;
 
 impl Observatory for Answering {
     async fn queue_depths(&self, queues: &[String]) -> BTreeMap<String, QueueDepths> {
+        // As ARM does: every queue of the namespace, asked about or not.
         queues
             .iter()
-            .map(|queue| (queue.clone(), QueueDepths::known(3, 1)))
+            .cloned()
+            .chain(["hub-messagestore".to_string()])
+            .map(|queue| (queue, QueueDepths::known(3, 1)))
             .collect()
     }
 

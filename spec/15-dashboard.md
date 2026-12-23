@@ -135,11 +135,12 @@ rendered **zero**, on the page an operator reads first, with no error in the
 console. A wrong number that looks like a right one. Found by capturing the
 Python's own `/api/status` and diffing it, which is what §8.5 is for.
 
-The Rust derives the pair from the queue **names** it already matched
-(`spec/01-architecture.md` §2.1.1). The Python instead discovers each
-container app's `INGRESS_QUEUE_NAME` and `EGRESS_QUEUE_NAME` through ARM;
-§3.1 rejects that discovery deliberately, so the two arrive at the same
-shape by different routes.
+The Rust takes the pair from `DASHBOARD_FLOW_QUEUES` (§3.4). The Python
+instead discovers each container app's `INGRESS_QUEUE_NAME` and
+`EGRESS_QUEUE_NAME` through ARM; §3.1 rejects that discovery deliberately, so
+the two arrive at the same shape by different routes. A queue that is mapped but
+could not be read has its `name`, `exists: false` and `health: "unknown"`; its
+zeroes are placeholders.
 
 §2.3.2 `/api/servicebus-metrics` and `/api/hl7-throughput` return **two
 named series**, not a flat list:
@@ -239,6 +240,37 @@ depth, and its containers' state, against the thresholds of
 | Otherwise | Healthy |
 
 §3.3 A flow whose data could not be retrieved is **Unknown**, not Healthy.
+
+§3.4 **Which queues are a flow's is configured, not guessed.**
+`DASHBOARD_FLOW_QUEUES` is a comma-separated list of
+`{WORKFLOW_ID}.pre={queue}` and `{WORKFLOW_ID}.post={queue}`: the queue before
+the flow's transformer and the queue before its sender
+([`01-architecture.md`](01-architecture.md) §2.1's two queue columns). For the
+local stack:
+
+```
+phw-to-mpi.pre=local-inthub-phw-transformer-ingress,phw-to-mpi.post=local-inthub-mpi-sender-ingress
+```
+
+§3.4.1 A queue is matched by its **whole name**. Until 2026-12-22 a queue was a
+flow's when its name *contained* the `WORKFLOW_ID`. No real name does:
+`…-phw-transformer-ingress` does not contain `phw-to-mpi`, and
+`…-mpi-sender-ingress` serves four flows. So every flow read Unknown, or, with
+the misfortune of a name that did match, showed another flow's depth. §9.7
+refuses names built from parts, and matching by part is the same guess in the
+other direction.
+
+§3.4.2 Several flows MAY name the same queue, as four do the MPI sender's. A
+total counts it **once** (§2.2.3): the totals are over queues, not over flows.
+
+§3.4.3 A flow with no entry has no queue depth and is Unknown, on the page and
+in `/api/status`. That is right for a flow fed by topics, whose depths are
+§10.5's. A mapped queue that the namespace does not have is unknown too, and is
+named in the log, because the likely cause is a misspelling.
+
+§3.4.4 An entry that is not of this form, names no known `WORKFLOW_ID`, repeats
+a flow's side, gives a flow the same queue on both sides, or gives a name
+Service Bus could not have, is a **startup failure** naming the entry.
 
 ---
 

@@ -63,6 +63,7 @@ pub mod config;
 pub mod contacts;
 pub mod counting;
 pub mod csv;
+pub mod flow_queues;
 pub mod flow_sources;
 pub mod flows;
 pub mod health;
