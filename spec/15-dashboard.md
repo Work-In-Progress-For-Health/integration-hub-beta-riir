@@ -703,9 +703,11 @@ the next cycle reads the old state, finds no `last_alarm_at`, and escalates
 again — every thirty seconds, for as long as the write keeps failing.
 
 So the implementation holds the state it wrote **in memory** as well, and
-uses that when Cosmos cannot be read or written. While the last write did not
-land, the memory is used **even if a read succeeds**: a throttled account
-answers reads with the state from before the alarm. The cost is that a restart
+uses that when Cosmos cannot be read or written. A rule whose last change did
+not land is taken from memory **even if a read succeeds**: a throttled account
+answers reads with the state from before the alarm. Every other rule is taken
+from the read, because it may be another replica's news, and the next write
+that lands takes the unsaved ones along. The cost is that a restart
 during an outage loses the cooldowns, which is the durability §5.1.3 asks
 for and is a smaller harm than the alternative. Raised as §9.9.
 
@@ -733,6 +735,25 @@ known-dead account. **Not ported from
 container by URL and resolves nothing), the `gunicorn` `gthread` worker,
 response compression and static-file fingerprinting (a different server), and
 the shared credential (`TokenSource` already caches by scope, §4.6.3).
+
+§5.6.5 **A state write MUST NOT undo another replica's.** The state is one
+document per alarm. It is read, changed, and written back with `If-Match` on
+the `_etag` it was read with; the first write of a document is a create, not an
+upsert. When Cosmos refuses (`409`, `412`), the change is applied again to what
+is there now, up to five times. A rule that another replica has changed since it
+was assessed is left as it is. Until 2026-12-24 the document was written whole
+from the copy read before the queries. Against Microsoft's emulator, two replicas
+that wrote 20 changes each at once kept 21 of the 40; with `If-Match` they keep
+all 40. Tests: `a_change_is_made_again_to_what_another_replica_wrote`,
+`a_replica_does_not_undo_what_another_wrote_since_it_looked` and
+`no_change_is_lost_when_two_replicas_write_at_once` (feature `cosmos`; the top of
+`crates/dashboard/tests/against_cosmos.rs` says how to run it). The emulator
+accepts any key, so the signature of the new `PUT` has not been proven by it.
+
+§5.6.6 With `COSMOS_KEY` set, the dashboard makes the database and the
+container (partition key `/pk`) when it starts, beside serving pages, and one
+that is there already is not an error. The table above has always said so, and
+until 2026-12-24 nothing did it: a new emulator refused every write.
 
 ### §5.8 E-mail escalation
 
@@ -812,9 +833,34 @@ the cooldown starts.
 task starts no further query or send and cuts a retry wait short; a send already
 under way is finished and its state stored. The process waits 20 seconds for it.
 
-§5.9.5 **Run one replica with the background evaluation on.** Each process
-evaluates for itself, so two would send two e-mails. Upstream prevents this with
-a lease in Cosmos; that is not ported.
+§5.9.5 **One alarm is one e-mail, however many replicas run.** Each process
+evaluates for itself. Before one sends, it writes `email_lease_id` (a random
+name) and `email_lease_until` beside the rule in the state document (§5.6.5).
+Those are upstream's names, so a Python dashboard on the same database stands
+back too. The rules:
+
+- A replica does not send while another's lease holds, or when another has sent
+  within the rule's gap.
+- After the send, the lease is removed and `last_alarm_at` written, in one
+  write. A send that failed removes the lease alone, and the next evaluation of
+  any replica tries again (§5.9.3).
+- The lease lasts as long as the longest send can: the vault, and every retry
+  with its longest wait. A process that dies while sending delays the alarm by
+  that much (5½ minutes at the defaults) and does not lose it. Upstream's lasts
+  two minutes and is renewed before each retry.
+- It is never longer than an hour, and one that claims to be is not believed: a
+  broken clock must not silence an alarm.
+- **When the lease cannot be written, the e-mail is sent anyway.** Two are better
+  than none.
+- Nothing is claimed when no e-mail could go: shutting down, incomplete
+  configuration, or ACS asked to be left alone.
+
+Until 2026-12-24 there was no lease and only one replica could have the
+evaluation on. Tests: `alarm::lease`,
+`two_replicas_that_see_the_same_alarm_send_one_email`,
+`another_replica_stands_back_while_one_is_sending`,
+`an_alarm_that_cannot_be_claimed_is_sent_anyway`, and against Cosmos
+`two_replicas_send_one_email_for_one_alarm`.
 
 §5.9.6 `/alarms` says whether the background evaluation is on, when it last
 finished, and whether e-mail is off, on, or on and incomplete, so that a task
@@ -1176,9 +1222,9 @@ future time, and ends after a duration, at a set time, or when cancelled.
 
 §10.2.1 **A pause is a document of its own**, one per pause, in partition
 `alarm-pause` with `type` `alarm_pause` (§10.1.2). It is *not* a field of the
-alarm's state document (§5.1.3): the evaluator rewrites the whole state
-document on every change, so a pause written into it would race with the
-evaluation cycle and lose. `RuleState.paused_until` remains and is still
+alarm's state document (§5.1.3): the evaluator rewrote the whole state
+document on every change until §5.6.5, so a pause written into it would have
+raced with the evaluation cycle and lost. `RuleState.paused_until` remains and is still
 honoured (§5.1.2 step 2) so a pause made before the upgrade runs out
 normally; nothing new writes it.
 

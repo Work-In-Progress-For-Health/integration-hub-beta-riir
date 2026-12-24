@@ -35,6 +35,7 @@ cargo xtask stack up    # the broker and the database, and nothing that reads th
 
 cargo test -p ihb-bus  --features emulator --test emulator -- --test-threads=1
 cargo test -p ihb-sql  --features sqlserver
+cargo test -p dashboard --features cosmos                  # see tests/against_cosmos.rs
 cargo test -p ihb-e2e  --features emulator                 # in-process chain
 cargo test -p ihb-e2e  --features compose                  # the containers
 ```

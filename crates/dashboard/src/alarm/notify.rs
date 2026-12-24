@@ -7,18 +7,18 @@
 //! counts as done, which is what starts a rule's cooldown.
 
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use askama::Template;
 use ihb_config::Secret;
 use ihb_runtime::shutdown::Watcher;
 use time::OffsetDateTime;
 
-use crate::alarm::format_duration;
 use crate::alarm::rules::Row;
 use crate::alarm::store::Partition;
-use crate::azure::email::{Mailer, Unsent};
-use crate::azure::http::{HttpError, HttpsClient};
+use crate::alarm::{format_duration, lease};
+use crate::azure::email::{MAX_RETRY_WAIT, Mailer, Unsent};
+use crate::azure::http::{HttpError, HttpsClient, REQUEST_TIMEOUT};
 use crate::azure::token::TokenSource;
 use crate::config::{AlertEmail, AzureAuth, KeyVault, MailSettings};
 use crate::period::period_at;
@@ -47,6 +47,18 @@ pub trait Notifier: Send + Sync {
         row: &Row,
         now: OffsetDateTime,
     ) -> impl Future<Output = Delivery> + Send;
+
+    /// Whether a send could go now. When none could, no replica is asked to
+    /// stand back for it (§5.9.5).
+    fn is_ready(&self) -> bool {
+        true
+    }
+
+    /// The longest that [`Notifier::notify`] can take, which is how long the
+    /// other replicas stand back (§5.9.5).
+    fn longest_send(&self) -> Duration {
+        Duration::from_secs(120)
+    }
 }
 
 /// The alarm e-mail as it is configured (§5.8.5).
@@ -94,6 +106,34 @@ impl Notifier for AlarmMail {
             Self::On(mailer) => mailer.notify(partition, row, now).await,
         }
     }
+
+    fn is_ready(&self) -> bool {
+        match self {
+            Self::Off => true,
+            Self::Incomplete => false,
+            Self::On(mailer) => !mailer.watcher.is_stopping() && !mailer.is_quiet(Instant::now()),
+        }
+    }
+
+    fn longest_send(&self) -> Duration {
+        match self {
+            Self::Off | Self::Incomplete => Duration::ZERO,
+            Self::On(mailer) => longest_send(mailer.settings.max_retries),
+        }
+    }
+}
+
+/// The longest one e-mail can take: a token and a secret from the vault, then
+/// every try of the send at its longest, with the longest wait after each.
+///
+/// More than a lease can last is as good as [`lease::LONGEST`].
+fn longest_send(max_retries: u32) -> Duration {
+    let one = REQUEST_TIMEOUT.checked_add(MAX_RETRY_WAIT);
+    let vault = REQUEST_TIMEOUT.checked_mul(2);
+
+    one.and_then(|one| one.checked_mul(max_retries.checked_add(1)?))
+        .and_then(|tries| tries.checked_add(vault?))
+        .map_or(lease::LONGEST, |all| all.min(lease::LONGEST))
 }
 
 /// What to ask a token for, to read a secret (§5.8.7).
@@ -327,6 +367,14 @@ mod tests {
 
     /// A Wednesday at 10:00 UTC — the Day window.
     const NOW: OffsetDateTime = datetime!(2026-08-19 10:00 UTC);
+
+    #[test]
+    fn a_lease_lasts_as_long_as_the_longest_send() {
+        // `spec/15-dashboard.md` §5.9.5 — at the default of 3 retries: two
+        // vault requests, and four tries of 15 s with a wait of 60 s after each.
+        assert_eq!(longest_send(3), Duration::from_secs(2 * 15 + 4 * 75));
+        assert_eq!(longest_send(u32::MAX), lease::LONGEST);
+    }
 
     fn row(rule: RuleConfig) -> Row {
         Row {

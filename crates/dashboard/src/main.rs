@@ -138,11 +138,19 @@ async fn run() -> ExitCode {
                 credential,
                 client,
             );
-            serve(
-                Arc::new(AppState::with_alarms(azure, store, config)),
-                listen,
-            )
-            .await
+            let may_create = matches!(config.cosmos, CosmosMode::Key { .. });
+            let state = Arc::new(AppState::with_alarms(azure, store, config));
+            if may_create {
+                // Beside the server, not before it: an account that does not
+                // answer must not keep the pages from being served (§5.6.6).
+                let state = Arc::clone(&state);
+                tokio::spawn(async move {
+                    if let Err(error) = state.alarms.create_container().await {
+                        tracing::warn!(%error, "the Cosmos container could not be created");
+                    }
+                });
+            }
+            serve(state, listen).await
         }
     }
 }

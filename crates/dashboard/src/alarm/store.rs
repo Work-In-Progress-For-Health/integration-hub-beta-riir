@@ -61,6 +61,9 @@ pub enum StoreError {
     Unavailable(String),
     /// The document was there and could not be read.
     Malformed(String),
+    /// Somebody else changed the document every time it was about to be
+    /// written (§5.6.5).
+    Conflict,
 }
 
 impl std::fmt::Display for StoreError {
@@ -68,6 +71,7 @@ impl std::fmt::Display for StoreError {
         match self {
             Self::Unavailable(reason) => write!(f, "the alarm store is unavailable: {reason}"),
             Self::Malformed(reason) => write!(f, "the alarm document could not be read: {reason}"),
+            Self::Conflict => f.write_str("the alarm document kept changing and was not written"),
         }
     }
 }
@@ -97,17 +101,26 @@ pub trait AlarmStore: Send + Sync + 'static {
         partition: Partition,
     ) -> impl Future<Output = Result<BTreeMap<String, RuleState>, StoreError>> + Send;
 
-    /// Replace the per-rule state.
+    /// Change the per-rule state: read it, apply `change`, and write it back
+    /// only if nobody wrote it in between (§5.6.5).
+    ///
+    /// There is no way to write the state without reading it. Another replica
+    /// may have started a cooldown since, and a state written from an old copy
+    /// would erase it. When that happens `change` is applied again, to what is
+    /// there now, so it may run more than once and must decide afresh each time.
     ///
     /// # Errors
     ///
     /// [`StoreError`] when the write did not happen. The caller must not
-    /// treat a failure as success — see this module's documentation.
-    fn put_state(
+    /// treat a failure as success — see this module's documentation. `change`
+    /// has still run, on the best copy there was.
+    fn update_state<F>(
         &self,
         partition: Partition,
-        state: &BTreeMap<String, RuleState>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send;
+        change: F,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send
+    where
+        F: FnMut(&mut BTreeMap<String, RuleState>) + Send;
 
     /// Whether anything is persisted at all (§5.6's first row).
     fn is_enabled(&self) -> bool;
@@ -215,11 +228,11 @@ impl AlarmStore for Disabled {
         Ok(BTreeMap::new())
     }
 
-    async fn put_state(
-        &self,
-        _partition: Partition,
-        _state: &BTreeMap<String, RuleState>,
-    ) -> Result<(), StoreError> {
+    async fn update_state<F>(&self, _partition: Partition, mut change: F) -> Result<(), StoreError>
+    where
+        F: FnMut(&mut BTreeMap<String, RuleState>) + Send,
+    {
+        change(&mut BTreeMap::new());
         // A no-op that reports success, because nothing was asked to be
         // kept. Reporting failure would make every evaluation log a write
         // error on a correctly-configured laptop.
@@ -336,22 +349,24 @@ impl AlarmStore for InMemory {
             .unwrap_or_default())
     }
 
-    async fn put_state(
-        &self,
-        partition: Partition,
-        state: &BTreeMap<String, RuleState>,
-    ) -> Result<(), StoreError> {
-        if let Some(error) = self.failure() {
+    async fn update_state<F>(&self, partition: Partition, mut change: F) -> Result<(), StoreError>
+    where
+        F: FnMut(&mut BTreeMap<String, RuleState>) + Send,
+    {
+        let refused = self.failure().or_else(|| {
+            let reason = self.write_failing.lock().ok()?.clone()?;
+            Some(StoreError::Unavailable(reason))
+        });
+        let mut held = self
+            .state
+            .lock()
+            .map_err(|_| StoreError::Unavailable("poisoned".to_string()))?;
+        if let Some(error) = refused {
+            change(&mut held.get(&partition).cloned().unwrap_or_default());
             return Err(error);
         }
-        if let Some(reason) = self.write_failing.lock().ok().and_then(|r| r.clone()) {
-            return Err(StoreError::Unavailable(reason));
-        }
-
-        self.state
-            .lock()
-            .map_err(|_| StoreError::Unavailable("poisoned".to_string()))?
-            .insert(partition, state.clone());
+        change(held.entry(partition).or_default());
+        drop(held);
 
         Ok(())
     }
@@ -475,10 +490,7 @@ mod tests {
         assert!(store.rules(Partition::Alarm1).await.unwrap().is_empty());
         assert!(store.state(Partition::Alarm1).await.unwrap().is_empty());
         assert!(
-            store
-                .put_state(Partition::Alarm1, &BTreeMap::new())
-                .await
-                .is_ok(),
+            store.update_state(Partition::Alarm1, |_| {}).await.is_ok(),
             "a no-op reports success, or every evaluation logs a write error"
         );
     }
@@ -519,7 +531,7 @@ mod tests {
         };
         refused(store.rules(Partition::Alarm1).await.map(drop));
         refused(store.state(Partition::Alarm1).await.map(drop));
-        refused(store.put_state(Partition::Alarm1, &BTreeMap::new()).await);
+        refused(store.update_state(Partition::Alarm1, |_| {}).await);
         refused(store.documents("pk").await.map(drop));
         refused(store.upsert_document("pk", "id", "t", &payload).await);
         refused(
@@ -548,7 +560,7 @@ mod tests {
         let refused = |result: Result<(), StoreError>| {
             assert!(matches!(result, Err(StoreError::Unavailable(r)) if r == "throttled"));
         };
-        refused(store.put_state(Partition::Alarm1, &BTreeMap::new()).await);
+        refused(store.update_state(Partition::Alarm1, |_| {}).await);
         refused(store.upsert_document("pk", "new", "t", &payload).await);
         refused(
             store
@@ -576,7 +588,10 @@ mod tests {
             },
         );
 
-        store.put_state(Partition::Alarm1, &state).await.unwrap();
+        store
+            .update_state(Partition::Alarm1, |rules| rules.clone_from(&state))
+            .await
+            .unwrap();
 
         let read = store.state(Partition::Alarm1).await.unwrap();
         assert_eq!(read["phw"].last_alarm_at, state["phw"].last_alarm_at);
@@ -590,7 +605,10 @@ mod tests {
 
         let mut state = BTreeMap::new();
         state.insert("shared-id".to_string(), RuleState::default());
-        store.put_state(Partition::Alarm1, &state).await.unwrap();
+        store
+            .update_state(Partition::Alarm1, |rules| rules.clone_from(&state))
+            .await
+            .unwrap();
 
         assert_eq!(store.state(Partition::Alarm1).await.unwrap().len(), 1);
         assert!(store.state(Partition::Alarm2).await.unwrap().is_empty());
@@ -611,10 +629,7 @@ mod tests {
         assert!(store.rules(Partition::Alarm1).await.is_err());
         assert!(store.state(Partition::Alarm1).await.is_err());
         assert!(
-            store
-                .put_state(Partition::Alarm1, &BTreeMap::new())
-                .await
-                .is_err(),
+            store.update_state(Partition::Alarm1, |_| {}).await.is_err(),
             "a failed write must not report success, or the next cycle \
              re-reads the old state and escalates again"
         );

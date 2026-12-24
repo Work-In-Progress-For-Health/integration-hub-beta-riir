@@ -62,7 +62,7 @@ messages converted before it.
 | 26 | v2.xml that cannot be converted exactly is refused | `hl7-soap-server`, `rest-server` | Safety tightening |
 | 27 | Limits on what one connection can hold | `hl7-server`, `hl7-soap-server`, `hl7-rest-server`, `rest-server`, `hl7-mock-receiver` | Behaviour change, bounded |
 | 28 | A listen address or batch size that cannot work stops startup | all | Fails earlier and louder |
-| 29 | The dashboard reads each flow's queues from configuration, and has no e-mail lease | `dashboard` | Visible difference |
+| 29 | The dashboard reads each flow's queues from configuration | `dashboard` | Visible difference |
 | 30 | A lookup CSV that ends inside a quoted field is refused | `lookup-service` | Safety tightening |
 | 31 | BusWatch clears only the queues it lists | `buswatch` | Safety tightening |
 | 32 | The REST sender records no message and no receiver's sentence | `rest-sender` | Safety tightening |
@@ -658,19 +658,18 @@ Evidence: [`spec/02-configuration.md`](../spec/02-configuration.md) §2.2, [`spe
 
 ---
 
-## 29 — The dashboard reads each flow's queues from configuration, and has no e-mail lease
+## 29 — The dashboard reads each flow's queues from configuration
 
-**Python.** Finds a flow's queues by discovery. A lease in Cosmos stops two
-replicas sending the same alarm e-mail. A partial Log Analytics answer reads
-as no rows.
+**Python.** Finds a flow's queues by discovery. A partial Log Analytics answer
+reads as no rows.
 
 **Rust.** Takes them from `DASHBOARD_FLOW_QUEUES`; a flow with none reads
 Unknown, and so does a partial Log Analytics answer or an unusable threshold.
-Exception text is masked. There is no lease yet.
+Exception text is masked. The Python's lease in Cosmos, which stops two
+replicas sending the same alarm e-mail, was missing here until 2026-12-24 and is
+now the same.
 
-**What is being decided.** The list of flows (`DASHBOARD_FLOWS`) and the queue map for each environment, and that only
-**one** replica has `ALARM_BACKGROUND_EVAL_ENABLED` on until the lease is
-written.
+**What is being decided.** The list of flows (`DASHBOARD_FLOWS`) and the queue map for each environment.
 
 Evidence: [`spec/15-dashboard.md`](../spec/15-dashboard.md) §3.4, §5.9, §7.4.
 

@@ -22,7 +22,7 @@
 //! `{"rules": {id: {...}}}`, which is what the Python already wrote — an
 //! existing deployment's documents have to keep working.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,7 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::alarm::documents::{ALARM_STATE, stamp, strip};
+use crate::alarm::lease::Lease;
 use crate::alarm::rules::{FailureThreshold, InactivityThresholds};
 use crate::alarm::store::{AlarmStore, Partition, StoreError};
 use crate::alarm::{RuleConfig, RuleState};
@@ -115,14 +116,228 @@ impl std::fmt::Debug for Credential {
     }
 }
 
-/// The state this process last wrote, or tried to (§5.6.2).
-#[derive(Debug, Clone)]
+/// How often a state document that keeps changing is tried (§5.6.5).
+const SWAP_ATTEMPTS: u32 = 5;
+
+/// The state of one partition as this process last knew it (§5.6.2).
+#[derive(Debug, Clone, Default)]
 struct Remembered {
     /// The state.
     state: BTreeMap<String, RuleState>,
-    /// Whether the write landed. Until it does, what Cosmos holds is older
-    /// than this.
-    stored: bool,
+    /// The rules this process changed and could not store. Until it can, what
+    /// Cosmos holds for them is older than this.
+    unsaved: BTreeSet<String>,
+    /// New after every change made here, so that a read that began before one
+    /// does not put the old state back.
+    version: uuid::Uuid,
+}
+
+impl Remembered {
+    /// What Cosmos holds, with what it could not be told.
+    ///
+    /// Only the rules this process changed. The rest is another replica's
+    /// news, and is believed.
+    fn over(&self, mut stored: BTreeMap<String, RuleState>) -> BTreeMap<String, RuleState> {
+        for id in &self.unsaved {
+            let theirs = stored.remove(id);
+            if let Some(mine) = self.state.get(id) {
+                let mut state = mine.clone();
+                if let Some(theirs) = theirs {
+                    // The later e-mail counts, whoever sent it, and somebody
+                    // else's lease is still theirs.
+                    state.last_alarm_at = state.last_alarm_at.max(theirs.last_alarm_at);
+                    state.lease = state.lease.or(theirs.lease);
+                }
+                stored.insert(id.clone(), state);
+            }
+        }
+        stored
+    }
+}
+
+/// Everything remembered, by partition.
+type Memory = Mutex<BTreeMap<Partition, Remembered>>;
+
+/// What this process last knew of a partition.
+fn recall(memory: &Memory, partition: Partition) -> Option<Remembered> {
+    memory.lock().ok()?.get(&partition).cloned()
+}
+
+/// The state document as [`swap`] uses it: what Cosmos does, and what a test
+/// can do without it.
+trait StateDocument: Sync {
+    /// The document, or `None` when there is none yet.
+    fn read(
+        &self,
+        partition: Partition,
+    ) -> impl Future<Output = Result<Option<serde_json::Value>, StoreError>> + Send;
+
+    /// Write it if it is still the version `etag` names, or if there is still
+    /// none. `Ok(false)` when it is not.
+    fn write(
+        &self,
+        partition: Partition,
+        etag: Option<&str>,
+        document: &serde_json::Value,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send;
+}
+
+/// Read, change, and write back only if nobody wrote in between (§5.6.5).
+///
+/// Whatever happens, the change is remembered, so that a cooldown holds even
+/// when it could not be stored (§5.6.2).
+async fn swap<D, F>(
+    document: &D,
+    memory: &Memory,
+    partition: Partition,
+    mut change: F,
+) -> Result<(), StoreError>
+where
+    D: StateDocument,
+    F: FnMut(&mut BTreeMap<String, RuleState>) + Send,
+{
+    let mut last = None;
+
+    for _ in 0..SWAP_ATTEMPTS {
+        let known = recall(memory, partition).unwrap_or_default();
+        let found = match document.read(partition).await {
+            Ok(found) => found,
+            Err(error) => {
+                let mut state = known.state.clone();
+                change(&mut state);
+                remember(memory, partition, &known.state, state, false);
+                return Err(error);
+            }
+        };
+        let etag = match &found {
+            None => None,
+            Some(found) => match found.get("_etag").and_then(serde_json::Value::as_str) {
+                Some(etag) => Some(etag.to_string()),
+                // Written without it, the change could erase somebody else's.
+                None => return Err(StoreError::Malformed("it has no _etag".to_string())),
+            },
+        };
+        let stored = found.as_ref().map_or_default(parse_state);
+        let mut state = known.over(stored.clone());
+        change(&mut state);
+
+        // A request is billed, so what is already there is not written.
+        if state == stored {
+            remember(memory, partition, &stored, state, true);
+            return Ok(());
+        }
+        let written = document
+            .write(
+                partition,
+                etag.as_deref(),
+                &state_document(partition, &state),
+            )
+            .await;
+        match written {
+            Ok(true) => {
+                remember(memory, partition, &stored, state, true);
+                return Ok(());
+            }
+            Ok(false) => last = Some((stored, state)),
+            Err(error) => {
+                remember(memory, partition, &stored, state, false);
+                return Err(error);
+            }
+        }
+    }
+
+    if let Some((stored, state)) = last {
+        remember(memory, partition, &stored, state, false);
+    }
+    Err(StoreError::Conflict)
+}
+
+/// Note the state after a change: `landed` when Cosmos has it, and otherwise
+/// which rules it does not have right.
+fn remember(
+    memory: &Memory,
+    partition: Partition,
+    stored: &BTreeMap<String, RuleState>,
+    state: BTreeMap<String, RuleState>,
+    landed: bool,
+) {
+    let Ok(mut memory) = memory.lock() else {
+        return;
+    };
+    let held = memory.entry(partition).or_default();
+    if landed {
+        held.unsaved.clear();
+    } else {
+        let moved = stored
+            .keys()
+            .chain(state.keys())
+            .filter(|id| stored.get(*id) != state.get(*id));
+        held.unsaved.extend(moved.cloned());
+    }
+    held.state = state;
+    held.version = uuid::Uuid::new_v4();
+}
+
+impl StateDocument for CosmosStore {
+    async fn read(&self, partition: Partition) -> Result<Option<serde_json::Value>, StoreError> {
+        self.read_document(partition, STATE_DOC_ID).await
+    }
+
+    async fn write(
+        &self,
+        partition: Partition,
+        etag: Option<&str>,
+        document: &serde_json::Value,
+    ) -> Result<bool, StoreError> {
+        let collection = documents_link(&self.database, &self.container);
+        let (verb, link, url) = if etag.is_some() {
+            (
+                "PUT",
+                format!("{collection}/docs/{STATE_DOC_ID}"),
+                document_url(
+                    &self.endpoint,
+                    &self.database,
+                    &self.container,
+                    STATE_DOC_ID,
+                ),
+            )
+        } else {
+            // No `is-upsert`: a document made meanwhile is then a `409`.
+            (
+                "POST",
+                collection,
+                documents_url(&self.endpoint, &self.database, &self.container),
+            )
+        };
+        let mut headers = self
+            .headers(verb, ResourceType::Docs, &link, partition.as_str())
+            .await?;
+        if let Some(etag) = etag {
+            headers.push(("if-match".to_string(), etag.to_string()));
+        }
+        let borrowed: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        let body = document.to_string();
+
+        let answer = if etag.is_some() {
+            self.client.put_json_with(&url, &borrowed, body).await
+        } else {
+            self.client.post_json_with(&url, &borrowed, body).await
+        };
+        match answer {
+            Ok(_) => Ok(true),
+            // Made, changed or deleted by somebody else since it was read. A
+            // `404` to a `POST` is a container that is not there, and trying
+            // again would not help.
+            Err(HttpError::Status {
+                code: 409 | 412, ..
+            }) => Ok(false),
+            Err(HttpError::Status { code: 404, .. }) if etag.is_some() => Ok(false),
+            Err(error) => Err(self.failed(&error)),
+        }
+    }
 }
 
 /// An [`AlarmStore`] backed by Cosmos DB.
@@ -139,7 +354,7 @@ pub struct CosmosStore {
     /// The HTTPS client.
     client: HttpsClient,
     /// §5.6.2's in-memory layer — see this module's documentation.
-    remembered: Mutex<BTreeMap<Partition, Remembered>>,
+    remembered: Memory,
     /// §5.6.4's pause after a connectivity failure.
     backoff: Backoff,
 }
@@ -178,13 +393,79 @@ impl CosmosStore {
         format!("{}/.default", endpoint.trim_end_matches('/'))
     }
 
-    /// The headers a read or write needs.
+    /// Make the database and the container, if they are not there (§5.6.6).
+    ///
+    /// For key authentication, which may: the first start against a new
+    /// emulator finds neither. An RBAC identity has no right to, and there they
+    /// are provisioned with the account (§5.6).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when either could not be made. One that is already there
+    /// is what was asked for.
+    pub async fn create_container(&self) -> Result<(), StoreError> {
+        let endpoint = self.endpoint.trim_end_matches('/');
+        let database = format!("dbs/{}", self.database);
+        let wanted = [
+            (
+                ResourceType::Dbs,
+                String::new(),
+                format!("{endpoint}/dbs"),
+                serde_json::json!({"id": self.database}),
+            ),
+            (
+                ResourceType::Colls,
+                database.clone(),
+                format!("{endpoint}/{database}/colls"),
+                serde_json::json!({
+                    "id": self.container,
+                    "partitionKey": {"paths": ["/pk"], "kind": "Hash"},
+                }),
+            ),
+        ];
+
+        for (kind, parent, url, body) in wanted {
+            let headers = self.signed("POST", kind, &parent).await?;
+            let borrowed: Vec<(&str, &str)> = headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect();
+            match self
+                .client
+                .post_json_with(&url, &borrowed, body.to_string())
+                .await
+            {
+                Ok(_) | Err(HttpError::Status { code: 409, .. }) => {}
+                Err(error) => return Err(self.failed(&error)),
+            }
+        }
+        Ok(())
+    }
+
+    /// The headers a read or write of a document needs.
     async fn headers(
         &self,
         verb: &str,
         resource_type: ResourceType,
         resource_link: &str,
         partition_key: &str,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        let mut headers = self.signed(verb, resource_type, resource_link).await?;
+        // The partition key is a JSON array of one value.
+        headers.push((
+            "x-ms-documentdb-partitionkey".to_string(),
+            format!("[\"{partition_key}\"]"),
+        ));
+        Ok(headers)
+    }
+
+    /// The headers every request needs: who is asking, when, and in which
+    /// version.
+    async fn signed(
+        &self,
+        verb: &str,
+        resource_type: ResourceType,
+        resource_link: &str,
     ) -> Result<Vec<(String, String)>, StoreError> {
         // §5.6.4. Before any signing or token request: during the pause
         // nothing is sent. Still `Unavailable`, never an empty result (§5.6.3).
@@ -212,16 +493,11 @@ impl CosmosStore {
             ("authorization".to_string(), authorization),
             ("x-ms-date".to_string(), date),
             ("x-ms-version".to_string(), COSMOS_API_VERSION.to_string()),
-            // The partition key is a JSON array of one value.
-            (
-                "x-ms-documentdb-partitionkey".to_string(),
-                format!("[\"{partition_key}\"]"),
-            ),
         ])
     }
 
     /// Read one document, or `None` when it is not there.
-    async fn read(
+    async fn read_document(
         &self,
         partition: Partition,
         doc_id: &str,
@@ -255,7 +531,7 @@ impl AlarmStore for CosmosStore {
         // §5.6.3 — a read failure is an error, never an empty list. The
         // second would silently disable every rule in this alarm and show
         // a clean page (§9.10).
-        let Some(document) = self.read(partition, CONFIG_DOC_ID).await? else {
+        let Some(document) = self.read_document(partition, CONFIG_DOC_ID).await? else {
             return Ok(Vec::new());
         };
 
@@ -263,70 +539,35 @@ impl AlarmStore for CosmosStore {
     }
 
     async fn state(&self, partition: Partition) -> Result<BTreeMap<String, RuleState>, StoreError> {
-        // §5.6.2 — a throttled account still answers reads, with the state
-        // from before the alarm. Believing it would escalate again.
-        if let Some(remembered) = self.remembered(partition).filter(|r| !r.stored) {
-            return Ok(remembered.state);
-        }
+        let before = recall(&self.remembered, partition).unwrap_or_default();
 
-        match self.read(partition, STATE_DOC_ID).await {
-            Ok(Some(document)) => Ok(parse_state(&document)),
-            Ok(None) => Ok(BTreeMap::new()),
+        match self.read_document(partition, STATE_DOC_ID).await {
+            Ok(document) => {
+                let stored = document.as_ref().map_or_default(parse_state);
+                Ok(self.noticed(partition, before.version, stored))
+            }
             Err(error) => {
-                // §5.6.2 — fall back to what this process last wrote, so a
+                // §5.6.2 — fall back to what this process last knew, so a
                 // read failure does not reset every cooldown to "never
                 // alarmed" and re-escalate.
-                if let Some(remembered) = self.remembered(partition) {
+                if let Some(known) = recall(&self.remembered, partition) {
                     tracing::warn!(
                         %error,
                         alarm = partition.as_str(),
-                        "the alarm state could not be read; using what this process last wrote"
+                        "the alarm state could not be read; using what this process last knew"
                     );
-                    return Ok(remembered.state);
+                    return Ok(known.state);
                 }
                 Err(error)
             }
         }
     }
 
-    async fn put_state(
-        &self,
-        partition: Partition,
-        state: &BTreeMap<String, RuleState>,
-    ) -> Result<(), StoreError> {
-        // §5.6.2 — remembered **first**, so the cooldown holds even if the
-        // write does not land. This ordering is the whole point.
-        if let Ok(mut remembered) = self.remembered.lock() {
-            remembered.insert(
-                partition,
-                Remembered {
-                    state: state.clone(),
-                    stored: false,
-                },
-            );
-        }
-
-        let link = documents_link(&self.database, &self.container);
-        let mut headers = self
-            .headers("POST", ResourceType::Docs, &link, partition.as_str())
-            .await?;
-        headers.push(("x-ms-documentdb-is-upsert".to_string(), "true".to_string()));
-
-        let borrowed: Vec<(&str, &str)> = headers
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()))
-            .collect();
-
-        let body = state_document(partition, state).to_string();
-        let url = documents_url(&self.endpoint, &self.database, &self.container);
-
-        match self.client.post_json_with(&url, &borrowed, body).await {
-            Ok(_) => {
-                self.landed(partition);
-                Ok(())
-            }
-            Err(error) => Err(self.failed(&error)),
-        }
+    async fn update_state<F>(&self, partition: Partition, change: F) -> Result<(), StoreError>
+    where
+        F: FnMut(&mut BTreeMap<String, RuleState>) + Send,
+    {
+        swap(self, &self.remembered, partition, change).await
     }
 
     fn is_enabled(&self) -> bool {
@@ -459,18 +700,25 @@ pub fn parse_query_response(response: &serde_json::Value) -> Vec<serde_json::Val
 }
 
 impl CosmosStore {
-    /// What this process last wrote for a partition (§5.6.2).
-    fn remembered(&self, partition: Partition) -> Option<Remembered> {
-        self.remembered.lock().ok()?.get(&partition).cloned()
-    }
-
-    /// Note that the last write of a partition's state reached Cosmos.
-    fn landed(&self, partition: Partition) {
-        if let Ok(mut remembered) = self.remembered.lock()
-            && let Some(entry) = remembered.get_mut(&partition)
-        {
-            entry.stored = true;
+    /// Take in a state that was just read, and return what is true now: the
+    /// read, with what Cosmos could not be told (§5.6.2).
+    ///
+    /// `seen` is [`Remembered::version`] from before the read. If this process
+    /// has changed the state since, the read is the older of the two.
+    fn noticed(
+        &self,
+        partition: Partition,
+        seen: uuid::Uuid,
+        stored: BTreeMap<String, RuleState>,
+    ) -> BTreeMap<String, RuleState> {
+        let Ok(mut memory) = self.remembered.lock() else {
+            return stored;
+        };
+        let held = memory.entry(partition).or_default();
+        if held.version == seen {
+            held.state = held.over(stored);
         }
+        held.state.clone()
     }
 }
 
@@ -498,6 +746,17 @@ pub fn state_document(
                 "pause_reason".to_string(),
                 serde_json::Value::String(reason.clone()),
             );
+        }
+        // Upstream's names, so that a Python dashboard on the same database
+        // sees that this one is sending (§5.9.5).
+        if let Some(lease) = &held.lease
+            && let Some(until) = rfc3339(lease.until)
+        {
+            entry.insert(
+                "email_lease_id".to_string(),
+                serde_json::Value::String(lease.id.clone()),
+            );
+            entry.insert("email_lease_until".to_string(), until);
         }
         rules.insert(id.clone(), serde_json::Value::Object(entry));
     }
@@ -675,6 +934,14 @@ pub fn parse_state(document: &serde_json::Value) -> BTreeMap<String, RuleState> 
                         .get("pause_reason")
                         .and_then(serde_json::Value::as_str)
                         .map(ToString::to_string),
+                    lease: entry
+                        .get("email_lease_id")
+                        .and_then(serde_json::Value::as_str)
+                        .zip(at("email_lease_until"))
+                        .map(|(id, until)| Lease {
+                            id: id.to_string(),
+                            until,
+                        }),
                 },
             )
         })
@@ -826,6 +1093,7 @@ mod tests {
                 last_alarm_at: Some(datetime!(2026-08-22 09:15:00 UTC)),
                 paused_until: Some(datetime!(2026-08-22 10:00:00 UTC)),
                 pause_reason: Some("maintenance".to_string()),
+                lease: None,
             },
         );
 
@@ -1037,15 +1305,17 @@ mod write_failure_tests {
             ))
         }
 
-        async fn put_state(
+        async fn update_state<F>(
             &self,
             _partition: Partition,
-            state: &BTreeMap<String, RuleState>,
-        ) -> Result<(), StoreError> {
-            // Remembered first, then the write fails — the ordering
-            // `CosmosStore::put_state` uses, and the whole point of it.
+            mut change: F,
+        ) -> Result<(), StoreError>
+        where
+            F: FnMut(&mut BTreeMap<String, RuleState>) + Send,
+        {
+            // Remembered although the write fails, as `CosmosStore` does.
             if let Ok(mut held) = self.remembered.lock() {
-                *held = state.clone();
+                change(&mut held);
             }
             Err(StoreError::Unavailable("429 TooManyRequests".to_string()))
         }
@@ -1113,33 +1383,26 @@ mod write_failure_tests {
     }
 
     #[tokio::test]
-    async fn a_state_that_was_not_stored_is_used_instead_of_what_cosmos_holds() {
-        // `spec/15-dashboard.md` §5.6.2. Reads that succeed while writes do
-        // not is what a throttled account does, and the read is then of the
-        // state from before the alarm.
+    async fn a_store_that_cannot_be_reached_still_remembers_the_cooldown() {
+        // `spec/15-dashboard.md` §5.6.2, through the real store.
         let store = CosmosStore::new(
-            // Nothing listens on port 1, so the write fails at once.
+            // Nothing listens on port 1, so the request fails at once.
             "https://127.0.0.1:1".to_string(),
             "d".to_string(),
             "c".to_string(),
             Credential::Key(Secret::new("c2VjcmV0")),
             HttpsClient::new().unwrap(),
         );
-        let state = BTreeMap::from([(
-            "r".to_string(),
-            RuleState {
-                last_alarm_at: Some(NOW),
-                ..RuleState::default()
-            },
-        )]);
+        assert!(store.state(Partition::Alarm1).await.is_err());
 
-        assert!(store.put_state(Partition::Alarm1, &state).await.is_err());
-        assert!(!store.remembered(Partition::Alarm1).unwrap().stored);
-        assert_eq!(store.state(Partition::Alarm1).await.unwrap(), state);
+        let cooling = |rules: &mut BTreeMap<String, RuleState>| {
+            rules.entry("r".to_string()).or_default().last_alarm_at = Some(NOW);
+        };
+        let written = store.update_state(Partition::Alarm1, cooling).await;
 
-        // Once a write lands, Cosmos is asked again.
-        store.landed(Partition::Alarm1);
-        assert!(store.remembered(Partition::Alarm1).unwrap().stored);
+        assert!(written.is_err());
+        let held = store.state(Partition::Alarm1).await.unwrap();
+        assert_eq!(held["r"].last_alarm_at, Some(NOW));
     }
 
     #[tokio::test]
@@ -1163,11 +1426,11 @@ mod write_failure_tests {
             ) -> Result<BTreeMap<String, RuleState>, StoreError> {
                 Ok(BTreeMap::new())
             }
-            async fn put_state(
-                &self,
-                _p: Partition,
-                _s: &BTreeMap<String, RuleState>,
-            ) -> Result<(), StoreError> {
+            async fn update_state<F>(&self, _p: Partition, mut change: F) -> Result<(), StoreError>
+            where
+                F: FnMut(&mut BTreeMap<String, RuleState>) + Send,
+            {
+                change(&mut BTreeMap::new());
                 Ok(())
             }
             fn is_enabled(&self) -> bool {
@@ -1191,5 +1454,229 @@ mod write_failure_tests {
                 "at +{minutes} minutes this would send another e-mail"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod swap_tests {
+    //! §5.6.5: two replicas and one document.
+
+    use time::macros::datetime;
+
+    use super::*;
+
+    const NOW: OffsetDateTime = datetime!(2026-08-19 10:00 UTC);
+    const P: Partition = Partition::Alarm1;
+
+    /// One document that behaves as Cosmos does: every write gives it a new
+    /// `_etag`, and a write that names an old one is refused.
+    #[derive(Default)]
+    struct Fake {
+        held: Mutex<Option<(u32, serde_json::Value)>>,
+        /// What another replica writes just before each write here.
+        rival: Mutex<Vec<BTreeMap<String, RuleState>>>,
+        refuse_writes: Mutex<bool>,
+        writes: Mutex<u32>,
+    }
+
+    impl Fake {
+        fn put(&self, state: &BTreeMap<String, RuleState>) {
+            let mut held = self.held.lock().unwrap();
+            let version = held.as_ref().map_or(1, |(version, _)| version + 1);
+            *held = Some((version, state_document(P, state)));
+        }
+
+        fn state(&self) -> BTreeMap<String, RuleState> {
+            let held = self.held.lock().unwrap();
+            held.as_ref()
+                .map_or_default(|(_, document)| parse_state(document))
+        }
+    }
+
+    impl StateDocument for Fake {
+        async fn read(&self, _: Partition) -> Result<Option<serde_json::Value>, StoreError> {
+            let held = self.held.lock().unwrap().clone();
+            Ok(held.map(|(version, mut document)| {
+                document["_etag"] = version.to_string().into();
+                document
+            }))
+        }
+
+        async fn write(
+            &self,
+            _: Partition,
+            etag: Option<&str>,
+            document: &serde_json::Value,
+        ) -> Result<bool, StoreError> {
+            if *self.refuse_writes.lock().unwrap() {
+                return Err(StoreError::Unavailable("429".to_string()));
+            }
+            let rival = self.rival.lock().unwrap().pop();
+            if let Some(rival) = rival {
+                self.put(&rival);
+            }
+            let version = self
+                .held
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|(v, _)| v.to_string());
+            if version.as_deref() != etag {
+                return Ok(false);
+            }
+            *self.writes.lock().unwrap() += 1;
+            self.put(&parse_state(document));
+            Ok(true)
+        }
+    }
+
+    fn cooling(at: OffsetDateTime) -> RuleState {
+        RuleState {
+            last_alarm_at: Some(at),
+            ..RuleState::default()
+        }
+    }
+
+    fn states<const N: usize>(all: [(&str, RuleState); N]) -> BTreeMap<String, RuleState> {
+        all.map(|(id, state)| (id.to_string(), state)).into()
+    }
+
+    #[tokio::test]
+    async fn a_change_is_made_again_to_what_another_replica_wrote() {
+        // `spec/15-dashboard.md` §5.6.5, for a first document and for a later
+        // one.
+        for before in [None, Some(states([("old", cooling(NOW))]))] {
+            let (fake, memory) = (Fake::default(), Memory::default());
+            if let Some(before) = &before {
+                fake.put(before);
+            }
+            let theirs = states([("theirs", cooling(NOW))]);
+            fake.rival.lock().unwrap().push(theirs);
+            let mut runs = 0;
+
+            swap(&fake, &memory, P, |rules| {
+                runs += 1;
+                rules.insert("mine".to_string(), cooling(NOW));
+            })
+            .await
+            .unwrap();
+
+            assert_eq!(runs, 2);
+            let both = states([("mine", cooling(NOW)), ("theirs", cooling(NOW))]);
+            assert_eq!(fake.state(), both, "neither is lost");
+            assert_eq!(recall(&memory, P).unwrap().state, both);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_document_that_never_stops_changing_is_given_up_and_remembered() {
+        let (fake, memory) = (Fake::default(), Memory::default());
+        for minute in 0..10 {
+            let at = NOW + time::Duration::minutes(minute);
+            let theirs = states([("theirs", cooling(at))]);
+            fake.rival.lock().unwrap().push(theirs);
+        }
+
+        let result = swap(&fake, &memory, P, |rules| {
+            rules.insert("mine".to_string(), cooling(NOW));
+        })
+        .await;
+
+        assert_eq!(result, Err(StoreError::Conflict));
+        let known = recall(&memory, P).unwrap();
+        assert_eq!(known.unsaved, BTreeSet::from(["mine".to_string()]));
+        assert_eq!(known.state["mine"], cooling(NOW));
+    }
+
+    #[tokio::test]
+    async fn a_change_that_could_not_be_stored_is_kept_and_stored_later() {
+        // §5.6.2 — a throttled account answers reads with the state from
+        // before the alarm.
+        let (fake, memory) = (Fake::default(), Memory::default());
+        let early = NOW - time::Duration::hours(3);
+        fake.put(&states([("a", cooling(early)), ("b", cooling(early))]));
+        *fake.refuse_writes.lock().unwrap() = true;
+
+        let result = swap(&fake, &memory, P, |rules| {
+            rules.insert("a".to_string(), cooling(NOW));
+            rules.remove("b");
+        })
+        .await;
+        assert!(result.is_err());
+
+        // Another replica's news is taken in; what this one changed is not
+        // put back.
+        fake.put(&states([
+            ("a", cooling(early)),
+            ("b", cooling(early)),
+            ("c", cooling(early)),
+        ]));
+        let truth = states([("a", cooling(NOW)), ("c", cooling(early))]);
+        assert_eq!(recall(&memory, P).unwrap().over(fake.state()), truth);
+
+        // The next change that lands takes it along.
+        *fake.refuse_writes.lock().unwrap() = false;
+        swap(&fake, &memory, P, |_| {}).await.unwrap();
+        assert_eq!(fake.state(), truth);
+        assert!(recall(&memory, P).unwrap().unsaved.is_empty());
+
+        // And there is nothing left to pay for.
+        swap(&fake, &memory, P, |_| {}).await.unwrap();
+        assert_eq!(*fake.writes.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_document_without_a_version_is_not_overwritten() {
+        /// Answers with a document that has no `_etag`.
+        struct Unversioned;
+        impl StateDocument for Unversioned {
+            async fn read(&self, _: Partition) -> Result<Option<serde_json::Value>, StoreError> {
+                Ok(Some(serde_json::json!({"rules": {}})))
+            }
+            async fn write(
+                &self,
+                _: Partition,
+                _: Option<&str>,
+                _: &serde_json::Value,
+            ) -> Result<bool, StoreError> {
+                panic!("written blind")
+            }
+        }
+
+        let result = swap(&Unversioned, &Memory::default(), P, |rules| {
+            rules.insert("r".to_string(), cooling(NOW));
+        })
+        .await;
+        assert!(matches!(result, Err(StoreError::Malformed(_))));
+    }
+
+    #[test]
+    fn the_lease_is_written_under_upstreams_names() {
+        // §5.9.5 — a Python dashboard on the same database reads these.
+        let state = states([(
+            "r",
+            RuleState {
+                lease: Some(Lease {
+                    id: "abc".to_string(),
+                    until: NOW,
+                }),
+                ..RuleState::default()
+            },
+        )]);
+        let document = state_document(P, &state);
+
+        assert_eq!(document["rules"]["r"]["email_lease_id"], "abc");
+        assert_eq!(
+            document["rules"]["r"]["email_lease_until"],
+            "2026-08-19T10:00:00Z"
+        );
+        assert_eq!(parse_state(&document), state);
+
+        // As Python's `isoformat` writes it.
+        let theirs = serde_json::json!({"rules": {"r": {
+            "email_lease_id": "abc",
+            "email_lease_until": "2026-08-19T10:00:00.000000+00:00",
+        }}});
+        assert_eq!(parse_state(&theirs), state);
     }
 }

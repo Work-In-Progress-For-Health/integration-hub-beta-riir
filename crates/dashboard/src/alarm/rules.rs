@@ -17,10 +17,12 @@
 //! §5.5.2 records why it matters: at Alarm 3's default threshold of 1, `≥`
 //! fires on the first failure and `>` would never fire at all.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use time::OffsetDateTime;
 
+use crate::alarm::lease::{self, Lease};
 use crate::alarm::notify::{Delivery, Notifier};
 use crate::alarm::pause::{
     Pause, active_for, fields_for, next_scheduled_for, scheduled_fields_for,
@@ -206,9 +208,9 @@ pub struct Assessed {
 ///
 /// A rule covered by an active pause is `Paused` and is neither measured
 /// nor escalated (§10.2.5). Its state entry is **carried forward
-/// unchanged**: the state document is rewritten whole, so dropping the
-/// entry would forget a cooldown that is still running and the alarm would
-/// re-escalate the moment the pause ended.
+/// unchanged**: an entry missing from the next state is removed, which would
+/// forget a cooldown that is still running, and the alarm would re-escalate the
+/// moment the pause ended.
 ///
 /// # Errors
 ///
@@ -287,14 +289,15 @@ where
     Ok(Assessed { rows, held, next })
 }
 
-/// Send what escalates, then store the state (§5.9.2).
+/// Send what escalates, and store what changed (§5.9.2).
 ///
-/// In that order. A process that stops between the two sends again after it
-/// restarts; the other way round it would never have sent.
+/// Each e-mail is claimed first, so that one replica sends it (§5.9.5), and
+/// recorded as soon as it has gone. A process that stops between the two sends
+/// again after the lease ends; the other way round it would never have sent.
 ///
 /// # Errors
 ///
-/// [`StoreError`] when the state could not be written. The e-mails have gone.
+/// [`StoreError`] when something could not be written. The e-mails have gone.
 pub async fn escalate<S, N>(
     store: &S,
     partition: Partition,
@@ -306,36 +309,121 @@ where
     S: AlarmStore,
     N: Notifier,
 {
-    let Assessed {
-        rows,
-        held,
-        mut next,
-    } = assessed;
+    let Assessed { rows, held, next } = assessed;
+    let started = Instant::now();
+    let mut escalated = BTreeSet::new();
+    let mut result = Ok(());
 
     for row in rows.iter().filter(|row| row.outcome.escalate) {
-        if notifier.notify(partition, row, now).await == Delivery::Failed {
-            // §5.9.3 — back to what was held, so that the cooldown does not
-            // start and the next evaluation tries again.
-            tracing::error!(
-                alarm = partition.as_str(),
-                rule = %row.rule.id,
-                "an alarm e-mail was not sent; the next evaluation will try again"
-            );
-            match held.get(&row.rule.id) {
-                Some(before) => next.insert(row.rule.id.clone(), before.clone()),
-                None => next.remove(&row.rule.id),
-            };
+        escalated.insert(&row.rule.id);
+        // The sends before this one took time, and a lease runs from now. A
+        // time that cannot be represented leaves the time of the evaluation.
+        let at = time::Duration::try_from(started.elapsed())
+            .ok()
+            .and_then(|spent| now.checked_add(spent))
+            .unwrap_or(now);
+        if let Err(error) = send(store, partition, row, now, at, notifier).await {
+            result = Err(error);
         }
     }
 
-    // Written only when something moved. An unconditional write would be a
-    // Cosmos request per alarm per evaluation for an estate where nothing is
-    // happening, which is most of the time.
-    if next != held {
-        store.put_state(partition, &next).await?;
+    // The rest: a cooldown that starts with no e-mail, and one that ends. Only
+    // what moved. An unconditional write would be a Cosmos request per alarm
+    // per evaluation for an estate where nothing is happening, which is most
+    // of the time.
+    let moved: BTreeSet<&String> = held
+        .keys()
+        .chain(next.keys())
+        .filter(|id| held.get(*id) != next.get(*id) && !escalated.contains(id))
+        .collect();
+    if !moved.is_empty() {
+        store
+            .update_state(partition, |rules| {
+                for id in &moved {
+                    // Another replica changed this rule since it was assessed.
+                    // Its news is newer; the next evaluation looks again.
+                    if rules.get(*id) != held.get(*id) {
+                        continue;
+                    }
+                    match next.get(*id) {
+                        Some(state) => rules.insert((*id).clone(), state.clone()),
+                        None => rules.remove(*id),
+                    };
+                }
+            })
+            .await?;
     }
 
-    Ok(rows)
+    result.map(|()| rows)
+}
+
+/// Send one rule's e-mail, if no other replica is sending it (§5.9.5).
+async fn send<S, N>(
+    store: &S,
+    partition: Partition,
+    row: &Row,
+    now: OffsetDateTime,
+    at: OffsetDateTime,
+    notifier: &N,
+) -> Result<(), StoreError>
+where
+    S: AlarmStore,
+    N: Notifier,
+{
+    let (alarm, rule) = (partition.as_str(), row.rule.id.as_str());
+    let not_sent = || {
+        // §5.9.3 — the cooldown does not start, so the next evaluation tries
+        // again.
+        tracing::error!(
+            alarm,
+            rule,
+            "an alarm e-mail was not sent; the next evaluation will try again"
+        );
+    };
+    if !notifier.is_ready() {
+        not_sent();
+        return Ok(());
+    }
+
+    let lease = Lease::new(at, notifier.longest_send());
+    let mut mine = false;
+    let claimed = store
+        .update_state(partition, |rules| {
+            mine = lease::claim(rules, &row.rule, &lease, at);
+        })
+        .await;
+    match claimed {
+        // Somebody is writing this document at this moment, and the likeliest
+        // is a replica that is sending this very e-mail.
+        Err(StoreError::Conflict) if mine => {
+            return store
+                .update_state(partition, |rules| lease::release(rules, rule, &lease))
+                .await;
+        }
+        // Two e-mails are better than none (§5.9.3).
+        Err(error) if mine => {
+            tracing::warn!(%error, alarm, rule, "an alarm e-mail could not be claimed; sending it anyway");
+        }
+        _ => {}
+    }
+    if !mine {
+        tracing::info!(alarm, rule, "another replica has this alarm e-mail");
+        return Ok(());
+    }
+
+    match notifier.notify(partition, row, now).await {
+        Delivery::Settled => {
+            store
+                .update_state(partition, |rules| lease::sent(rules, rule, &lease, now))
+                .await
+        }
+        Delivery::Failed => {
+            not_sent();
+            store
+                .update_state(partition, |rules| lease::release(rules, rule, &lease))
+                .await
+        }
+    }
 }
 
 /// A compact count of what a set of rows is doing.
@@ -665,6 +753,135 @@ mod tests {
         assert_eq!(notifier.asked.lock().unwrap().len(), 5);
     }
 
+    /// What one replica saw, before it acts on it.
+    async fn seen(store: &InMemory, now: OffsetDateTime, trip: Trip) -> Assessed {
+        let rules = store.rules(Partition::Alarm1).await.unwrap();
+        assess(store, Partition::Alarm1, rules, now, &[], |_| trip)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn two_replicas_that_see_the_same_alarm_send_one_email() {
+        // `spec/15-dashboard.md` §5.9.5. Both have read the state before
+        // either writes it, which is what replicas a minute apart from
+        // starting do every minute.
+        let store = store_with(RuleConfig {
+            email_alerts_enabled: true,
+            ..RuleConfig::for_test("phw-to-mpi")
+        });
+        let notifier = Recorder::new(Delivery::Settled);
+        let one = seen(&store, NOW, Trip::Tripped).await;
+        let other = seen(&store, NOW, Trip::Tripped).await;
+
+        for assessed in [one, other] {
+            escalate(&store, Partition::Alarm1, assessed, NOW, &notifier)
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(notifier.asked.lock().unwrap().len(), 1);
+        let held = store.state(Partition::Alarm1).await.unwrap();
+        assert_eq!(held["phw-to-mpi"].last_alarm_at, Some(NOW));
+        assert_eq!(held["phw-to-mpi"].lease, None, "given up once sent");
+    }
+
+    /// Lets another replica act while this one is sending.
+    struct Meanwhile<'a> {
+        store: &'a InMemory,
+        other: Recorder,
+    }
+
+    impl Notifier for Meanwhile<'_> {
+        async fn notify(&self, partition: Partition, _: &Row, now: OffsetDateTime) -> Delivery {
+            let assessed = seen(self.store, now, Trip::Tripped).await;
+            escalate(self.store, partition, assessed, now, &self.other)
+                .await
+                .unwrap();
+            Delivery::Settled
+        }
+    }
+
+    #[tokio::test]
+    async fn another_replica_stands_back_while_one_is_sending() {
+        // §5.9.5 — the slow part is the send, and the cooldown has not started.
+        let store = store_with(RuleConfig {
+            email_alerts_enabled: true,
+            ..RuleConfig::for_test("phw-to-mpi")
+        });
+        let notifier = Meanwhile {
+            store: &store,
+            other: Recorder::new(Delivery::Settled),
+        };
+
+        let assessed = seen(&store, NOW, Trip::Tripped).await;
+        escalate(&store, Partition::Alarm1, assessed, NOW, &notifier)
+            .await
+            .unwrap();
+
+        assert!(notifier.other.asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_replica_does_not_undo_what_another_wrote_since_it_looked() {
+        // §5.6.5. The state used to be written whole, from the copy that was
+        // read before the queries: a cooldown started meanwhile was erased.
+        let store = InMemory::new();
+        for id in ["mine", "theirs"] {
+            store.add(Partition::Alarm1, RuleConfig::for_test(id));
+        }
+        let ended = |at| RuleState {
+            last_alarm_at: Some(at),
+            ..RuleState::default()
+        };
+        let (before, since) = (NOW - time::Duration::hours(2), NOW);
+        store
+            .update_state(Partition::Alarm1, |rules| {
+                rules.insert("mine".to_string(), ended(before));
+                rules.insert("theirs".to_string(), ended(before));
+            })
+            .await
+            .unwrap();
+
+        // Both rules read healthy here, so both entries are to be cleared.
+        let assessed = seen(&store, NOW, Trip::Clear).await;
+        store
+            .update_state(Partition::Alarm1, |rules| {
+                rules.insert("theirs".to_string(), ended(since));
+            })
+            .await
+            .unwrap();
+        escalate(
+            &store,
+            Partition::Alarm1,
+            assessed,
+            NOW,
+            &Recorder::new(Delivery::Settled),
+        )
+        .await
+        .unwrap();
+
+        let held = store.state(Partition::Alarm1).await.unwrap();
+        assert_eq!(held, BTreeMap::from([("theirs".to_string(), ended(since))]));
+    }
+
+    #[tokio::test]
+    async fn an_alarm_that_cannot_be_claimed_is_sent_anyway() {
+        // §5.9.5 — a store that refuses writes must not silence the alarm.
+        let store = store_with(RuleConfig {
+            email_alerts_enabled: true,
+            ..RuleConfig::for_test("phw-to-mpi")
+        });
+        store.fail_writes("429");
+        let notifier = Recorder::new(Delivery::Settled);
+
+        let assessed = seen(&store, NOW, Trip::Tripped).await;
+        let result = escalate(&store, Partition::Alarm1, assessed, NOW, &notifier).await;
+
+        assert!(result.is_err(), "and the failure is still said");
+        assert_eq!(notifier.asked.lock().unwrap().len(), 1);
+    }
+
     #[tokio::test]
     async fn only_a_rule_that_may_send_is_sent() {
         // §5.2.1 — e-mail off for the rule: in alarm, its cooldown runs, and
@@ -867,9 +1084,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_running_cooldown_survives_a_pause() {
-        // §10.2.5 — the state document is rewritten whole, so an entry left
-        // out is a cooldown forgotten, and the alarm would re-escalate the
-        // moment the pause ended.
+        // §10.2.5 — an entry left out of the next state is a cooldown
+        // forgotten, and the alarm would re-escalate the moment the pause
+        // ended.
         let store = InMemory::new();
         store.add(Partition::Alarm1, RuleConfig::for_test("a"));
         store.add(Partition::Alarm1, RuleConfig::for_test("b"));
@@ -881,7 +1098,10 @@ mod tests {
         let mut held = BTreeMap::new();
         held.insert("a".to_string(), cooling.clone());
         held.insert("b".to_string(), cooling.clone());
-        store.put_state(Partition::Alarm1, &held).await.unwrap();
+        store
+            .update_state(Partition::Alarm1, |rules| rules.clone_from(&held))
+            .await
+            .unwrap();
 
         let mut pause = all_pause(NOW - time::Duration::minutes(1), None);
         pause.scope = crate::alarm::pause::Scope::Rule;
@@ -891,7 +1111,7 @@ mod tests {
             workflow_id: "a".to_string(),
         }];
 
-        // `b` returns to healthy, which rewrites the document.
+        // `b` returns to healthy, which writes the document.
         evaluate_all_with_pauses(&store, Partition::Alarm1, NOW, &[pause], |_| Trip::Clear)
             .await
             .unwrap();

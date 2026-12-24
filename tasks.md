@@ -1172,13 +1172,13 @@ the fix unblocks.
       are the thing tested. The documented way to start the broker also started
       `message-store-service`, which took the tests' messages; the documents now
       say `cargo xtask stack up`.
-- [ ] **A8 · Faster tier 1** (testing audit §§2–4). **Done 2026-12-24:** one
+- [x] **A8 · Faster tier 1** (testing audit §§2–4). **Done 2026-12-24:** one
       `cargo fmt` run for every member (3 s, was 7 s), and the four 20-second
-      tests start first (`.config/nextest.toml`). Still open: narrow
-      `Tier::Stack` in `xtask/src/gate.rs` to the feature-gated cases plus
-      `phw_to_mpi`, with a drift check that no live target disappears, and
-      update [`spec/21`](spec/21-local-ci.md).
-- [ ] **A9 · Live tiers**: run `cargo xtask gate --tier stack` and
+      tests start first (`.config/nextest.toml`). `Tier::Stack` runs the live
+      tests alone, with a drift check, and Clippy compiles them in tier 1
+      ([`spec/21`](spec/21-local-ci.md) §8.1.2).
+- [ ] **A9 · Live tiers** (`--tier stack`, with `db-sender`'s 11, passed
+      2026-12-24; `--tier flows` is left): run `cargo xtask gate --tier stack` and
       `--tier flows` with Podman up, one Compose profile at a time
       (`spec/14` §6.1), and `cargo test -p db-sender --features sqlserver` for
       the new TRRR 100/101-byte boundary test (Codex 12-07 #4). Confirm the
@@ -1395,9 +1395,11 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
 
 - [ ] **W1** Bad row in the message store: one still fails its whole batch, which
       spec/12 §4.3 requires. Needs the Hub team's decision. (F8)
-- [ ] **W2** Dashboard: the Cosmos lease that stops two replicas sending the same
-      alarm e-mail (the Python's `alarm_base.verify_and_renew_email_lease`). Until
-      then one replica evaluates. (F6)
+- [x] **W2** Dashboard: the Cosmos lease that stops two replicas sending the same
+      alarm e-mail (the Python's `alarm_base.verify_and_renew_email_lease`).
+      **Done 2026-12-24**, run against Microsoft's Cosmos emulator. Found while
+      doing it and fixed: a state write erased another replica's (spec/15
+      §5.6.5), and nothing made the container (§5.6.6). (F6)
 - [x] **W3** Dashboard: match transformer containers to their real names
       (`…-phw-hl7transformer-ca`), and read topic-fed flows. Both are configured
       by whole name (spec/15 §3.4.5, §3.5). Not run against Azure. (F7)

@@ -27,6 +27,7 @@ use time::OffsetDateTime;
 pub mod cosmos_store;
 pub mod documents;
 pub mod evaluator;
+pub mod lease;
 pub mod notify;
 pub mod pause;
 pub mod rules;
@@ -87,6 +88,8 @@ pub struct RuleState {
     pub paused_until: Option<OffsetDateTime>,
     /// Why it was paused.
     pub pause_reason: Option<String>,
+    /// Who is sending its e-mail now, if anybody is (§5.9.5).
+    pub lease: Option<lease::Lease>,
 }
 
 impl RuleState {
@@ -97,7 +100,7 @@ impl RuleState {
     /// misread as a stale cooldown.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.last_alarm_at.is_none() && self.paused_until.is_none()
+        self.last_alarm_at.is_none() && self.paused_until.is_none() && self.lease.is_none()
     }
 }
 
@@ -581,6 +584,7 @@ mod tests {
             paused_until: Some(IN_HOURS + time::Duration::minutes(45)),
             pause_reason: Some("planned maintenance".to_string()),
             last_alarm_at: Some(IN_HOURS - time::Duration::hours(3)),
+            lease: None,
         };
 
         let outcome = evaluate(&emailing_rule(), &state, Trip::Tripped, IN_HOURS);
@@ -607,6 +611,7 @@ mod tests {
             paused_until: Some(IN_HOURS - time::Duration::minutes(1)),
             pause_reason: Some("expired".to_string()),
             last_alarm_at: None,
+            lease: None,
         };
 
         let outcome = evaluate(&emailing_rule(), &state, Trip::Tripped, IN_HOURS);
@@ -625,6 +630,7 @@ mod tests {
             paused_until: Some(IN_HOURS - time::Duration::hours(2)),
             pause_reason: Some("expired".to_string()),
             last_alarm_at: None,
+            lease: None,
         };
 
         let outcome = evaluate(&rule(), &state, Trip::Clear, IN_HOURS);

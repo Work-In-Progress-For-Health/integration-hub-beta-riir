@@ -265,6 +265,29 @@ impl HttpsClient {
         .await
     }
 
+    /// `PUT url` with a JSON body and extra headers — replacing one Cosmos
+    /// document, which with `If-Match` is refused with a `412` when somebody
+    /// has changed it (`spec/15-dashboard.md` §5.6.5).
+    ///
+    /// # Errors
+    ///
+    /// As [`HttpsClient::get_json`].
+    pub async fn put_json_with(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: String,
+    ) -> Result<serde_json::Value, HttpError> {
+        self.send(
+            Method::Put,
+            url,
+            None,
+            Some(("application/json", body)),
+            headers,
+        )
+        .await
+    }
+
     /// `DELETE url` with extra headers (`spec/15-dashboard.md` §10.1).
     ///
     /// A successful delete answers `204` with no body, which is
@@ -430,6 +453,8 @@ enum Method {
     Get,
     /// `POST`.
     Post,
+    /// `PUT`.
+    Put,
     /// `DELETE`.
     Delete,
 }
@@ -440,6 +465,7 @@ impl Method {
         match self {
             Self::Get => "GET",
             Self::Post => "POST",
+            Self::Put => "PUT",
             Self::Delete => "DELETE",
         }
     }

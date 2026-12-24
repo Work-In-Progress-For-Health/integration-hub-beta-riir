@@ -47,6 +47,10 @@ uuid.workspace = true
 tokio-test.workspace = true
 tower = { workspace = true, features = ["util"] }
 
+[features]
+# The tests that need a Cosmos emulator (spec/15-dashboard.md §5.6.5).
+cosmos = []
+
 [lints]
 workspace = true
 
@@ -54,3 +58,8 @@ workspace = true
 [[test]]
 name = "main"
 path = "tests/main.rs"
+
+[[test]]
+name = "against_cosmos"
+path = "tests/against_cosmos.rs"
+required-features = ["cosmos"]
