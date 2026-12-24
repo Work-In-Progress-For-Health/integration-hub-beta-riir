@@ -156,7 +156,7 @@ impl ManagedIdentity {
     /// As [`Self::sql_token`].
     pub async fn token(&self, scope: &str) -> Result<String, IdentityError> {
         self.source
-            .token(scope, fetch_dated)
+            .token(resource(scope), fetch_dated)
             .await
             .map_err(|error| match error {
                 TokenError::Token(error) => IdentityError::Credential(error.to_string()),
@@ -175,11 +175,21 @@ impl ManagedIdentity {
         let request = self
             .source
             .credential()
-            .request(scope)
+            .request(resource(scope))
             .map_err(|error| IdentityError::Credential(error.to_string()))?;
         let body = fetch(request).await?;
         Fresh::read(&body, SystemTime::now())
     }
+}
+
+/// What to ask the identity endpoint for, from a scope.
+///
+/// The whole of `/.default` comes off, slash included, as in Azure's own SDKs:
+/// the endpoint puts what it was asked for in the token's audience, and an
+/// application or a service that compares it exactly is `api://app` and not
+/// `api://app/` (§5.4.1a). `azure-token-lite` would leave the slash.
+fn resource(scope: &str) -> &str {
+    scope.strip_suffix("/.default").unwrap_or(scope)
 }
 
 /// [`fetch`], with the token's lifetime in the form the cache reads.
@@ -499,6 +509,23 @@ mod tests {
             "{request}"
         );
         assert!(request.contains("X-IDENTITY-HEADER: s3cret"), "{request}");
+    }
+
+    #[test]
+    fn a_resource_is_a_scope_without_its_default_or_the_slash_before_it() {
+        // `spec/12-message-store.md` §5.4.1a.
+        for (scope, wanted) in [
+            (SERVICE_BUS_SCOPE, "https://servicebus.azure.net"),
+            (SQL_SCOPE, "https://database.windows.net"),
+            ("api://abc/.default", "api://abc"),
+            // The way to ask for an audience that does end in one.
+            ("https://x.example//.default", "https://x.example/"),
+            ("https://vault.azure.net", "https://vault.azure.net"),
+        ] {
+            assert_eq!(resource(scope), wanted);
+            // Nothing more is taken off on the way out.
+            assert_eq!(azure_token_lite::resource_of(wanted), wanted);
+        }
     }
 
     #[tokio::test]

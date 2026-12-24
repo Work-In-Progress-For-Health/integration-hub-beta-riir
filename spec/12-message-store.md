@@ -132,10 +132,18 @@ could be re-delivered and re-inserted, producing duplicates.
 | exactly one set | | **Startup failure**, naming the missing one |
 
 §5.4.1 Managed identity: an access token for
-`https://database.windows.net/` is obtained from the ambient credential —
+`https://database.windows.net` is obtained from the ambient credential —
 or from the user-assigned identity named by `MANAGED_IDENTITY_CLIENT_ID` —
 and presented to the server as an AAD token. This replaces the Python's
 `Authentication=ActiveDirectoryMsi` ODBC parameter.
+
+§5.4.1a **The identity endpoint is asked for the resource without a trailing
+slash**, that is, the scope with `/.default` taken off, as Azure's SDKs do and so as
+the Python does. The endpoint copies what it is asked for into the token's audience,
+and Service Bus, Key Vault and an application's own `api://` name are compared
+exactly. Until 2026-12-24 the slash was left on. The lookup client was the one most
+exposed: `api://app/` is no application. Test:
+`a_resource_is_a_scope_without_its_default_or_the_slash_before_it`.
 
 §5.4.2 The token MUST be refreshed before expiry; a connection rebuilt per
 §5.2 acquires a fresh one. `ihb-identity` caches it per scope and treats it as
