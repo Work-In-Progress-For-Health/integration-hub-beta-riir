@@ -220,16 +220,18 @@ pub fn validate_procedure(name: &str) -> Result<(), String> {
 }
 
 impl AppConfig {
-    /// Read from the process environment.
+    /// Read from the process environment. `default` is the procedure when
+    /// `DB_PROCEDURE_TYPE` is absent, which differs by binary (`§7.10.0`).
     ///
     /// # Errors
     ///
     /// Every problem found, together (`spec/02-configuration.md` §1.4).
-    pub fn from_env() -> Result<Self, ConfigErrors> {
-        Self::read(Reader::from_env())
+    pub fn from_env(default: ProcedureType) -> Result<Self, ConfigErrors> {
+        Self::read(Reader::from_env(), default)
     }
 
-    /// Read from explicit pairs, for tests and examples.
+    /// Read from explicit pairs, for tests and examples, as the `db-sender`
+    /// binary would.
     ///
     /// # Errors
     ///
@@ -240,15 +242,15 @@ impl AppConfig {
         K: Into<String>,
         V: Into<String>,
     {
-        Self::read(Reader::from_pairs(pairs))
+        Self::read(Reader::from_pairs(pairs), ProcedureType::QueueMessage)
     }
 
     /// The shared body of the constructors.
-    fn read(mut reader: Reader) -> Result<Self, ConfigErrors> {
+    fn read(mut reader: Reader, default: ProcedureType) -> Result<Self, ConfigErrors> {
         let ingress_topic = reader.required_string("INGRESS_TOPIC_NAME");
         let ingress_subscription = reader.required_string("INGRESS_SUBSCRIPTION_NAME");
 
-        let procedure_type = read_procedure_type(&mut reader);
+        let procedure_type = read_procedure_type(&mut reader, default);
         let stored_procedure =
             reader.string_or("DB_STORED_PROCEDURE", procedure_type.default_procedure());
         if let Err(reason) = validate_procedure(&stored_procedure) {
@@ -337,18 +339,19 @@ impl AppConfig {
     }
 }
 
-/// `DB_PROCEDURE_TYPE`, case-insensitive; absent or blank is `queue_message`.
+/// `DB_PROCEDURE_TYPE`, case-insensitive; absent or blank is `default`.
 ///
 /// Upstream treats **anything** that is not a known type as
 /// `queue_message`, so a typo silently runs the wrong procedure with the
 /// wrong parameters and fails at the first message. Here it is a startup
 /// failure (`spec/10-senders.md` §7.8).
-fn read_procedure_type(reader: &mut Reader) -> ProcedureType {
+fn read_procedure_type(reader: &mut Reader, default: ProcedureType) -> ProcedureType {
     let Some(raw) = reader.raw("DB_PROCEDURE_TYPE").map(str::to_string) else {
-        return ProcedureType::QueueMessage;
+        return default;
     };
     match raw.trim().to_ascii_lowercase().as_str() {
-        "" | "queue_message" => ProcedureType::QueueMessage,
+        "" => default,
+        "queue_message" => ProcedureType::QueueMessage,
         "queue_id_update" => ProcedureType::QueueIdUpdate,
         "update_identifier" => ProcedureType::UpdateIdentifier,
         "trrr" => ProcedureType::Trrr,
@@ -358,7 +361,7 @@ fn read_procedure_type(reader: &mut Reader) -> ProcedureType {
                 "queue_message, queue_id_update, update_identifier or trrr",
                 raw,
             );
-            ProcedureType::QueueMessage
+            default
         }
     }
 }
@@ -442,6 +445,32 @@ mod tests {
         let config = AppConfig::from_pairs(pairs).unwrap();
         assert_eq!(config.procedure_type, ProcedureType::UpdateIdentifier);
         assert_eq!(config.db.stored_procedure, "dbo.spUpdateIdentifier");
+    }
+
+    #[test]
+    fn the_trrr_binary_needs_no_setting_the_python_does_not_have() {
+        // `spec/10-senders.md` §7.10.0: the variables a deployed
+        // `db_sender_trrr` must have, and no `DB_PROCEDURE_TYPE`.
+        let read = |extra: &[(&str, &str)]| {
+            let mut pairs = vec![
+                ("SERVICE_BUS_NAMESPACE", "example"),
+                ("INGRESS_TOPIC_NAME", "mapped"),
+                ("INGRESS_SUBSCRIPTION_NAME", "abmu"),
+                ("DB_SERVER", "sql"),
+            ];
+            pairs.extend_from_slice(extra);
+            AppConfig::read(Reader::from_pairs(pairs), ProcedureType::Trrr)
+        };
+        for config in [read(&[]), read(&[("DB_PROCEDURE_TYPE", " ")])] {
+            let config = config.unwrap();
+            assert_eq!(config.procedure_type, ProcedureType::Trrr);
+            assert_eq!(config.db.stored_procedure, "dbo.spProcessIdUpdate");
+            assert_eq!(config.db.database, "Clinical_Results");
+            assert_eq!(config.microservice_id, "db_sender_trrr");
+        }
+        // What is set still decides.
+        let set = read(&[("DB_PROCEDURE_TYPE", "queue_message")]).unwrap();
+        assert_eq!(set.procedure_type, ProcedureType::QueueMessage);
     }
 
     #[test]

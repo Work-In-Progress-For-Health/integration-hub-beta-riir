@@ -651,8 +651,17 @@ and `mock_error_is_fatal_for_wcrs_and_stores_nothing`.
 
 §7.10 **TRRR identifier update** (`DB_PROCEDURE_TYPE=trrr`; upstream `#458`,
 reworked by `#467`, `senders/db_sender_trrr`). Upstream shipped this as a
-second image; here it is a fourth procedure of the same one (the design of
+second image; here it is a fourth procedure of the same crate (the design of
 §7: *the next database flow is another environment file, not another crate*).
+
+§7.10.0 **It has a binary of its own, `db-sender-trrr`**, for the image
+`dbsendertrrr` that the release deploys to seven containers
+(`18-deployment.md` §6.4.1). It is `db-sender` with `trrr` as the default for
+`DB_PROCEDURE_TYPE`; a value that is set still decides. The Python has no such
+variable, so those containers do not set it, and plain `db-sender` in one of
+them would take each JSON request for HL7 and call `dbo.prQueueMessage`. The
+local stack runs this binary with no `DB_PROCEDURE_TYPE`. Test:
+`the_trrr_binary_needs_no_setting_the_python_does_not_have`.
 
 **Since `#467` this sender does no HL7.** The mapping from a LIMS message to
 procedure parameters moved to `lims-trrr-mapper`

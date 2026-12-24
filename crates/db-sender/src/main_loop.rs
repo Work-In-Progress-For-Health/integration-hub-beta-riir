@@ -20,19 +20,21 @@ use ihb_runtime::shutdown::Shutdown;
 use ihb_telemetry::events::EventLogger;
 use ihb_telemetry::metrics::Metrics;
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, ProcedureType};
 use crate::db::{ProcedureRunner, SqlRunner};
 use crate::processor::{Disposition, process_one};
 
 /// Read the configuration, connect, and run until shutdown.
 ///
-/// The exit code is the report, because this is what `main` returns.
+/// `default_procedure` is the procedure when `DB_PROCEDURE_TYPE` is absent
+/// (`§7.10.0`). The exit code is the report, because this is what `main`
+/// returns.
 #[allow(
     clippy::too_many_lines,
     reason = "one linear start-up sequence; splitting it would scatter the ordering that spec/03 §5.1 depends on"
 )]
-pub async fn run(default_service: &str) -> ExitCode {
-    let config = match AppConfig::from_env() {
+pub async fn run(default_service: &str, default_procedure: ProcedureType) -> ExitCode {
+    let config = match AppConfig::from_env(default_procedure) {
         Ok(config) => config,
         Err(errors) => {
             // Printed rather than logged: telemetry is not up yet.
@@ -58,7 +60,7 @@ pub async fn run(default_service: &str) -> ExitCode {
         procedure = %config.db.stored_procedure,
         batch = config.max_batch_size,
         export_enabled = telemetry.export_enabled,
-        "db-sender starting"
+        "{default_service} starting"
     );
 
     let Ok(endpoint) = Endpoint::from_config(

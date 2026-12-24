@@ -52,6 +52,7 @@ mod counting;
 mod gate;
 mod hooks;
 mod pauses;
+mod pipelines;
 mod schedule;
 mod stack;
 
@@ -185,7 +186,7 @@ fn main() -> ExitCode {
         Some("schedule") => schedule::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("stack") => stack::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("gate") => gate::run(&std::env::args().skip(2).collect::<Vec<_>>()),
-        Some("verify-pipelines") => verify_pipelines(),
+        Some("verify-pipelines") => pipelines::verify(),
         Some("check-arithmetic") => arithmetic::run(),
         Some("check-pauses") => pauses::run(),
         Some(other) => {
@@ -214,151 +215,6 @@ fn usage() {
         "usage: cargo xtask \
          <build-dictionaries|verify-dictionaries|fmt|fmt-check|msrv|verify-pipelines|check-arithmetic|check-pauses|gate|install-hooks|stack>"
     );
-}
-
-/// Check that the ADO build definitions and the workspace agree.
-///
-/// Implements `spec/18-deployment.md` §6.6. Two failures are possible and
-/// both are silent without this:
-///
-/// 1. A definition names `BIN=something-that-does-not-exist`. The image
-///    builds — the Dockerfile's `cargo build --bin` fails, so in fact it
-///    does not, but only after a full dependency compile on a build agent.
-///    Catching it here costs milliseconds.
-/// 2. A new deployable binary gains no build definition. Nothing fails.
-///    The service simply never ships, and the omission is invisible until
-///    somebody goes looking for an image that was never pushed.
-///
-/// The second is the reason this task exists. The first is a bonus.
-// The body is one linear walk (read, compare, report); splitting it would
-// scatter a single invariant across helpers.
-#[allow(clippy::too_many_lines)]
-fn verify_pipelines() -> Result<()> {
-    // Binaries that are tooling, not services: `xtask` is this program,
-    // `health-probe` ships *inside* every image rather than as one of its
-    // own (`spec/18-deployment.md` §2.1).
-    const NOT_SERVICES: &[&str] = &[
-        "xtask",
-        "health-probe",
-        // Phase 1 and not production ready (`spec/20-lookup-service.md`
-        // §1.1): the Python has no build pipeline for it either, because its
-        // deployment is that project's Phase 2. It has an image recipe (the
-        // common Dockerfile) and a Compose service, but nothing is pushed.
-        "lookup-service",
-        // Developer tooling that is never deployed
-        // (`spec/ultra7-test-message-sender.md` §1.1, `spec/promslens.md` §1.1,
-        // `spec/integration-hub-tester-component-preview.md`): no image, no
-        // pipeline, nothing pushed.
-        "ultra7",
-        "promslens",
-        "integration-hub-tester",
-    ];
-
-    let root = workspace_root()?;
-    let directory = root.join("pipeline-ado");
-
-    let mut binaries = Vec::new();
-    for member in MEMBERS {
-        let manifest = root.join("crates").join(member).join("Cargo.toml");
-        let manifest = if manifest.exists() {
-            manifest
-        } else {
-            root.join(member).join("Cargo.toml")
-        };
-        let Ok(text) = std::fs::read_to_string(&manifest) else {
-            continue;
-        };
-        // An explicit `[[bin]]` table, or the implicit `src/main.rs`.
-        let mut in_bin = false;
-        let mut found_explicit = false;
-        for line in text.lines().map(str::trim) {
-            if line.starts_with('[') {
-                in_bin = line == "[[bin]]";
-                continue;
-            }
-            if in_bin
-                && let Some(rest) = line.strip_prefix("name")
-                && let Some(name) = rest.trim_start().strip_prefix('=')
-            {
-                binaries.push(name.trim().trim_matches('"').to_owned());
-                found_explicit = true;
-            }
-        }
-        if !found_explicit && manifest.with_file_name("src").join("main.rs").exists() {
-            binaries.push((*member).to_owned());
-        }
-    }
-    binaries.retain(|binary| !NOT_SERVICES.contains(&binary.as_str()));
-    binaries.sort();
-    binaries.dedup();
-
-    let mut declared = Vec::new();
-    let mut problems = Vec::new();
-
-    let mut entries: Vec<_> = std::fs::read_dir(&directory)
-        .with_context(|| format!("reading {}", directory.display()))?
-        .filter_map(std::result::Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.ends_with("rust-build.yml"))
-        })
-        .collect();
-    entries.sort();
-
-    for path in &entries {
-        let text =
-            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-
-        let Some(binary) = text
-            .lines()
-            .map(str::trim)
-            .find_map(|line| line.strip_prefix("buildArgs: 'BIN="))
-            .and_then(|rest| rest.strip_suffix('\''))
-        else {
-            problems.push(format!("{name}: no `buildArgs: 'BIN=…'`"));
-            continue;
-        };
-
-        if binaries.iter().all(|known| known != binary) {
-            problems.push(format!(
-                "{name}: BIN={binary} is not a binary in this workspace"
-            ));
-        }
-        declared.push(binary.to_owned());
-    }
-
-    for binary in &binaries {
-        if !declared.contains(binary) {
-            problems.push(format!(
-                "no build definition in pipeline-ado/ produces `{binary}`. \
-                 Add one, or add the binary to NOT_SERVICES if it does not ship."
-            ));
-        }
-    }
-
-    if problems.is_empty() {
-        println!(
-            "pipeline-ado: {} definitions, {} service binaries, in agreement",
-            entries.len(),
-            binaries.len()
-        );
-        return Ok(());
-    }
-    for problem in &problems {
-        eprintln!("  {problem}");
-    }
-    Err(anyhow!(
-        "{} {} the workspace (spec/18 §6.6)",
-        problems.len(),
-        if problems.len() == 1 {
-            "problem disagrees with"
-        } else {
-            "problems disagree with"
-        }
-    ))
 }
 
 /// Print the declared minimum supported Rust version.

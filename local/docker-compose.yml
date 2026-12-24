@@ -875,12 +875,12 @@ services:
 
   cav-trrr-id-update-db-writer:
     container_name: "ihb-rs-cav-trrr-id-update-db-writer"
-    image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
+    image: "ihb-rs/db-sender-trrr:${IHB_TAG:-dev}"
     build:
       context: ..
       dockerfile: docker/Dockerfile
       args:
-        BIN: db-sender
+        BIN: db-sender-trrr
     env_file:
       - ./cav-trrr-id-update-db-writer.env
       - ./.secrets
@@ -969,12 +969,12 @@ services:
   # topic, so one board's failure does not block another.
   trrr-abmu-dbsender:
     container_name: "ihb-rs-trrr-abmu-dbsender"
-    image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
+    image: "ihb-rs/db-sender-trrr:${IHB_TAG:-dev}"
     build:
       context: ..
       dockerfile: docker/Dockerfile
       args:
-        BIN: db-sender
+        BIN: db-sender-trrr
     env_file:
       - ./trrr-abmu-dbsender.env
       - ./.secrets
@@ -999,12 +999,12 @@ services:
 
   trrr-abhb-dbsender:
     container_name: "ihb-rs-trrr-abhb-dbsender"
-    image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
+    image: "ihb-rs/db-sender-trrr:${IHB_TAG:-dev}"
     build:
       context: ..
       dockerfile: docker/Dockerfile
       args:
-        BIN: db-sender
+        BIN: db-sender-trrr
     env_file:
       - ./trrr-abhb-dbsender.env
       - ./.secrets
@@ -1028,12 +1028,12 @@ services:
 
   trrr-bcu-dbsender:
     container_name: "ihb-rs-trrr-bcu-dbsender"
-    image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
+    image: "ihb-rs/db-sender-trrr:${IHB_TAG:-dev}"
     build:
       context: ..
       dockerfile: docker/Dockerfile
       args:
-        BIN: db-sender
+        BIN: db-sender-trrr
     env_file:
       - ./trrr-bcu-dbsender.env
       - ./.secrets
@@ -1057,12 +1057,12 @@ services:
 
   trrr-ct-dbsender:
     container_name: "ihb-rs-trrr-ct-dbsender"
-    image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
+    image: "ihb-rs/db-sender-trrr:${IHB_TAG:-dev}"
     build:
       context: ..
       dockerfile: docker/Dockerfile
       args:
-        BIN: db-sender
+        BIN: db-sender-trrr
     env_file:
       - ./trrr-ct-dbsender.env
       - ./.secrets
@@ -1086,12 +1086,12 @@ services:
 
   trrr-cav-dbsender:
     container_name: "ihb-rs-trrr-cav-dbsender"
-    image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
+    image: "ihb-rs/db-sender-trrr:${IHB_TAG:-dev}"
     build:
       context: ..
       dockerfile: docker/Dockerfile
       args:
-        BIN: db-sender
+        BIN: db-sender-trrr
     env_file:
       - ./trrr-cav-dbsender.env
       - ./.secrets
@@ -1115,12 +1115,12 @@ services:
 
   trrr-hd-dbsender:
     container_name: "ihb-rs-trrr-hd-dbsender"
-    image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
+    image: "ihb-rs/db-sender-trrr:${IHB_TAG:-dev}"
     build:
       context: ..
       dockerfile: docker/Dockerfile
       args:
-        BIN: db-sender
+        BIN: db-sender-trrr
     env_file:
       - ./trrr-hd-dbsender.env
       - ./.secrets

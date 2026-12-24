@@ -426,6 +426,11 @@ noted so the next person does not spend the time twice.
 §6.1 `pipeline-ado/` gains a build definition per Rust service, mirroring
 the Python's naming (`hl7serverrust-build.yml` beside `hl7server-build.yml`).
 
+§6.1.1 **A path in a trigger ends in `/**`.** One `*` stops at a directory, so
+`crates/*` matches no source file and a merge would have built nothing. The
+Python had the same fault and fixed it the same way. Every definition here had
+it until 2026-12-24.
+
 §6.2 A build runs the full gate of
 [`17-testing-and-quality.md`](17-testing-and-quality.md) §1 before it builds
 an image.
@@ -442,7 +447,8 @@ reads exactly three things from a build:
 | the tag | `imageTag/imageTag.txt`, published as a build artefact |
 | the producing pipeline | `resources.pipelines[].source`, **by name** |
 
-All three are preserved. `hl7serverrust-build.yml` pushes to `hl7server`,
+All three are preserved, and `cargo xtask verify-pipelines` holds the list of
+images the release deploys (§6.6). `hl7serverrust-build.yml` pushes to `hl7server`,
 not to `hl7serverrust`, and publishes the same `imageTag` artefact in the
 same format.
 
@@ -455,8 +461,14 @@ the file behind it change. That is what §6.3's "built from a different
 repository" means in practice, and it is why the `rust` suffix is on the
 **file** and never on the image.
 
-§6.5 Five services — `soap-sender`, `soap-subscription-sender`,
-`http-mock-receiver`, `xml-fhir-proms-transformer` and `buswatch` — are
+§6.4.1 **Two images the release deploys were pushed by nothing here** until
+2026-12-24: `proms-fhirtransformer`, which was built as
+`xml-fhir-proms-transformer` because the Python had no definition to copy when
+it was written; and `dbsendertrrr`, which seven containers run and which had
+been left to the `dbsender` image (`10-senders.md` §7.10.0). The release would
+have gone on deploying the Python's last image and reported success.
+
+§6.5 Two services — `soap-subscription-sender` and `buswatch` — are
 containerised in the Python repository but have **no ADO build definition
 there**. There is nothing to mirror and no release consuming the image, so
 their ACR repository names are chosen here rather than inherited. Each such
@@ -464,14 +476,19 @@ file says so in its header. Nothing breaks if a future release picks a
 different name, because nothing depends on these yet.
 
 §6.6 `cargo xtask verify-pipelines` checks the definitions against the
-workspace, and the gate runs it (§6.2). It catches two failures that are
+workspace, and the gate runs it (§6.2). It catches failures that are
 otherwise silent:
 
 - a definition naming a `BIN` that does not exist — which fails the image
   build, but only after a full dependency compile on a build agent;
 - **a deployable binary with no build definition at all** — which fails
   nothing. The service simply never ships, and the omission stays
-  invisible until somebody looks for an image nobody ever pushed.
+  invisible until somebody looks for an image nobody ever pushed;
+- an image the release deploys that no definition pushes, or whose definition
+  does not name the ADO pipeline to repoint (§6.4). The list is a copy of the
+  Python's `release-apps.yml`, to be compared with it at each upstream sync;
+- a trigger that can match nothing (§6.1.1);
+- `build-apps.yml` building a different set from the definitions.
 
 The second is why the task exists. `xtask`'s own binary and `health-probe`
 are excluded by name: the first is the tool, and the second ships *inside*
@@ -483,6 +500,19 @@ with its own dependency set; this is one Cargo workspace, so
 `cargo test --workspace` checks a shared crate against every crate that
 uses it. Sixteen per-app stages could not do that, so this is a
 strengthening rather than a saving.
+
+§6.8 **The clean-up after a build MUST NOT remove an image an environment
+runs.** It keeps the newest 50 tags. A tag that names an environment
+(`mpi-prd`, `dashboard:prd`) is never removed, nor is any tag on the same
+image, and what is removed is the tag (`az acr repository untag`) and not the
+image. The Python gained all three between 2026-10-09 and 2026-11-02 and the
+copy here had none of them until 2026-12-24: it ran `az acr repository delete`,
+which removes the image and **every other tag on it**, so fifty tags after a
+release a build would have deleted what production was running. Test:
+`the_cleanup_never_removes_an_image_an_environment_runs`.
+
+**Deviation:** the Python's pattern leaves out `dte` and `load`, which its
+release also deploys to; they are protected here.
 
 ---
 
@@ -521,6 +551,14 @@ to zero. Nothing in the Rust changes a queue's shape, a message's shape or
 the SQL schema, so a rollback needs no data migration. **This property MUST
 be preserved for the whole cutover** — a change that breaks it is not a
 cutover step, it is a migration, and needs its own plan.
+
+§7.3.1 **The Python revision MUST be pinned to its image by digest first.** The
+release deploys a tag it reuses (`hl7server:mpi-prd`), and moves that tag to
+each new image. A revision names its image by that tag, so once the release
+has deployed the Rust, a Python replica that starts again is given the Rust
+image: the rollback would bring back what it was rolling back from. Microsoft
+advises against deploying by a reused tag for this reason. `docs/cutover-runbook.md`
+has the step.
 
 §7.4 A flow is cut over one container at a time. Two at once means an
 incident has two candidate causes.

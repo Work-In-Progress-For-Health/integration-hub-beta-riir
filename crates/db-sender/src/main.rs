@@ -24,6 +24,8 @@
 
 use std::process::ExitCode;
 
+use db_sender::config::ProcedureType;
+
 fn main() -> ExitCode {
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
@@ -33,5 +35,8 @@ fn main() -> ExitCode {
         }
     };
 
-    runtime.block_on(db_sender::main_loop::run("db-sender"))
+    runtime.block_on(db_sender::main_loop::run(
+        "db-sender",
+        ProcedureType::QueueMessage,
+    ))
 }

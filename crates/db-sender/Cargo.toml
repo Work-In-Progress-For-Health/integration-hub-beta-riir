@@ -17,6 +17,11 @@ path = "src/lib.rs"
 name = "db-sender"
 path = "src/main.rs"
 
+# The image `dbsendertrrr` (`spec/10-senders.md` §7.10.0).
+[[bin]]
+name = "db-sender-trrr"
+path = "src/bin/db-sender-trrr.rs"
+
 [features]
 # Tests that need a SQL Server (`podman compose -f local/docker-compose.yml up -d sqledge`).
 sqlserver = []

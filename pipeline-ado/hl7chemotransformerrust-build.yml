@@ -16,17 +16,17 @@ trigger:
       - release-*
   paths:
     include:
-      - crates/*
+      - crates/**
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
       - deny.toml
-      - docker/*
-      - local/*
-      - pipeline-ado/*
+      - docker/**
+      - local/**
+      - pipeline-ado/**
     exclude:
-      - spec/*
-      - docs/*
+      - spec/**
+      - docs/**
 
 pr: none
 

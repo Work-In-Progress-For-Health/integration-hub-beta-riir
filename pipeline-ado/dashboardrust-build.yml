@@ -16,17 +16,17 @@ trigger:
       - release-*
   paths:
     include:
-      - crates/*
+      - crates/**
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
       - deny.toml
-      - docker/*
-      - local/*
-      - pipeline-ado/*
+      - docker/**
+      - local/**
+      - pipeline-ado/**
     exclude:
-      - spec/*
-      - docs/*
+      - spec/**
+      - docs/**
 
 pr: none
 
@@ -35,10 +35,14 @@ parameters:
     displayName: 'Semantic Version'
     type: string
     default: 'v0.1.0'
+  - name: PUSH_PRD_TAG
+    displayName: 'Push :prd tag (promotes this build as the live PRD/DR image)'
+    type: boolean
+    default: false
 
 variables:
   acrName: 'uksdhcwihsharedcr'
-  azureServiceConnection: 'Azure - NHSWales-DHCW-IntegrationHub-Subscription'
+  azureServiceConnection: 'DEV-MonitoringDashboard'
   POOL_NAME: 'UKS-DHCW-IH-DEV-ADOManagedPool'
 
 stages:
@@ -67,3 +71,7 @@ stages:
           azureServiceConnection: $(azureServiceConnection)
           POOL_NAME: ${{ variables.POOL_NAME }}
           SEMANTIC_VERSION: ${{ parameters.SEMANTIC_VERSION }}
+          ${{ if eq(parameters.PUSH_PRD_TAG, true) }}:
+            releaseTag: 'prd'
+          ${{ else }}:
+            releaseTag: ''

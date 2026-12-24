@@ -1,9 +1,13 @@
 # SOAP Sender Build Pipeline (Rust)
 #
-# The Python repository containerises this service but has NO ADO build
-# definition for it, so there is nothing to mirror and no release
-# definition consuming the image. The ACR repository name `soapsender`
-# is therefore chosen here rather than inherited — see §6.5.
+# Replaces the Python `soapsender-build.yml`. The ACR repository
+# (`soapsender`) and the `imageTag` artefact are identical to the Python's, so
+# the release definition is unchanged — spec/18-deployment.md §6.3. Cutover
+# is repointing the ADO pipeline named
+#
+#     SOAP Sender - Build
+#
+# at this repository and this file. See §6.4.
 
 trigger:
   branches:
@@ -12,17 +16,17 @@ trigger:
       - release-*
   paths:
     include:
-      - crates/*
+      - crates/**
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
       - deny.toml
-      - docker/*
-      - local/*
-      - pipeline-ado/*
+      - docker/**
+      - local/**
+      - pipeline-ado/**
     exclude:
-      - spec/*
-      - docs/*
+      - spec/**
+      - docs/**
 
 pr: none
 

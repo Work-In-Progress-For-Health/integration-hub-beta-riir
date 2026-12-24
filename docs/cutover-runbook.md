@@ -173,6 +173,32 @@ The name stays. The ACR repository stays. The release definition is not
 edited. Run the build and confirm it publishes an `imageTag` artefact as
 before.
 
+### Step 2a — pin the Python revision to its image
+
+Do this before any Rust image is released to the environment. **Without it there
+may be no rollback** (`spec/18-deployment.md` §7.3.1). The release gives every
+image the same tag in turn, `hl7server:mpi-prd` for example, and the Python
+revision names its image by that tag. Once the tag has moved to the Rust image, a
+Python revision that is started again starts the Rust.
+
+```sh
+# What the environment's tag points to now, while that is still the Python.
+digest="$(az acr repository show --name "$acr" --image "$image:$flow-$env" \
+  --query digest -o tsv)"
+
+# Keep it from being deleted.
+az acr repository update --name "$acr" --image "$image@$digest" --delete-enabled false
+
+# The same Python, as a revision that names the image itself. This one is
+# `$python_revision` from here on.
+az containerapp update --name "$app" --resource-group "$rg" \
+  --revision-suffix "python-pinned" --image "$acr.azurecr.io/$image@$digest"
+```
+
+An image with no flow in its name has the tag `$env` alone. This restarts the
+Python service, so choose the time as for any release. Check that the new
+revision is healthy and processing before going on.
+
 ### Step 3a — deploy, ingress services
 
 With the app in multiple-revision mode:
@@ -316,7 +342,8 @@ attribute.
 
 ## 4. Rollback
 
-§7.3. At any point, and it needs no data migration.
+§7.3. At any point, and it needs no data migration. `$python_revision` is the one
+pinned in step 2a.
 
 ```sh
 # Ingress services: put the traffic back.

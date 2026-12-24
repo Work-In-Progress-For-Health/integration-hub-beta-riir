@@ -1431,6 +1431,14 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       (spec/12 §5.10). `message-store-service`, `message-replay-job` and
       `db-sender`. **Done 2026-12-24**, checked with a stand-in gateway in front of
       SQL Edge. The real one is runbook §1.4, step 4.
+- [x] **W19** The build pipelines would not have delivered a cutover, and could
+      have deleted production's image (spec/18 §6.1.1, §6.4.1, §6.8). Clean-up,
+      triggers, two missing images, `db-sender-trrr`, the `prd` tag option of the
+      dashboard, and checks for each in `verify-pipelines`. **Done 2026-12-24.**
+      No Azure DevOps run has used them.
+- [ ] **W19a** Hub team: pin each Python revision by digest before its cutover
+      (runbook, step 2a); without it a rollback may start the Rust image.
+      Upstream's clean-up does not protect the `dte` and `load` tags.
 - [ ] **W4b** Hub team: a collector must be running before the first cutover, with
       an identity that may write to Application Insights (runbook §1.3, deviation
       35). Then check that events, metrics and traces arrive in the workspace.

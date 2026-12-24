@@ -39,6 +39,7 @@ parameters:
       - 'HL7 LIMS WRRS Transformer'
       - 'LIMS TRRR Mapper'
       - 'Database Sender'
+      - 'TRRR Database Sender'
       - 'REST Sender'
       - 'HL7 Core Reference Transformer'
       - 'Message Store Service'
@@ -48,6 +49,7 @@ parameters:
       - 'SOAP Subscription Sender'
       - 'HTTP Mock Receiver'
       - 'XML FHIR PROMs Transformer'
+      - 'Lookup Service'
       - 'Bus Watch'
 
 variables:
@@ -320,6 +322,40 @@ stages:
             azureServiceConnection: $(azureServiceConnection)
             POOL_NAME: ${{ variables.POOL_NAME }}
             SEMANTIC_VERSION: ${{ parameters.SEMANTIC_VERSION }}
+  - ${{ if containsValue(parameters.appsToBuild, 'TRRR Database Sender') }}:
+    - stage: BuildAndPush_dbsendertrrr
+      displayName: 'Build — TRRR Database Sender'
+      dependsOn: CodeQuality
+      jobs:
+        - template: templates/docker-build-push-template.yml
+          parameters:
+            jobName: 'BuildPushDbSenderTrrr'
+            displayName: 'Build and Push TRRR Database Sender'
+            appName: 'dbsendertrrr'
+            dockerfilePath: 'docker/Dockerfile'
+            buildContext: '.'
+            buildArgs: 'BIN=db-sender-trrr'
+            acrName: $(acrName)
+            azureServiceConnection: $(azureServiceConnection)
+            POOL_NAME: ${{ variables.POOL_NAME }}
+            SEMANTIC_VERSION: ${{ parameters.SEMANTIC_VERSION }}
+  - ${{ if containsValue(parameters.appsToBuild, 'Lookup Service') }}:
+    - stage: BuildAndPush_lookupservice
+      displayName: 'Build — Lookup Service'
+      dependsOn: CodeQuality
+      jobs:
+        - template: templates/docker-build-push-template.yml
+          parameters:
+            jobName: 'BuildPushLookupService'
+            displayName: 'Build and Push Lookup Service'
+            appName: 'lookup-service'
+            dockerfilePath: 'docker/Dockerfile'
+            buildContext: '.'
+            buildArgs: 'BIN=lookup-service'
+            acrName: $(acrName)
+            azureServiceConnection: $(azureServiceConnection)
+            POOL_NAME: ${{ variables.POOL_NAME }}
+            SEMANTIC_VERSION: ${{ parameters.SEMANTIC_VERSION }}
   - ${{ if containsValue(parameters.appsToBuild, 'REST Sender') }}:
     - stage: BuildAndPush_restsender
       displayName: 'Build — REST Sender'
@@ -465,7 +501,7 @@ stages:
           parameters:
             jobName: 'BuildPushXmlFhirPromsTransformer'
             displayName: 'Build and Push XML FHIR PROMs Transformer'
-            appName: 'xml-fhir-proms-transformer'
+            appName: 'proms-fhirtransformer'
             dockerfilePath: 'docker/Dockerfile'
             buildContext: '.'
             buildArgs: 'BIN=xml-fhir-proms-transformer'

@@ -24,7 +24,7 @@ What is missing, by the Python's own phase plan:
 | Phase | Missing | Consequence now |
 | --- | --- | --- |
 | 1.5 | (done, §12) Authentication, roles and CSRF | Bearer tokens for the lookup API, Easy Auth for the GUI and admin API; replaces the "writes only in `LOCAL`" rule |
-| 2 | A client library, deployment | No client library; no deployment definition here (§10.4) |
+| 2 | A client library, deployment | No client library. A build definition only, as the Python has (§10.4) |
 | 3 | Versioned, atomic table replace | A replace is not atomic: a reader can briefly see a mix of old and new rows (§6.5) |
 | 4 | Negative caching; cross-replica cache invalidation | A miss is never cached; an upload is only seen by the replica that handled it, so run one replica (§5.4) |
 | 5 | XPath / JMESPath mapping paths and more transforms | Only CSV column names and `trim`/`upper`/`lower` (§6.3) |
@@ -417,10 +417,9 @@ env file sets `LOOKUP_AUTH_DISABLED=true` (`LOCAL`) and `LOOKUP_SEED_DIR=/seed`.
 
 §10.3 Readiness for an orchestrator is `GET /health/ready`.
 
-§10.4 There is **no ADO build definition** for this binary, because the
-Python has none (its deployment is that project's Phase 2). `cargo xtask
-verify-pipelines` lists `lookup-service` in `NOT_SERVICES` for that reason
-(`18-deployment.md` §6.6); the entry is removed when a pipeline is added.
+§10.4 `pipeline-ado/lookupservicerust-build.yml` pushes `lookup-service`, which
+the Python's release deploys to DEV and TST for its trial (upstream `#426`).
+That does not change §1.1.
 
 §10.5 The Compose service (`lookup` profile, `local/lookup-service.env`)
 publishes `127.0.0.1:8090`, as the Python's does, and its health check is the
