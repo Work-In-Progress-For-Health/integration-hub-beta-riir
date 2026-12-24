@@ -75,6 +75,7 @@ Python are replaced by environment variables — see §7.
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | string | *(unset)* | Blank or absent disables telemetry export entirely. |
 | `INSIGHTS_UAMI_CLIENT_ID` | string | *(unset)* | Client id of a user-assigned managed identity for telemetry ingestion. Absent uses the ambient credential. |
 | `OTEL_SERVICE_NAME` | string | `MICROSERVICE_ID` | Set only if absent or blank. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | URL | *(unset)* | The OpenTelemetry collector that traces go to, over gRPC, for example `http://localhost:4317` for a sidecar. `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` does the same. Absent disables traces ([`04-observability.md`](04-observability.md) §6.3.5). Rust-only addition. |
 | `HL7_LOG_REDACTION_ENABLED` | bool (§1.5) | `true` | `false` logs full payloads. Never `false` in an environment holding real patient data. |
 | `AZURE_MONITOR_OWNER` | string | — | **Accepted and ignored.** See [`plan.md` §9.4](../plan.md#9-deliberate-deviations-from-the-python). |
 | `SSL_CERT_FILE` | path | *(unset)* | PEM bundle of additional trusted roots. |

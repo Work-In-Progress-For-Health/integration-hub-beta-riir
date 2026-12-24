@@ -18,6 +18,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use hyper::{Method, Request, Response, StatusCode};
 use ihb_bus::sink::MessageSink;
+use ihb_telemetry::otel::Work;
 
 use crate::adapter::ContentAdapter;
 use crate::process::GenericProcessor;
@@ -89,7 +90,11 @@ impl<E: MessageSink, S: MessageSink, M: Mint> GenericHttp<E, S, M> {
             return fault(adapter, 400, "Request body must be UTF-8 encoded.");
         };
 
-        let reply = self.processor.process(text).await;
+        let work = Work::receiving();
+        let reply = work.run(self.processor.process(text)).await;
+        if reply.status >= 400 {
+            work.failed("rejected");
+        }
         respond(
             StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             adapter.content_type(),

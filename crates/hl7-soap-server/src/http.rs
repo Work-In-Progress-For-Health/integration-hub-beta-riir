@@ -18,6 +18,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE, HOST};
 use hyper::{Method, Request, Response, StatusCode};
 use ihb_bus::sink::MessageSink;
+use ihb_telemetry::otel::Work;
 
 use crate::process::{Mint, Processor};
 
@@ -220,12 +221,16 @@ where
         );
     };
 
-    match processor.process(text).await {
+    let work = Work::receiving();
+    match work.run(processor.process(text)).await {
         Ok(accepted) => respond(
             StatusCode::OK,
             hl7_2_soap::response::success_in(&accepted.control_id, TARGET_NAMESPACE),
         ),
-        Err(fault) => fault_response(&fault),
+        Err(fault) => {
+            work.failed("rejected");
+            fault_response(&fault)
+        }
     }
 }
 

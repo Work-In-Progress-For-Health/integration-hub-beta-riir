@@ -41,6 +41,7 @@ use std::time::Duration;
 use ihb_runtime::backoff::Backoff;
 use ihb_runtime::shutdown::Watcher;
 use ihb_telemetry::metrics::Metrics;
+use ihb_telemetry::otel::Work;
 
 use crate::error::{BusError, PermanentFailures};
 use crate::live::{DRAINED_SESSION_WAIT, LiveBus, LiveReceiver, renewal_was_clean};
@@ -143,6 +144,13 @@ pub trait Handler {
     /// a time has it settled before the next is started, so a lock that has
     /// been lost is noticed before more work is done under it.
     fn handle(&mut self, batch: &[Incoming]) -> impl Future<Output = Decision>;
+
+    /// Whether it takes the whole batch at once. Such a call is the work of many
+    /// messages and belongs to no one trace, so it has no span
+    /// (`spec/04-observability.md` §4.7.5).
+    fn takes_batches(&self) -> bool {
+        false
+    }
 }
 
 /// An open receiver.
@@ -374,6 +382,29 @@ pub enum Finished {
 ///
 /// `limit` is the most messages to take at once.
 pub async fn run<S: Source, H: Handler>(
+    source: &S,
+    handler: &mut H,
+    limit: u32,
+    metrics: &Metrics,
+    watcher: &Watcher,
+) -> Finished {
+    let finished = receive(source, handler, limit, metrics, watcher).await;
+    flush_traces().await;
+    finished
+}
+
+/// Export the traces of the last messages, which are still waiting for their
+/// batch to fill (`spec/04-observability.md` §4.7.6).
+///
+/// [`run`] does this. A service with no receive loop calls it when it stops.
+pub async fn flush_traces() {
+    if let Err(error) = tokio::task::spawn_blocking(ihb_telemetry::otel::flush).await {
+        tracing::warn!(%error, "the last traces were not exported");
+    }
+}
+
+/// [`run`], up to the end of the loop.
+async fn receive<S: Source, H: Handler>(
     source: &S,
     handler: &mut H,
     limit: u32,
@@ -724,7 +755,21 @@ async fn handle_batch<R: Receiver, H: Handler>(
             return Batch::Unsettled { stale: false };
         }
 
-        let decision = handler.handle(rest).await;
+        let work = rest
+            .first()
+            .filter(|_| !handler.takes_batches())
+            .map(|message| Work::on_message(receiver.entity(), &message.properties));
+        let decision = match &work {
+            Some(work) => work.run(handler.handle(rest)).await,
+            None => handler.handle(rest).await,
+        };
+        if let Some(work) = work {
+            match decision.settlements.first() {
+                Some(Settlement::Complete) => {}
+                Some(Settlement::DeadLetter { .. }) => work.failed("dead-lettered"),
+                Some(Settlement::Abandon) | None => work.failed("abandoned"),
+            }
+        }
         let decided = decision.settlements.len();
         let mut abandoned = false;
         let mut failure: Option<BusError> = None;
@@ -1115,6 +1160,55 @@ mod tests {
         assert_eq!(broker.received_at(), [0, 5, 15, 35, 75]);
         assert_eq!(handler.seen, ["M1"; 5], "nothing behind M1 was attempted");
         assert_eq!(broker.state.borrow().dead_lettered, Vec::<String>::new());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_message_is_a_span_and_a_whole_batch_is_none() {
+        // `spec/04-observability.md` §4.7.2 and §4.7.5.
+        struct Whole;
+        impl Handler for Whole {
+            fn takes_batches(&self) -> bool {
+                true
+            }
+            #[allow(clippy::unused_async_trait_impl, reason = "a fake answers at once")]
+            async fn handle(&mut self, batch: &[Incoming]) -> Decision {
+                Decision::all(batch.len(), Settlement::Complete)
+            }
+        }
+
+        let exporter = opentelemetry_sdk::trace::InMemorySpanExporter::default();
+        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let subscriber = ihb_telemetry::otel::subscriber("off".parse().unwrap(), Some(&provider));
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let broker = Broker::with(&["a", "b"]);
+        broker.stop_after(Duration::from_secs(1));
+        let mut handler = Each::new(|id| match id {
+            "a" => Settlement::DeadLetter {
+                reason: "r".into(),
+                description: "d".into(),
+            },
+            _ => Settlement::Complete,
+        });
+        assert_eq!(broker.run(&mut handler).await, Finished::Stopped);
+
+        let spans = exporter.get_finished_spans().unwrap();
+        let statuses: Vec<String> = spans
+            .iter()
+            .map(|span| format!("{:?}", span.status))
+            .collect();
+        assert_eq!(statuses.len(), 2, "{statuses:?}");
+        assert!(statuses[0].contains("dead-lettered"), "{statuses:?}");
+        assert_eq!(statuses[1], "Unset");
+
+        exporter.reset();
+        let broker = Broker::with(&["a", "b"]);
+        broker.stop_after(Duration::from_secs(1));
+        assert_eq!(broker.run(&mut Whole).await, Finished::Stopped);
+        assert_eq!(broker.state.borrow().completed.len(), 2);
+        assert_eq!(exporter.get_finished_spans().unwrap().len(), 0);
     }
 
     #[tokio::test(start_paused = true)]

@@ -32,6 +32,7 @@ tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tokio-test.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util", "time"] }
 

@@ -50,5 +50,5 @@ pub mod redact;
 pub use clock::{Clock, FixedClock, SharedClock, SystemClock};
 pub use events::{EventLogger, EventType, LogEvent};
 pub use metrics::{Dimensions, Metrics};
-pub use otel::{Config as OtelConfig, handler_span};
+pub use otel::{Config as OtelConfig, Work};
 pub use redact::redact_hl7;

@@ -1391,10 +1391,13 @@ fn to_service_bus(message: &Outgoing, destination: &str) -> Result<ServiceBusMes
     }
 
     // spec/03-message-bus.md §3.1.1 — an empty map is sent as absent.
-    if !message.properties.is_empty() {
+    // spec/04-observability.md §4.6.1 — every message sent goes through here, so
+    // none leaves without the trace it was sent in.
+    let properties = ihb_telemetry::otel::inject(&message.properties);
+    if !properties.is_empty() {
         let mut builder = ApplicationProperties::builder();
-        for (key, value) in &message.properties {
-            builder = builder.insert(key.clone(), value.clone());
+        for (key, value) in properties {
+            builder = builder.insert(key, value);
         }
         *outgoing.application_properties_mut() = Some(builder.build());
     }

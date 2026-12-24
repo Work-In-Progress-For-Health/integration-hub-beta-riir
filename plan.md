@@ -645,10 +645,10 @@ The rest were added by the fixes to the 2026-12-22 audit. Each is set out in
     is neither an IP address nor `localhost`, stop startup.
     [`spec/02-configuration.md`](spec/02-configuration.md) §2.2,
     [`spec/10-senders.md`](spec/10-senders.md) §2.3.1.
-29. **The dashboard reads each flow's queues from configuration, and has no
-    e-mail lease.** Takes them from `DASHBOARD_FLOW_QUEUES`; a flow with none
-    reads Unknown, and so does a partial Log Analytics answer or an unusable
-    threshold. Exception text is masked. There is no lease yet.
+29. **The dashboard reads each flow's queues from configuration.** Takes them
+    from `DASHBOARD_FLOW_QUEUES`; a flow with none reads Unknown, and so does a
+    partial Log Analytics answer or an unusable threshold. Exception text is
+    masked.
     [`spec/15-dashboard.md`](spec/15-dashboard.md) §3.4, §5.9, §7.4.
 30. **A lookup CSV that ends inside a quoted field is refused.** Refuses the
     file and names the line where the quote opens.
@@ -656,6 +656,20 @@ The rest were added by the fixes to the 2026-12-22 audit. Each is set out in
 31. **BusWatch clears only the queues it lists.** Clears only a configured
     one. A developer tool; no service uses it.
     [`spec/14-buswatch.md`](spec/14-buswatch.md) §3.6.
+32. **The REST sender records no message and no receiver's sentence.** Records
+    the size, and a refusal's codes and request id.
+    [`spec/10-senders.md`](spec/10-senders.md) §8.2a, §8.3, §8.6, §8.9.3.
+33. **A lookup token is sent only over `https`.** With an audience set and an
+    `http` URL, does not start.
+    [`spec/20-lookup-service.md`](spec/20-lookup-service.md) §13.3.
+34. **Replay does not send a delivered message again.** Retries or fails only
+    what was not delivered, and refuses a second job on the same batch.
+    [`spec/13-message-replay.md`](spec/13-message-replay.md) §3.1.1, §5.4,
+    §6.1.1.
+35. **Traces need a collector, and carry no message id or log record.** Sends
+    them to the collector in `OTEL_EXPORTER_OTLP_ENDPOINT`; names the
+    `CorrelationId`, not `MSH-10`; starts the trace at the ingress.
+    [`spec/04-observability.md`](spec/04-observability.md) §4.7, §6.3.5.
 
 ---
 

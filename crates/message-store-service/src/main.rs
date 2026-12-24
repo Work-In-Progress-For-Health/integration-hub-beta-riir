@@ -259,6 +259,10 @@ struct Store<'a> {
 }
 
 impl Handler for Store<'_> {
+    fn takes_batches(&self) -> bool {
+        true
+    }
+
     async fn handle(&mut self, batch: &[Incoming]) -> Decision {
         for _ in batch {
             self.metrics.message_received();

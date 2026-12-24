@@ -31,9 +31,11 @@
 
 use std::time::Duration;
 
-use ihb_bus::message::{Outcome, Outgoing};
+use ihb_bus::message::{Incoming, Outcome, Outgoing};
 use ihb_bus::metadata::Tracking;
+use ihb_bus::worker::{Decision, Finished, Handler, Ingress, LiveSource, Settlement};
 use ihb_bus::{Endpoint, LiveBus, LiveReceiver};
+use ihb_telemetry::otel::Work;
 
 /// The emulator's own connection string, as it prints on startup.
 const EMULATOR: &str = "Endpoint=sb://127.0.0.1;\
@@ -377,6 +379,55 @@ async fn a_session_lock_is_renewed_while_a_batch_is_held() {
             .expect("the session lock was still held, so settling works");
     }
     receiver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_trace_crosses_a_queue() {
+    // spec/04-observability.md §4.6 — sent in one span, handled in another, and
+    // the two are one trace. Between them is only what the broker kept.
+    struct Once(ihb_runtime::shutdown::Shutdown);
+    impl Handler for Once {
+        #[allow(clippy::unused_async_trait_impl, reason = "there is nothing to do")]
+        async fn handle(&mut self, _: &[Incoming]) -> Decision {
+            self.0.stop();
+            Decision::one(Settlement::Complete)
+        }
+    }
+
+    let exporter = opentelemetry_sdk::trace::InMemorySpanExporter::default();
+    let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let subscriber = ihb_telemetry::otel::subscriber("off".parse().unwrap(), Some(&provider));
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let bus = bus().await;
+    let session = session("trace");
+    let sender = bus.sender(SESSION_QUEUE).await.unwrap();
+    let message = Outgoing::new("traced")
+        .with_message_id(message_id("TRACE"))
+        .with_session(&session);
+    let work = Work::receiving();
+    work.run(sender.send(message)).await.unwrap();
+    drop(work);
+
+    let shutdown = ihb_runtime::shutdown::Shutdown::new();
+    let ingress = Ingress::queue(SESSION_QUEUE).with_session(Some(&session));
+    let finished = ihb_bus::worker::run(
+        &LiveSource::new(&bus, ingress),
+        &mut Once(shutdown.clone()),
+        1,
+        &ihb_telemetry::metrics::Metrics::new("w", "m", "h", "p"),
+        &shutdown.watcher(),
+    )
+    .await;
+    assert_eq!(finished, Finished::Stopped);
+
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 2, "{spans:?}");
+    let (sent, handled) = (&spans[0].span_context, &spans[1].span_context);
+    assert_eq!(handled.trace_id(), sent.trace_id());
+    assert_eq!(spans[1].parent_span_id, sent.span_id());
 }
 
 #[tokio::test]

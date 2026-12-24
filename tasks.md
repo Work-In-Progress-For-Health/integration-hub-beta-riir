@@ -121,12 +121,9 @@ everything after them.
 - [x] **P1.5** `ihb-telemetry::metrics`: the three instruments, the four
   standard dimensions, the disabled-export log line.
   [`spec/04`](spec/04-observability.md) §3
-- [ ] **P1.6** (reopened 2026-12-23: no service calls the extract, inject or
-  handler-span helpers, so no trace crosses a queue; audit F27, W4 below)
-  `ihb-telemetry::otel`: subscriber, W3C inject/extract, the
-  handler span. **Subscriber, filter resolution, propagation helpers and the
-  span are done; the two pieces below are deliberately deferred rather than
-  faked.** [`spec/04`](spec/04-observability.md) §4, §5, §6
+- [x] **P1.6** `ihb-telemetry::otel`: subscriber, W3C inject/extract, and the
+  spans. Reopened 2026-12-23 because no service used them (audit F27), done
+  2026-12-24 with W4 below. [`spec/04`](spec/04-observability.md) §4, §5, §6
 - [x] **P1.6a** OTLP exporter, and with it the real trace and span ids on
   every record. `TraceExporter` is §6.3's seam, `Otlp` the implementation,
   and `configure_with` is how §6.2's failure path is tested without a
@@ -1403,9 +1400,10 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
 - [x] **W3** Dashboard: match transformer containers to their real names
       (`…-phw-hl7transformer-ca`), and read topic-fed flows. Both are configured
       by whole name (spec/15 §3.4.5, §3.5). Not run against Azure. (F7)
-- [ ] **W4** Call trace propagation from the services. First decide which log
-      records are exported with spans, which is a patient-data question
-      (spec/04). (F27)
+- [x] **W4** Call trace propagation from the services. No log record is
+      exported, and no message id (spec/04 §4.7). **Done 2026-12-24**, run with
+      two services, the emulator and a real collector. Not run against Azure
+      Monitor, which needs a collector there: deviation 35. (F27)
 - [ ] **W5** Hub team: may PIMS send `PI` before `NI`; should a multi-patient
       `A40` be split; should a PROMs booking with no time be sent; does any
       receiver alter `MSH-10` in `MSA-2` (sign-off pack, 15, 18, 20, 21). Also:

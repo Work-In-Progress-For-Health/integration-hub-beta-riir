@@ -3,7 +3,7 @@
 Implements [`spec/18-deployment.md`](../spec/18-deployment.md) §7.2 step 1
 and closes `tasks.md` P9.6.
 
-Thirty-one places where the Rust knowingly differs from the Python, from
+Thirty-five places where the Rust knowingly differs from the Python, from
 [`plan.md` §9](../plan.md#9-deliberate-deviations-from-the-python). §7.2
 requires every deviation touching a container to be confirmed with the Hub
 team **before that container is cut over**.
@@ -68,8 +68,9 @@ messages converted before it.
 | 32 | The REST sender records no message and no receiver's sentence | `rest-sender` | Safety tightening |
 | 33 | A lookup token is sent only over `https` | `hl7-pims-transformer`, `hl7-core-reference-transformer` | Fails earlier and louder |
 | 34 | Replay does not send a delivered message again | `message-replay-job` | Fixes a Python defect |
+| 35 | Traces need a collector, and carry no message id or log record | *(all)* | Safety tightening |
 
-**Every container is covered.** Deviations 4, 5, 7 and 28 apply to *all* of
+**Every container is covered.** Deviations 4, 5, 7, 28 and 35 apply to *all* of
 them, so a container that no other row names still has those to fill in before
 it is cut over.
 
@@ -764,6 +765,30 @@ job's database user needs to run `sp_getapplock`, which SQL Server allows everyo
 unless it has been taken away.
 
 Evidence: [`spec/13-message-replay.md`](../spec/13-message-replay.md) §3.1.1, §5.4, §6.1.1.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 35 — Traces need a collector, and carry no message id or log record
+
+**Python.** Sends traces to Application Insights directly, given its connection
+string. Each names the message id, which can be `MSH-10`. The trace of a message
+begins at the first service that takes it from a queue.
+
+**Rust.** Sends them to an OpenTelemetry collector, named by
+`OTEL_EXPORTER_OTLP_ENDPOINT`. Without that setting there are no traces, and one
+error at startup says so. They name the `CorrelationId` and not the message id,
+which can hold an NHS number. No log line and no error text goes with them. The
+trace begins at the server that receives the message.
+
+**What is being decided.** Who runs the collector (a sidecar is enough), or that
+there will be no traces. And that no saved Application Insights query looks for
+`messaging.message_id`.
+
+Evidence: [`spec/04-observability.md`](../spec/04-observability.md) §4.7, §6.3.5.
 
 | Confirmed by | Date | Decision |
 |---|---|---|

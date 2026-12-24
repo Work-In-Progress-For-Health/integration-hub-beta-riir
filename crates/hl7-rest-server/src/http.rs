@@ -16,6 +16,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use hyper::{Method, Request, Response, StatusCode};
 use ihb_bus::sink::MessageSink;
+use ihb_telemetry::otel::Work;
 
 use crate::input::to_er7;
 use crate::process::{Mint, Processor};
@@ -155,9 +156,11 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Hl7Http<E, S, M> {
             }
         };
 
-        match self.processor.process(&er7).await {
+        let work = Work::receiving();
+        match work.run(self.processor.process(&er7)).await {
             Ok(acknowledgement) => text(StatusCode::CREATED, acknowledgement),
             Err(failure) => {
+                work.failed("rejected");
                 tracing::info!(status = failure.status, "Message was not forwarded");
                 envelope(failure.status, &failure.nack)
             }

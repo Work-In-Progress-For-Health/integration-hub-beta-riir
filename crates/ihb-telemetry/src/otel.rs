@@ -8,8 +8,15 @@
 //!    levels the deployment asked for ([`configure`]).
 //! 2. **Carry trace context across a queue**, so one message is one
 //!    distributed trace end to end ([`inject`] and [`extract`]).
-//! 3. **Wrap a message handler in a span**, so a slow or failing message is
-//!    attributable ([`handler_span`]).
+//! 3. **Wrap the work on one message in a span**, so a slow or failing message
+//!    is attributable ([`Work`]).
+//!
+//! # What leaves the process
+//!
+//! The spans [`Work`] opens, and nothing else: no other span, and **no log
+//! record**, which `tracing-opentelemetry` would otherwise attach to the span it
+//! was written in (`spec/04-observability.md` §4.7.4). A log line is redacted for
+//! the log; a trace is another place, read by other people.
 //!
 //! # What is deliberately not here
 //!
@@ -42,7 +49,9 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
+use opentelemetry_sdk::propagation::TraceContextPropagator;
 use opentelemetry_sdk::trace::SdkTracerProvider;
 
 /// The trace id and span id written on a record when no span is active.
@@ -381,6 +390,8 @@ pub fn configure_with(config: &Config, exporter: &dyn TraceExporter) -> Outcome 
         (None, None)
     };
     let tracing_installed = provider.is_some();
+    // The first call's name, as it is the first call's subscriber (§4.1).
+    let _ = SERVICE.set(config.service_name.clone());
 
     // Installing a global subscriber can only happen once per process.
     // `try_init` failing means another one is already there, which is the
@@ -455,6 +466,12 @@ impl TraceExporter for Otlp {
     fn build(&self, service_name: &str) -> Result<SdkTracerProvider, String> {
         use opentelemetry_otlp::WithExportConfig as _;
 
+        // §6.3.5 — the crate's default is a collector on this machine, and in a
+        // container there is none: every span would be made, kept, and dropped.
+        if !collector_is_named(|name| std::env::var(name).ok()) {
+            return Err("OTEL_EXPORTER_OTLP_ENDPOINT names no collector".to_string());
+        }
+
         let exporter = opentelemetry_otlp::SpanExporter::builder()
             .with_tonic()
             .with_timeout(EXPORT_TIMEOUT)
@@ -476,11 +493,84 @@ impl TraceExporter for Otlp {
     }
 }
 
+/// Whether the environment names a collector for traces (§6.3.5).
+fn collector_is_named(lookup: impl Fn(&str) -> Option<String>) -> bool {
+    [
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+    ]
+    .into_iter()
+    .filter_map(lookup)
+    .any(|endpoint| !endpoint.trim().is_empty())
+}
+
 /// How long an export attempt may take.
 ///
 /// Short on purpose: an exporter that blocks is an exporter that turns a
 /// telemetry problem into a service problem, which §6.2 forbids.
 const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The `tracing` target of the spans that are exported (§4.7.4).
+///
+/// A target of its own, so that a filter can tell them from every other span,
+/// the Azure SDK's included.
+const WORK_TARGET: &str = "ihb::work";
+
+/// Whether this is one of ours, to export and not to log.
+fn is_work(metadata: &tracing::Metadata<'_>) -> bool {
+    metadata.is_span() && metadata.target() == WORK_TARGET
+}
+
+/// The service's name, for the names of its spans.
+static SERVICE: OnceLock<String> = OnceLock::new();
+
+/// What [`flush`] flushes.
+static PROVIDER: OnceLock<SdkTracerProvider> = OnceLock::new();
+
+/// The subscriber: the log, and the traces when there is a `provider`.
+///
+/// Two layers that share nothing. `filter`, which is `LOG_LEVEL`, says what is
+/// logged and has no say in what is traced: at `ERROR`, which is most services'
+/// default, it would drop every span. And the trace layer takes [`Work`]'s spans
+/// alone, so what is logged is not exported (§4.7.4).
+///
+/// Public for a test that must see both, through
+/// `tracing::subscriber::with_default`. A service calls [`configure`].
+#[must_use]
+pub fn subscriber(
+    filter: tracing_subscriber::EnvFilter,
+    provider: Option<&SdkTracerProvider>,
+) -> impl tracing::Subscriber + Send + Sync + use<> {
+    use opentelemetry::trace::TracerProvider as _;
+    use tracing_subscriber::Layer as _;
+    use tracing_subscriber::filter::{FilterExt as _, filter_fn};
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    let log = tracing_subscriber::fmt::layer()
+        .with_filter(filter.and(filter_fn(|metadata| !is_work(metadata))));
+    // Without this layer the tracer provider is inert: setting it globally
+    // does **not** make `tracing` spans become OTel spans, so nothing would
+    // ever be exported and `tracing_installed` would be a lie. The layer is
+    // what connects the two.
+    //
+    // The filter is outside the `Option`: a layer that is absent and has no
+    // filter counts as one that wants everything, and every span would then be
+    // made for nobody (§4.7.3).
+    let exporting = provider.is_some();
+    let traces = provider
+        .map(|provider| {
+            // Without what is the same on every span: the line of this file.
+            tracing_opentelemetry::layer()
+                .with_location(false)
+                .with_threads(false)
+                .with_target(false)
+                .with_tracked_inactivity(false)
+                .with_tracer(provider.tracer("ihb"))
+        })
+        .with_filter(filter_fn(move |metadata| exporting && is_work(metadata)));
+
+    tracing_subscriber::registry().with(log).with(traces)
+}
 
 /// Install a subscriber, reporting whether this call was the one that did.
 ///
@@ -492,47 +582,41 @@ const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// that takes precedence over whatever is installed globally — so this does
 /// not fight the test suite.
 fn install_subscriber(filter: &str, provider: Option<SdkTracerProvider>) -> bool {
-    use opentelemetry::trace::TracerProvider as _;
     use tracing_subscriber::EnvFilter;
-    use tracing_subscriber::fmt;
-    use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::util::SubscriberInitExt as _;
 
-    let Ok(env_filter) = EnvFilter::try_new(filter) else {
-        // An unparseable directive is the operator's typo, not a reason to
-        // run with no logging at all. Fall back to the default and say so,
-        // once the subscriber that can say it is in place.
-        let installed = fmt::Subscriber::builder()
-            .with_env_filter(EnvFilter::new("info"))
-            .try_init()
-            .is_ok();
+    // An unparseable directive is the operator's typo, not a reason to run with
+    // no logging at all. Fall back to the default and say so, once the
+    // subscriber that can say it is in place.
+    let parsed = EnvFilter::try_new(filter).ok();
+    let usable = parsed.is_some();
+    let env_filter = parsed.unwrap_or_else(|| EnvFilter::new("info"));
+
+    let installed = subscriber(env_filter, provider.as_ref()).try_init().is_ok();
+    if let Some(provider) = provider {
+        opentelemetry::global::set_tracer_provider(provider.clone());
+        // A second call's provider is dropped, as its subscriber was (§4.1).
+        let _ = PROVIDER.set(provider);
+    }
+    if !usable {
         tracing::warn!(
             filter,
             "the configured log filter could not be parsed; using `info`"
         );
-        return installed;
-    };
+    }
+    installed
+}
 
-    // Without this layer the tracer provider is inert: setting it globally
-    // does **not** make `tracing` spans become OTel spans, so nothing would
-    // ever be exported and `tracing_installed` would be a lie. The layer is
-    // what connects the two.
-    let Some(provider) = provider else {
-        return fmt::Subscriber::builder()
-            .with_env_filter(env_filter)
-            .try_init()
-            .is_ok();
-    };
-
-    let tracer = provider.tracer("ihb");
-    opentelemetry::global::set_tracer_provider(provider);
-
-    tracing_subscriber::registry()
-        .with(env_filter)
-        .with(fmt::layer())
-        .with(tracing_opentelemetry::layer().with_tracer(tracer))
-        .try_init()
-        .is_ok()
+/// Send the spans that are still waiting to be exported.
+///
+/// For the end of a process: they are sent in batches, and the last batch,
+/// which holds what happened just before the stop, would otherwise be lost.
+/// Blocks for up to five seconds, the export timeout, so call it on a blocking thread
+/// (`tokio::task::spawn_blocking`): the exporter needs the runtime meanwhile.
+pub fn flush() {
+    if let Some(Err(error)) = PROVIDER.get().map(SdkTracerProvider::force_flush) {
+        tracing::warn!(%error, "the last traces could not be exported");
+    }
 }
 
 /// Inject the current trace context into a property map.
@@ -558,31 +642,23 @@ fn install_subscriber(filter: &str, provider: Option<SdkTracerProvider>) -> bool
 /// ```
 #[must_use]
 pub fn inject(properties: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    use opentelemetry::propagation::TextMapPropagator as _;
+    use opentelemetry::trace::TraceContextExt as _;
+    use tracing_opentelemetry::OpenTelemetrySpanExt as _;
+
     let mut carrier = properties.clone();
-    if let Some(traceparent) = current_traceparent() {
-        carrier.insert(TRACEPARENT.to_string(), traceparent);
+    let context = tracing::Span::current().context();
+    // §4.5b — only a real trace is named. With none, what the map already had
+    // is passed on.
+    if context.span().span_context().is_valid() {
+        let mut headers = std::collections::HashMap::new();
+        TraceContextPropagator::new().inject_context(&context, &mut headers);
+        // The sender's vendor state belongs to the sender's span. An empty one
+        // is what this span has when it has none.
+        carrier.remove(TRACESTATE);
+        carrier.extend(headers.into_iter().filter(|(_, value)| !value.is_empty()));
     }
     carrier
-}
-
-/// The `traceparent` for the current span, if there is one.
-///
-/// Returns `None` until an OpenTelemetry tracer provider is installed, which is the
-/// honest answer: fabricating a trace id here would produce traces that
-/// join nothing.
-#[allow(
-    clippy::missing_const_for_fn,
-    reason = "this reads a thread-local tracer provider once P1.6a lands"
-)]
-fn current_traceparent() -> Option<String> {
-    let (trace_id, span_id) = current_ids();
-    if trace_id == NO_TRACE_ID {
-        return None;
-    }
-    // W3C `traceparent`: version 00, sampled. The sampled flag is `01`
-    // because a span that reached here was recorded; an unsampled span
-    // carries no ids worth propagating.
-    Some(format!("00-{trace_id}-{span_id}-01"))
 }
 
 /// The current trace and span ids, or the all-zero placeholders.
@@ -687,49 +763,138 @@ pub fn has_trace_context(properties: &BTreeMap<String, String>) -> bool {
         .is_some_and(|value| !value.is_empty())
 }
 
-/// Warn that a message arrived without trace context.
+/// The work on one message, as a span that is exported.
 ///
-/// Separate from [`has_trace_context`] so the check and the warning can be
-/// used independently, and so the wording lives in one place.
-pub fn warn_missing_trace_context(message_id: Option<&str>) {
-    tracing::warn!(
-        message_id = message_id.unwrap_or("unknown"),
-        "no W3C traceparent in the message properties — this attempt will appear \
-         under a new operation id; use CorrelationId to follow it across retries"
-    );
-}
-
-/// The span a message handler runs inside.
+/// `spec/04-observability.md` §4.7. While it runs, every event carries the
+/// trace's ids ([`current_ids`]) and every message sent carries its
+/// `traceparent` ([`inject`]).
 ///
-/// Named `{service}.process_message` with the attributes of
-/// `spec/04-observability.md` §4.7.1. Entering it is the caller's job, so
-/// the span can be held across an await without this function caring.
+/// With no exporter configured there is no span, and [`Work::run`] awaits the
+/// work and does nothing else (§4.7.3).
 ///
 /// # Examples
 ///
 /// ```
-/// use ihb_telemetry::otel::handler_span;
+/// # tokio_test::block_on(async {
+/// use std::collections::BTreeMap;
+/// use ihb_telemetry::otel::Work;
 ///
-/// let span = handler_span("phw-hl7-transformer", "pre-phw-transform", Some("MSG1"));
-/// let _entered = span.enter();
+/// let properties = BTreeMap::new();
+/// let work = Work::on_message("pre-phw-transform", &properties);
+/// let done = work.run(async { true }).await;
+/// if !done {
+///     work.failed("abandoned");
+/// }
+/// # });
 /// ```
-#[must_use]
-pub fn handler_span(
-    service_name: &str,
-    destination: &str,
-    message_id: Option<&str>,
-) -> tracing::Span {
-    tracing::info_span!(
-        "process_message",
-        otel.name = %format!("{service_name}.process_message"),
-        messaging.system = "azure_service_bus",
-        messaging.destination = %destination,
-        messaging.message_id = message_id.unwrap_or_default(),
-    )
+#[derive(Debug)]
+pub struct Work(tracing::Span);
+
+impl Work {
+    /// Receiving a message from outside: where a trace begins.
+    #[must_use]
+    pub fn receiving() -> Self {
+        Self(tracing::info_span!(
+            target: WORK_TARGET,
+            parent: None,
+            "receive_message",
+            otel.name = %named("receive_message"),
+            otel.kind = "server",
+            otel.status_code = tracing::field::Empty,
+            otel.status_description = tracing::field::Empty,
+        ))
+    }
+
+    /// Handling a message from `destination`, a queue or `topic/subscription`,
+    /// in the trace its `properties` name.
+    ///
+    /// A message that names none starts a new trace, and that is said, because
+    /// whoever follows a retry has to use `CorrelationId` instead (§4.6.3).
+    #[must_use]
+    pub fn on_message(destination: &str, properties: &BTreeMap<String, String>) -> Self {
+        use opentelemetry::propagation::TextMapPropagator as _;
+        use tracing_opentelemetry::OpenTelemetrySpanExt as _;
+
+        let span = tracing::info_span!(
+            target: WORK_TARGET,
+            parent: None,
+            "process_message",
+            otel.name = %named("process_message"),
+            otel.kind = "consumer",
+            otel.status_code = tracing::field::Empty,
+            otel.status_description = tracing::field::Empty,
+            messaging.system = "azure_service_bus",
+            messaging.destination = %destination,
+            integration_hub.correlation_id = tracing::field::Empty,
+        );
+        if span.is_disabled() {
+            return Self(span);
+        }
+
+        let correlation_id = correlation_id(properties);
+        if let Some(id) = correlation_id {
+            span.record("integration_hub.correlation_id", id);
+        }
+        if has_trace_context(properties) {
+            let carrier: std::collections::HashMap<String, String> =
+                extract(properties).into_iter().collect();
+            let parent = TraceContextPropagator::new().extract(&carrier);
+            if let Err(error) = span.set_parent(parent) {
+                tracing::warn!(%error, "a message's trace could not be continued");
+            }
+        } else {
+            tracing::warn!(
+                correlation_id = correlation_id.unwrap_or("unknown"),
+                "no W3C traceparent in the message properties — this attempt will appear \
+                 under a new operation id; use CorrelationId to follow it across retries"
+            );
+        }
+        Self(span)
+    }
+
+    /// Do the work, inside the span.
+    pub async fn run<F: Future>(&self, work: F) -> F::Output {
+        use tracing::Instrument as _;
+
+        if self.0.is_disabled() {
+            work.await
+        } else {
+            work.instrument(self.0.clone()).await
+        }
+    }
+
+    /// Mark the span as failed (§4.7.2).
+    ///
+    /// `how` is a word of ours, never an error's text: that can quote the
+    /// message, and this leaves the process.
+    pub fn failed(&self, how: &'static str) {
+        self.0.record("otel.status_code", "ERROR");
+        self.0.record("otel.status_description", how);
+    }
+}
+
+/// `{service_name}.{work}` (§4.7.1).
+fn named(work: &str) -> String {
+    SERVICE
+        .get()
+        .map_or_else(|| work.to_string(), |service| format!("{service}.{work}"))
+}
+
+/// The message's `CorrelationId`, if it is the kind of id this hub mints.
+///
+/// Anything else came from somewhere else, and nobody has said that it holds
+/// nothing about a patient.
+fn correlation_id(properties: &BTreeMap<String, String>) -> Option<&str> {
+    let id = properties.get("CorrelationId")?.trim();
+    let uuid = id.len() == 36 && id.chars().all(|c| c == '-' || c.is_ascii_hexdigit());
+    uuid.then_some(id)
 }
 
 #[cfg(test)]
 mod tests {
+    use opentelemetry::trace::Status;
+    use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
+
     use super::*;
 
     /// A configuration with nothing unusual in it.
@@ -871,7 +1036,7 @@ mod tests {
         // §4.6.3 — outside a recording span there is nothing to propagate,
         // and inventing a `traceparent` of zeros would make every unrelated
         // message look like one trace.
-        assert!(current_traceparent().is_none());
+        assert!(!has_trace_context(&inject(&BTreeMap::new())));
     }
 
     #[test]
@@ -967,48 +1132,143 @@ mod tests {
         assert!(has_trace_context(&properties));
     }
 
+    /// What is exported while `work` runs, at the `LOG_LEVEL` most services use.
+    fn exported(work: impl FnOnce()) -> Vec<SpanData> {
+        let exporter = InMemorySpanExporter::default();
+        let provider = SdkTracerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build();
+        let filter = tracing_subscriber::EnvFilter::new("error");
+        tracing::subscriber::with_default(subscriber(filter, Some(&provider)), work);
+        exporter.get_finished_spans().unwrap()
+    }
+
+    fn properties<const N: usize>(all: [(&str, &str); N]) -> BTreeMap<String, String> {
+        all.map(|(name, value)| (name.to_string(), value.to_string()))
+            .into()
+    }
+
+    const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
+    const PARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+
     #[test]
-    fn a_handler_span_carries_the_messaging_attributes() {
-        // spec/04-observability.md §4.7.1.
-        //
-        // A span is only real when a subscriber is interested in it: with
-        // none installed, `info_span!` returns `Span::none()` and has no
-        // metadata at all. That is the zero-overhead property §4.7.3 asks
-        // for, and it means this assertion needs a subscriber.
-        let subscriber = tracing_subscriber::FmtSubscriber::builder()
-            .with_max_level(tracing::Level::TRACE)
-            .finish();
+    fn a_message_is_handled_in_the_trace_it_names_and_passes_it_on() {
+        // `spec/04-observability.md` §4.6.1, §4.6.2 and §4.7.1.
+        let id = "3f6d1c9e-0000-4000-8000-000000000001";
+        let received = properties([(TRACEPARENT, PARENT), ("CorrelationId", id)]);
+        let mut sent = BTreeMap::new();
+        let mut ids = (String::new(), String::new());
 
-        tracing::subscriber::with_default(subscriber, || {
-            let span = handler_span("phw-hl7-transformer", "pre-phw-transform", Some("MSG1"));
-            let metadata = span
-                .metadata()
-                .expect("a span with a subscriber has metadata");
-            assert_eq!(metadata.name(), "process_message");
+        let spans = exported(|| {
+            tokio_test::block_on(Work::on_message("topic/sub", &received).run(async {
+                sent = inject(&received);
+                ids = current_ids();
+            }));
+        });
 
-            let fields: Vec<&str> = metadata.fields().iter().map(|f| f.name()).collect();
-            assert!(fields.contains(&"messaging.system"), "{fields:?}");
-            assert!(fields.contains(&"messaging.destination"), "{fields:?}");
-            assert!(fields.contains(&"messaging.message_id"), "{fields:?}");
-            assert!(fields.contains(&"otel.name"), "{fields:?}");
+        assert_eq!(spans.len(), 1);
+        let span = &spans[0];
+        assert!(span.name.ends_with("process_message"), "{}", span.name);
+        assert_eq!(span.parent_span_id.to_string(), "b7ad6b7169203331");
+        let attribute = |name: &str| {
+            span.attributes
+                .iter()
+                .find(|held| held.key.as_str() == name)
+                .map(|held| held.value.to_string())
+        };
+        assert_eq!(
+            attribute("messaging.system").as_deref(),
+            Some("azure_service_bus")
+        );
+        assert_eq!(
+            attribute("messaging.destination").as_deref(),
+            Some("topic/sub")
+        );
+        assert_eq!(
+            attribute("integration_hub.correlation_id").as_deref(),
+            Some(id)
+        );
+
+        let own = span.span_context.span_id().to_string();
+        assert_eq!(ids, (TRACE.to_string(), own.clone()), "on every event");
+        assert_eq!(sent[TRACEPARENT], format!("00-{TRACE}-{own}-01"));
+        assert_eq!(sent["CorrelationId"], id);
+        assert_eq!(received[TRACEPARENT], PARENT, "a copy (§4.6.1)");
+    }
+
+    #[test]
+    fn a_trace_begins_where_a_message_is_received() {
+        let mut sent = BTreeMap::new();
+        let spans = exported(|| {
+            tokio_test::block_on(Work::receiving().run(async { sent = inject(&BTreeMap::new()) }));
+        });
+
+        assert!(spans[0].name.ends_with("receive_message"));
+        let trace = spans[0].span_context.trace_id().to_string();
+        assert!(sent[TRACEPARENT].contains(&trace), "{sent:?}");
+        assert!(!sent.contains_key(TRACESTATE), "there is none to pass on");
+    }
+
+    #[test]
+    fn nothing_about_a_patient_is_exported() {
+        // §4.7.4 — a log record is not exported, at any level, and neither is
+        // another span. `MSH-10`, which is the message id, is not named: PHW's
+        // seems to hold the NHS number (§2.13).
+        const NHS_NUMBER: &str = "4444444444";
+        let received = properties([
+            (TRACEPARENT, PARENT),
+            // Not an id this hub minted, so nobody knows what it is.
+            ("CorrelationId", NHS_NUMBER),
+            ("MessageId", NHS_NUMBER),
+        ]);
+
+        let spans = exported(|| {
+            tokio_test::block_on(Work::on_message("queue", &received).run(async {
+                tracing::error!(patient = NHS_NUMBER, "a log record");
+                let other = tracing::error_span!("another span", patient = NHS_NUMBER);
+                other.in_scope(|| tracing::error!("inside it"));
+            }));
+        });
+
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].events.len(), 0);
+        assert!(!format!("{spans:?}").contains(NHS_NUMBER), "{spans:?}");
+    }
+
+    #[test]
+    fn a_failure_is_marked_on_the_span() {
+        // §4.7.2.
+        let spans = exported(|| {
+            Work::on_message("queue", &properties([(TRACEPARENT, PARENT)])).failed("abandoned");
+        });
+        assert_eq!(spans[0].status, Status::error("abandoned"));
+    }
+
+    #[test]
+    fn work_is_free_when_nothing_is_exported() {
+        // spec/04-observability.md §4.7.3 — zero overhead when tracing is not
+        // configured, whatever is logged. The old header is still passed on.
+        let filter = tracing_subscriber::EnvFilter::new("trace");
+        tracing::subscriber::with_default(subscriber(filter, None), || {
+            let received = properties([(TRACEPARENT, PARENT)]);
+            let work = Work::on_message("queue", &received);
+            assert!(work.0.is_disabled());
+            assert!(Work::receiving().0.is_disabled());
+            let sent = tokio_test::block_on(work.run(async { inject(&received) }));
+            assert_eq!(sent, received);
         });
     }
 
     #[test]
-    fn a_handler_span_is_free_when_nothing_is_listening() {
-        // spec/04-observability.md §4.7.3 — zero overhead when tracing is
-        // not configured.
-        //
-        // "Nothing is listening" is established here rather than assumed
-        // from the process. `configure` installs a **global** subscriber,
-        // permanently and for every test that runs after it, so a bare
-        // `assert!(span.is_disabled())` passes or fails according to the
-        // order `cargo test` happens to pick — which is the flake this
-        // scoping removes. See spec/17-testing-and-quality.md §9.2.1.
-        tracing::subscriber::with_default(tracing::subscriber::NoSubscriber::default(), || {
-            let span = handler_span("hl7-sender", "topic/subscription", None);
-            assert!(span.is_disabled());
-        });
+    fn traces_need_a_collector_that_is_named() {
+        // §6.3.5.
+        let named = |name: &'static str, value: &'static str| {
+            collector_is_named(|asked| (asked == name).then(|| value.to_string()))
+        };
+        assert!(named("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c:4317"));
+        assert!(named("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://c:4317"));
+        assert!(!named("OTEL_EXPORTER_OTLP_ENDPOINT", " "));
+        assert!(!named("OTHER", "http://c:4317"));
     }
 
     #[test]

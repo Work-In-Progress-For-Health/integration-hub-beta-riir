@@ -353,7 +353,7 @@ failure — it says this record cannot be joined to a trace, instead of
 pretending it can.
 
 §4.5b A `traceparent` is produced **only** when there is a real trace to
-name (`current_traceparent`). Propagating a header of zeros would make every
+name (`inject`). Propagating a header of zeros would make every
 unrelated message appear to belong to one trace, which is worse than
 propagating nothing: §4.6.3 already covers the receiving side of a message
 that arrives without one.
@@ -367,43 +367,71 @@ application properties; the caller's map MUST NOT be mutated.
 properties and attached for the duration of the handler, then detached —
 including when the handler fails.
 
-§4.6.3 If no `traceparent` is present, the handler MUST log a warning naming
-the message id and stating that this attempt will appear under a new
-operation id, and pointing at `CorrelationId` as the way to correlate
-attempts.
+§4.6.3 If tracing is on and no `traceparent` is present, the handler MUST log a
+warning naming the message's `CorrelationId`, stating that this attempt will
+appear under a new operation id, and pointing at `CorrelationId` as the way to
+correlate attempts. The Python names the message id, which at an ingress is
+`MSH-10` and can hold an NHS number (§2.13).
 
 §4.6.4 Non-string property values MUST be dropped from the extraction
 carrier per [`03-message-bus.md`](03-message-bus.md) §4.2.
 
-### §4.7 Handler spans
+### §4.7 Spans
 
-§4.7.1 A message handler is wrapped in a span named
-`"{service_name}.process_message"` with attributes:
+§4.7.1 The work on one message is wrapped in a span,
+`ihb_telemetry::otel::Work`:
+
+| Span | Kind | Around |
+| --- | --- | --- |
+| `"{service_name}.receive_message"` | server | An ingress server's work on a message from outside, up to its acknowledgement. A trace begins here |
+| `"{service_name}.process_message"` | consumer | The handler of a message from a queue or subscription, in the trace the message names |
+
+`process_message` has these attributes:
 
 | Attribute | Value |
 | --- | --- |
 | `messaging.system` | `azure_service_bus` |
 | `messaging.destination` | The queue or `topic/subscription` name |
-| `messaging.message_id` | The Service Bus message id, when present |
+| `integration_hub.correlation_id` | `CorrelationId`, when it has the form of a UUID, which is what the hub mints |
 
-§4.7.2 A handler failure MUST record the error on the span and set the span
-status to error before propagating.
+**Two differences from the Python** (deviation 35). It has
+`messaging.message_id`, which is `MSH-10` from an ingress and can hold an NHS
+number (§2.13): a trace is a new place to put one, so it is not there. And it has
+no span at the ingress, so its first queue always logs the warning of §4.6.3 and
+the trace begins one service late.
+
+§4.7.2 A failure MUST set the span's status to error, with one word of ours
+(`rejected`, `abandoned` or `dead-lettered`) and **never the error's text**, which
+can quote the message.
 
 §4.7.3 When tracing is not configured, the handler MUST be invoked with
-**zero** wrapping overhead.
+**zero** wrapping overhead: no span is made, whatever the log level.
 
-§4.7.4 **Status 2026-12-22: §4.6.1 to §4.6.3 and §4.7 are not wired up.**
-`ihb_telemetry::otel` has the pieces (`inject`, `extract`, `handler_span`,
-`warn_missing_trace_context`), and no service calls them, so every event carries
-the all-zero ids of §4.5a and a `traceparent` is passed on only because it is one
-of the incoming properties. The place to call them now exists: the one receive
-loop of [`03-message-bus.md`](03-message-bus.md) §5.3.3 and `LiveSender::send`.
-What holds it back is the log filter. It is applied to the whole subscriber, so
-at `LOG_LEVEL=ERROR`, most services' default, the handler span (an info span) is
-never created. Giving the trace layer a filter of its own means deciding which
-log records are exported **as span events**, SDK ones included, and that is a
-question about patient data (§2) to settle first. Until then `CorrelationId` is
-how an attempt is followed across services.
+§4.7.4 **What is exported is those spans and nothing else.** The trace layer has a
+filter of its own, which takes them alone:
+
+- **No log record is exported.** `tracing-opentelemetry` attaches every event to
+  the span it is written in. A log line is allowed by §2 for the log; nobody has
+  allowed it for a trace, so none goes there. No other crate's span goes either
+  (§4.4).
+- `LOG_LEVEL` has no say in it. With one filter for both, at `ERROR`, most
+  services' default, no span was ever made.
+
+§4.7.5 A handler that takes its whole batch at once
+(`Handler::takes_batches`; `message-store-service`) has no span. Its one call is
+the work of many messages, each with a trace of its own.
+
+§4.7.6 Spans are exported in batches, so the last MUST be flushed when a service
+stops. The wait is bounded by the export timeout (5 s), and a failure is a warning.
+
+§4.7.7 **Proven on 2026-12-24** (F27; until then no service called any of this).
+`hl7-server` and `hl7-phw-transformer`, at `LOG_LEVEL=ERROR` for the second, against
+the Service Bus emulator and an OpenTelemetry collector: one trace, the
+transformer's span the child of the server's, and the sample message's control id,
+which has the test NHS number in it, in neither. With a collector that refuses
+connections the message was still acknowledged and both services stopped cleanly.
+`a_trace_crosses_a_queue` in `ihb-bus` repeats the join in the stack tier. **Not
+proven: ingestion by Azure Monitor**, which needs a collector there (§6.3.5).
 
 ---
 
@@ -459,6 +487,13 @@ keeps having to name.
 batch pipeline spawns onto it. `configure` must therefore be called from
 inside the runtime, which every service's `main` already does. A test that
 wants the decision without the transport uses `configure_with` and a fake.
+
+§6.3.5 The collector is named by `OTEL_EXPORTER_OTLP_ENDPOINT`, or by
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. With neither, traces are off and one error
+at startup says so (§6.2). The exporter's own default is a collector on
+`localhost`; in a container there is none, and every span would be made, kept and
+dropped. **`APPLICATIONINSIGHTS_CONNECTION_STRING` alone therefore sends no
+traces**, where in the Python it was enough.
 
 §6.3.4 `Outcome` carries `export_enabled` **and** `tracing_installed`. They
 differ exactly when export was asked for and could not be set up — the case

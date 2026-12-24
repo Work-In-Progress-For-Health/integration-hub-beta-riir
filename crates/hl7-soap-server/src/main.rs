@@ -177,6 +177,8 @@ async fn run() -> ExitCode {
 
     health.stop().await;
 
+    ihb_bus::worker::flush_traces().await;
+
     match served {
         Ok(()) => {
             tracing::info!("hl7-soap-server stopped");

@@ -155,7 +155,11 @@ async fn run() -> ExitCode {
         config.max_message_size,
     ));
 
-    match serve(listen, handler, None, shutdown.watcher()).await {
+    let served = serve(listen, handler, None, shutdown.watcher()).await;
+
+    ihb_bus::worker::flush_traces().await;
+
+    match served {
         Ok(()) => {
             tracing::info!("hl7-rest-server stopped");
             ExitCode::SUCCESS

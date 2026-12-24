@@ -20,6 +20,7 @@ use hl7_2_mllp::{Error as FramingError, Framer};
 use ihb_bus::sink::MessageSink;
 use ihb_runtime::shutdown::Watcher;
 use ihb_telemetry::events::EventLogger;
+use ihb_telemetry::otel::Work;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -443,7 +444,8 @@ where
     // becoming an empty segment.
     let normalised = text.replace("\r\n", "\r").replace('\n', "\r");
 
-    match pipeline.handle(&normalised).await {
+    let work = Work::receiving();
+    match work.run(pipeline.handle(&normalised)).await {
         Ok(acknowledgement) => {
             stream
                 .write_all(&hl7_2_mllp::encode(acknowledgement.as_bytes()))
@@ -452,6 +454,7 @@ where
             Ok(true)
         }
         Err(rejection) => {
+            work.failed("rejected");
             // §4.3 — the pipeline has already logged and emitted; what is
             // left is telling the sender. A failed write changes nothing
             // (§4.3.4): the connection is closing either way.
