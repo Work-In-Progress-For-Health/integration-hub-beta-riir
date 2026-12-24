@@ -64,6 +64,33 @@ impl Egress {
     }
 }
 
+/// What the four telemetry identifiers are when they are not set
+/// (`spec/02-configuration.md` §5.0). `None` is required.
+///
+/// A container that has run for years without one of these must not stop at
+/// cutover for want of it, so what the Python defaults is defaulted here.
+#[derive(Debug, Clone, Copy)]
+pub struct Identity {
+    /// `WORKFLOW_ID`.
+    pub workflow_id: Option<&'static str>,
+    /// `MICROSERVICE_ID`.
+    pub microservice_id: Option<&'static str>,
+    /// `HEALTH_BOARD`.
+    pub health_board: &'static str,
+    /// `PEER_SERVICE`.
+    pub peer_service: &'static str,
+}
+
+/// Every transformer but `lims-trrr-mapper`, which has its own: the first two
+/// are required by `transformer_base_lib`, and the others have the defaults of
+/// its receiver.
+pub const IDENTITY: Identity = Identity {
+    workflow_id: None,
+    microservice_id: None,
+    health_board: "UNKNOWN",
+    peer_service: "service_bus",
+};
+
 /// One transformer's configuration.
 ///
 /// # Examples
@@ -136,7 +163,16 @@ impl Config {
     ///
     /// Every problem found, together.
     pub fn from_env() -> Result<Self, ConfigErrors> {
-        Self::read(Reader::from_env())
+        Self::from_env_with(IDENTITY)
+    }
+
+    /// [`Config::from_env`], for a service whose identifiers have other defaults.
+    ///
+    /// # Errors
+    ///
+    /// Every problem found, together.
+    pub fn from_env_with(identity: Identity) -> Result<Self, ConfigErrors> {
+        Self::read(Reader::from_env(), identity)
     }
 
     /// Read from explicit pairs, for tests and examples.
@@ -150,17 +186,31 @@ impl Config {
         K: Into<String>,
         V: Into<String>,
     {
-        Self::read(Reader::from_pairs(pairs))
+        Self::from_pairs_with(pairs, IDENTITY)
+    }
+
+    /// [`Config::from_env_with`], from explicit pairs.
+    ///
+    /// # Errors
+    ///
+    /// Every problem found, together.
+    pub fn from_pairs_with<I, K, V>(pairs: I, identity: Identity) -> Result<Self, ConfigErrors>
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        Self::read(Reader::from_pairs(pairs), identity)
     }
 
     /// Read every shared transformer variable into `reader` without calling [`Reader::finish`],
     /// so binaries with service-specific configuration can validate everything together
     /// (`spec/02-configuration.md` §1.4).
-    pub fn read_into(reader: &mut Reader) -> Self {
-        let workflow_id = reader.required_string("WORKFLOW_ID");
-        let microservice_id = reader.required_string("MICROSERVICE_ID");
-        let health_board = reader.required_string("HEALTH_BOARD");
-        let peer_service = reader.required_string("PEER_SERVICE");
+    pub fn read_into(reader: &mut Reader, identity: Identity) -> Self {
+        let workflow_id = string(reader, "WORKFLOW_ID", identity.workflow_id);
+        let microservice_id = string(reader, "MICROSERVICE_ID", identity.microservice_id);
+        let health_board = reader.string_or("HEALTH_BOARD", identity.health_board);
+        let peer_service = reader.string_or("PEER_SERVICE", identity.peer_service);
         let ingress = read_ingress(reader);
         let egress = read_egress(reader);
 
@@ -195,10 +245,18 @@ impl Config {
     }
 
     /// The shared body of the two constructors.
-    fn read(mut reader: Reader) -> Result<Self, ConfigErrors> {
-        let config = Self::read_into(&mut reader);
+    fn read(mut reader: Reader, identity: Identity) -> Result<Self, ConfigErrors> {
+        let config = Self::read_into(&mut reader, identity);
         reader.finish()?;
         Ok(config)
+    }
+}
+
+/// A variable that is required when it has no default.
+fn string(reader: &mut Reader, name: &str, default: Option<&str>) -> String {
+    match default {
+        Some(default) => reader.string_or(name, default),
+        None => reader.required_string(name),
     }
 }
 
@@ -297,6 +355,21 @@ mod tests {
             pairs.push(((*key).to_string(), (*value).to_string()));
         }
         Config::from_pairs(pairs)
+    }
+
+    #[test]
+    fn a_metric_dimension_is_defaulted_and_an_identifier_is_not() {
+        // `spec/02-configuration.md` §5.0: as the Python, whose containers
+        // may well not set the first two.
+        let without = |missing: &str| {
+            Config::from_pairs(base().into_iter().filter(|(name, _)| *name != missing))
+        };
+        assert_eq!(without("HEALTH_BOARD").unwrap().health_board, "UNKNOWN");
+        assert_eq!(without("PEER_SERVICE").unwrap().peer_service, "service_bus");
+        for missing in ["WORKFLOW_ID", "MICROSERVICE_ID"] {
+            let error = without(missing).unwrap_err().to_string();
+            assert!(error.contains(missing), "{error}");
+        }
     }
 
     #[test]

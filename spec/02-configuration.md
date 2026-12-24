@@ -62,6 +62,23 @@ that is neither does nothing and says nothing. Two such rows were found on
 2026-12-24, one of them a defect ([`15-dashboard.md`](15-dashboard.md) §3.5.4). Test:
 `every_setting_in_the_specification_is_read` in `xtask`.
 
+§1.10 **What the Python accepts and a service here refuses** is a container that will
+not start at cutover. Every Python environment file was given to both on 2026-12-24,
+whole and then with each setting removed, blank, padded, zero, negative and not a
+number: 4,158 cases over 52 containers. Whole, all were accepted by both. Beyond §5.0,
+which was a defect, what is refused here only is refused on purpose:
+
+| Setting | Refused |
+| --- | --- |
+| `DB_PORT`, `DB_CONNECTION_TIMEOUT`, `DB_COMMAND_TIMEOUT`, `HEALTH_CHECK_PORT`, `MAX_BATCH_SIZE` of `db-sender` | `0`, which the Python takes for "not set", and a negative number |
+| `MAX_BATCH_SIZE` of `lims-trrr-mapper`, `DEFAULT_IS_PRIORITY` | a negative number |
+| `DB_ENCRYPT`, `SQL_ENCRYPT`, and the two `…_TRUST_SERVER_CERTIFICATE` | anything but yes, no, true, false, 1 or 0. ODBC also knows `Mandatory`, `Optional` and `Strict` |
+| a queue, topic, session or workflow name of a server | spaces alone (§1.1) |
+| `PORT` | not a number, which the Python finds out later |
+
+The comparison is of what is accepted, not of what it then does. The dashboard,
+`lookup-service` and BusWatch were not in it.
+
 ---
 
 ## §2 Common to every service
@@ -73,8 +90,8 @@ that is neither does nothing and says nothing. Two such rows were found on
 | `RUST_LOG` | filter | *(unset)* | If set, overrides `LOG_LEVEL` and `AZURE_LOG_LEVEL` with a `tracing-subscriber` `EnvFilter` directive. Rust-only addition; absent means the two variables above are used. |
 | `WORKFLOW_ID` | string | — | **Required.** Flow identifier; a telemetry dimension. |
 | `MICROSERVICE_ID` | string | — | **Required.** This component's identifier; a telemetry dimension and the OTel service name. |
-| `HEALTH_BOARD` | string | — | **Required** for services that emit metrics. Metric dimension. |
-| `PEER_SERVICE` | string | — | **Required** for services that emit metrics. Metric dimension and the message store's default `TargetSystem`. |
+| `HEALTH_BOARD` | string | — | **Required** for services that emit metrics, except as §5.0. Metric dimension. |
+| `PEER_SERVICE` | string | — | **Required** for services that emit metrics, except as §5.0. Metric dimension and the message store's default `TargetSystem`. |
 | `HEALTH_CHECK_HOST` | string | `127.0.0.1` | Health-check bind address (§2.2). |
 | `HEALTH_CHECK_PORT` | u16 | `9000` | Health-check port. Absent means the default; see [`05-health-check.md`](05-health-check.md) §2. |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | string | *(unset)* | Blank or absent disables telemetry export entirely. Its value is the collector's to use, not the service's. |
@@ -206,6 +223,14 @@ security defect and is corrected here).
 | `EGRESS_SESSION_ID` | string | *(unset)* | |
 | `MAX_BATCH_SIZE` | usize | `100` | Messages requested per receive. |
 | `LOG_LEVEL` | level | `ERROR` | The Python's transformer default. |
+
+§5.0 **`HEALTH_BOARD` defaults to `UNKNOWN` and `PEER_SERVICE` to `service_bus`** in a
+transformer, as in the Python (`message_receiver_client.py`). Both were required here
+until 2026-12-24, so a container that had never set them would have run for years in
+the Python and stopped at once in the Rust. `lims-trrr-mapper` has upstream's defaults
+for all four identifiers ([`09-transformers.md`](09-transformers.md) §11.2). Tests:
+`a_metric_dimension_is_defaulted_and_an_identifier_is_not` and
+`the_identifiers_have_the_defaults_of_the_python`.
 
 §5.1 `MAX_BATCH_SIZE` came from a `config.ini` shipped inside each Python
 package (`[DEFAULT] MAX_BATCH_SIZE = 100`). In Rust it is an environment

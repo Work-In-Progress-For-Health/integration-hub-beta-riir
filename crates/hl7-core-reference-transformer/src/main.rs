@@ -44,7 +44,8 @@ fn main() -> ExitCode {
     let mut reader = ihb_config::Reader::from_env();
     let source = Source::read_into(&mut reader);
     let flow = FlowConfig::read_into(&mut reader);
-    let runtime_config = ihb_transformer::config::Config::read_into(&mut reader);
+    let runtime_config =
+        ihb_transformer::config::Config::read_into(&mut reader, ihb_transformer::config::IDENTITY);
     if let Err(errors) = reader.finish() {
         eprintln!("{NAME}: configuration is not usable:\n{errors}");
         return ExitCode::FAILURE;

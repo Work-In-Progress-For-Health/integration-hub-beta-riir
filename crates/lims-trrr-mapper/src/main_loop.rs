@@ -20,7 +20,7 @@ use ihb_bus::worker::{self, Decision, Finished, Handler, LiveSource, Settlement}
 use ihb_runtime::shutdown::Shutdown;
 use ihb_telemetry::events::EventLogger;
 use ihb_telemetry::metrics::Metrics;
-use ihb_transformer::config::{Config, Egress, Ingress};
+use ihb_transformer::config::{Config, Egress, Identity, Ingress};
 
 use crate::mapping::Mapping;
 use crate::processor::{Disposition, process_one};
@@ -28,6 +28,14 @@ use crate::processor::{Disposition, process_one};
 /// The batch size when `MAX_BATCH_SIZE` is unset: upstream's `or 10`
 /// (`§11.2`), not the shared runtime's 100.
 pub const DEFAULT_BATCH_SIZE: usize = 10;
+
+/// The identifiers when they are unset, which are upstream's (`§11.2`).
+pub const IDENTITY: Identity = Identity {
+    workflow_id: Some("lims-to-trrr"),
+    microservice_id: Some("lims_trrr_mapper"),
+    health_board: "SHARED",
+    peer_service: "TRRR",
+};
 
 /// Check that the shared configuration has the shape `§11.2` needs.
 ///
@@ -81,7 +89,7 @@ pub fn require_topics(config: &Config) -> Result<(), String> {
     reason = "one linear start-up sequence; splitting it would scatter the ordering that §10 and spec/03 §5.1 depend on"
 )]
 pub async fn run(default_service: &str) -> ExitCode {
-    let config = match Config::from_env() {
+    let config = match Config::from_env_with(IDENTITY) {
         Ok(mut config) => {
             // Unset means the service default of 10, not the shared 100.
             if !std::env::var("MAX_BATCH_SIZE").is_ok_and(|v| !v.trim().is_empty()) {
@@ -316,6 +324,21 @@ mod tests {
         let error = parse_mapping(Some("SPLIT")).unwrap_err();
         assert!(error.contains("NHS_ID_UPDATE or MERGE"), "{error}");
         assert!(!error.contains("SPLIT"), "no value is echoed");
+    }
+
+    #[test]
+    fn the_identifiers_have_the_defaults_of_the_python() {
+        // `spec/09-transformers.md` §11.2.
+        let ends = [
+            ("INGRESS_TOPIC_NAME", "lims"),
+            ("INGRESS_SUBSCRIPTION_NAME", "sub"),
+            ("EGRESS_TOPIC_NAME", "mapped"),
+        ];
+        let config = Config::from_pairs_with(ends, IDENTITY).unwrap();
+        assert_eq!(config.workflow_id, "lims-to-trrr");
+        assert_eq!(config.microservice_id, "lims_trrr_mapper");
+        assert_eq!(config.health_board, "SHARED");
+        assert_eq!(config.peer_service, "TRRR");
     }
 
     #[test]

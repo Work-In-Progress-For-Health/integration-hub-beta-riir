@@ -1124,11 +1124,10 @@ with a topic ingress and `EGRESS_TOPIC_NAME` **both required**, and
 
 Two instances run, because an `A40` is mapped by **both**: the NHS-ID mapper
 (subscription filter `MessageType IN ('A31','A40') AND SourceSystem = '328'`)
-and the merge mapper (`MessageType = 'A40'`). **Deviation:** `WORKFLOW_ID`,
-`MICROSERVICE_ID`, `HEALTH_BOARD` and `PEER_SERVICE` are required, as for
-every transformer here (§1, `02` §5); upstream defaults them to
-`lims-to-trrr`, `lims_trrr_mapper`, `SHARED`, `TRRR`. The local environment
-files set all four.
+and the merge mapper (`MessageType = 'A40'`). `WORKFLOW_ID`, `MICROSERVICE_ID`,
+`HEALTH_BOARD` and `PEER_SERVICE` default to `lims-to-trrr`, `lims_trrr_mapper`,
+`SHARED` and `TRRR`, as upstream's do. They were required here until 2026-12-24
+(`02` §5.0).
 
 §11.3 **The mapping** (`mapping.rs`; unchanged from `#458`, so this clause is
 `10-senders.md` §7.10 as it stood, moved). A pure function from a message to

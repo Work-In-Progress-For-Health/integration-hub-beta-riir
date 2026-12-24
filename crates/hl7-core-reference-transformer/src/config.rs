@@ -479,7 +479,10 @@ mod tests {
 
         let mut reader = Reader::from_pairs([("WRDS_ENDPOINT_URL", "bad")]);
         let _ = WrdsConfig::read_into(&mut reader);
-        let _ = ihb_transformer::config::Config::read_into(&mut reader);
+        let _ = ihb_transformer::config::Config::read_into(
+            &mut reader,
+            ihb_transformer::config::IDENTITY,
+        );
         let combined = reader.finish().unwrap_err().to_string();
         assert!(combined.contains("WRDS_ENDPOINT_URL"), "{combined}");
         assert!(combined.contains("WORKFLOW_ID"), "{combined}");

@@ -1436,6 +1436,12 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       triggers, two missing images, `db-sender-trrr`, the `prd` tag option of the
       dashboard, and checks for each in `verify-pipelines`. **Done 2026-12-24.**
       No Azure DevOps run has used them.
+- [x] **W20** A transformer without `HEALTH_BOARD` or `PEER_SERVICE` would not have
+      started, where the Python defaults them (spec/02 §5.0). Found by giving both
+      implementations every Python environment file, 4,158 variations (§1.10).
+      **Done 2026-12-24.**
+- [ ] **W20a** Hub team: read each live container's settings and added certificates
+      before its cutover (runbook §1.5).
 - [ ] **W19a** Hub team: pin each Python revision by digest before its cutover
       (runbook, step 2a); without it a rollback may start the Rust image.
       Upstream's clean-up does not protect the `dte` and `load` tags.

@@ -142,6 +142,27 @@ If it stops with `UnknownIssuer`, the network is inspecting TLS, which this
 connection cannot be configured for
 ([`spec/03-message-bus.md`](../spec/03-message-bus.md) §1.2.5).
 
+### 1.5 Read the settings the live container has
+
+The settings in this repository are the local ones. The live ones are kept elsewhere
+and have not been compared. For each container, before its cutover:
+
+```sh
+az containerapp show --name "$app" --resource-group "$rg" \
+  --query 'properties.template.containers[0].env[].{name:name,value:value}' -o table
+
+# Certificate authorities added to the Python image, if any.
+az containerapp exec --name "$app" --resource-group "$rg" \
+  --command "ls /usr/local/share/ca-certificates"
+```
+
+1. Compare the first with the table in
+   [`spec/02-configuration.md`](../spec/02-configuration.md) §1.10. A value in it
+   stops the Rust service at startup, with a message that names the setting.
+2. If the second lists a certificate, the Rust image does not have it. Mount it as a
+   PEM file and name it in `SSL_CERT_FILE`, or connections to the systems that use it
+   will be refused ([`spec/18-deployment.md`](../spec/18-deployment.md) §4).
+
 ---
 
 ## 2. Per-container procedure
