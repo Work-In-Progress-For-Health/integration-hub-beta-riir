@@ -57,12 +57,28 @@ validation profile.
 | WDS → CDR | `wds-to-cdr` | 2582 (the same server) | `hl7-server` | topic `…-wds-hl7-output` (§2.1.5) | `hl7-core-reference-transformer` | topic `…-wds-cdr-output` | Care Data Repository, by `rest-sender` |
 | Mosaiq → MPI | `mosaiq-to-mpi` | 2583 | `hl7-server` | *(none)* | *(none)* | topic `…-mosaiq-mpi-sender-ingress` (§2.1.3) | MPI |
 | RISP → MPI | `risp-to-mpi` | 8080 | `hl7-rest-server` | topic `…-core-reference-transformer-ingress` | `hl7-core-reference-transformer` | topic `…-risp-mpi-sender-ingress` (§2.1.3) | MPI (and WRRS, topic `…-wrrs-outbound`) |
-| LIMS → MPI | `lims-to-mpi` | 8082 (container 8080) | `rest-server` (generic pipeline, SOAP adapter; §2.1.3a) | topic `…-lims-hl7-input` (§2.1.3a) | *(none)*; `wrrs-idupd-dbsender` and `lims-trrr-hl7-sender` are further subscribers | subscription `…-lims-mpi-sender-sub` (`lims-mpi-hl7-sender`) | MPI (and WRRS, TRRR) |
+| RISP → WRRS | `risp-to-wrrs` | 8080 (the same server) | `hl7-rest-server` | *(none)* | *(none)* | topic `…-wrrs-outbound` | WRRS, by `db-sender` |
+| LIMS → MPI | `lims-to-hub` | 8082 (container 8080) | `rest-server` (generic pipeline, SOAP adapter; §2.1.3a) | topic `…-lims-hl7-input` (§2.1.3a) | *(none)*; `wrrs-idupd-dbsender` and `lims-trrr-hl7-sender` are further subscribers | subscription `…-lims-mpi-sender-sub` (`lims-mpi-hl7-sender`) | MPI (and WRRS, TRRR) |
+| LIMS → TRRR | `lims-to-trrr` | 8082 (the same server) | `rest-server` | topic `…-lims-hl7-input` | `lims-trrr-mapper` | topic `…-lims-trrr-mapped` | TRRR, by `db-sender`, one for each health board |
+| LIMS → WRRS | `lims-to-wrrs` | 8082 (the same server) | `rest-server` | *(none)* | *(none)* | subscription `…-lims-wrrs-sender-sub` | WRRS, by `db-sender` |
+| CAV PMS → MPI | `pms-to-mpi` | 2585 | `hl7-server` | *(none)* | *(none)* | topic `…-pms-sender-ingress` | MPI |
+| CAV PMS → WCRS | `cav-pms-to-wcrs` | 2585 (the same server) | `hl7-server` | *(none)* | *(none)* | subscription `…-pms-wcrs-sender-sub` | WCRS, by `db-sender` |
+| CAV PMS → WRRS | `cav-pms-to-wrrs` | 2585 (the same server) | `hl7-server` | *(none)* | *(none)* | subscription `…-pms-wrrs-sender-sub` | WRRS, by `db-sender` |
+| WPAS → PROMs | `wpas-to-proms` | 8080 | `rest-server` | topic `…-wpas-transformer-ingress` | `xml-fhir-proms-transformer` | `…-fhir-sender` | Promptly, by `rest-sender` |
 
 §2.1.1 Queue names shown as `…-` are prefixed by the namespace and
 environment: locally `local-inthub-`. The full name always comes from an
 environment variable ([`02-configuration.md`](02-configuration.md)); nothing
 in this workspace constructs a queue name from parts.
+
+§2.1.1a **The `WORKFLOW_ID` is what the services send, and one flow has one.**
+Alarms, the dashboard and every log query find a flow by it. The LIMS server
+and its MPI sender both send `lims-to-hub`, as upstream. Until 2026-12-24 the
+server sent `lims-rest` here, its sender `lims-to-mpi` and the dashboard asked
+for `lims-soapserver`, so a LIMS alarm matched nothing and read Unknown. (That
+name is still the LIMS **session**, §2.1.3a, which is a different thing.) Every
+`WORKFLOW_ID` in `local/*.env` is a row of this table, and a dashboard test
+compares them ([`15-dashboard.md`](15-dashboard.md) §3.1.2).
 
 §2.1.3 **Queue to topic (upstream `b2d0978`, `2b26c7f`, `9e797ac`, `7157ee3`,
 `8c1d012`).** Upstream moved the MPI-bound flows from the shared

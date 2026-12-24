@@ -65,7 +65,18 @@ application, so a page added later cannot forget it.
 | `/contacts` | Who to call about a flow (§10.3) |
 | `/network-test` | TCP connectivity test (§10.4) |
 | `/network-test/config` | Flow source servers (§10.4.5) |
+| `/help` | What the pages and states mean (§2.6) |
 | `/set-language` (`POST`) | Set the display language (§6) |
+
+§2.1.1 A trace shows the operation's **exceptions** as well as its events, from
+the last seven days. An operation that failed before it sent an event has only
+exceptions, and its page was empty. Their text is masked as everywhere (§1.3.1).
+The exceptions page links to the trace; an operation id that is empty or all
+zeroes has none.
+
+§2.1.2 An exception's severity is Application Insights' `SeverityLevel`: 4
+Critical, 3 Error, 2 Warning, 1 Information, 0 Verbose. Anything else is
+Unknown.
 
 ### §2.2 JSON API
 
@@ -203,12 +214,24 @@ this service: §3.7 there says why.
 | `X-Frame-Options` | `DENY` | a framed page could have its buttons pressed unseen |
 | `Content-Security-Policy` | below | a second barrier behind the template escaping |
 
-The policy is `default-src 'none'`, then: scripts, images, requests and form
-targets from this origin only; styles from this origin, inline, and
-`https://fonts.googleapis.com`; fonts from `https://fonts.gstatic.com`; no
+The policy is `default-src 'none'`, then: scripts, images, fonts, requests and
+form targets from this origin only; styles from this origin and inline; no
 `<base>`; no framing. Inline styles are allowed because the templates use
 `style=` attributes. Inline scripts are not, so a page MUST NOT carry one or an
 `on…=` attribute: it would silently not run.
+
+§2.5.2 **A page loads nothing from another origin.** Rubik is served by the
+dashboard (`/static/rubik-*.woff2`, with its licence beside it). Until
+2026-12-24 each page asked Google for it, which told Google who was looking and
+when, and showed another font where the network allows no such request.
+
+### §2.6 Help
+
+§2.6.1 `/help` says what each state and page means and what to do first when a
+flow is critical. The limits it gives are **this environment's** (§3.2), not the
+defaults, and it says whether message content is masked here.
+
+§2.6.2 Every page links to its own part of the help. A test follows each link.
 
 ---
 
@@ -222,10 +245,18 @@ variables.
 §3.1.1 The `WORKFLOW_ID` is the identity. Every trace, metric and alarm
 query joins on it ([`04-observability.md`](04-observability.md) §1), so a
 flow the dashboard names differently is a flow whose alarms match nothing —
-and match nothing *silently*, reporting `unknown` rather than failing. All
-eight flows of §2.1 are present, including `lims-soapserver`, and the
-outbound flow is `mpi-to-topic`. See §9.5 and §9.6 for what the Python does
-instead.
+and match nothing *silently*, reporting `unknown` rather than failing. Every
+flow of §2.1 there is present, and the outbound flow is `mpi-to-topic`. See §9.5
+and §9.6 for what the Python did instead.
+
+§3.1.2 **The list is checked against the services' own configuration.** The flows
+MUST be exactly the `WORKFLOW_ID`s of `local/*.env` (less two that are samples
+and not flows), and a test reads those files. *Evidence:* when it was written, on
+2026-12-24, nine flows were missing and LIMS had an id that no running service
+sent ([`01-architecture.md`](01-architecture.md) §2.1.1a).
+
+§3.1.3 Two flows MAY have one port when one server feeds both, as WDS → MPI and
+WDS → CDR. They are judged separately.
 
 §3.2 A flow's health is computed from its queue depth, its dead-letter
 depth, and its containers' state, against the thresholds of
@@ -240,6 +271,13 @@ depth, and its containers' state, against the thresholds of
 | Otherwise | Healthy |
 
 §3.3 A flow whose data could not be retrieved is **Unknown**, not Healthy.
+
+§3.3a **What was read can condemn a flow, and cannot clear it.** With one queue
+unread, the depths of the others still count against §3.2's limits: five dead
+letters are Critical whatever the other queue holds. If they trip nothing, the
+flow is Unknown. Until 2026-12-24 the depths were added up first, so one unread
+queue made the sum unknown and hid the dead letters beside it. The totals stay
+absent (§2.2.3).
 
 §3.4 **Which queues are a flow's is configured, not guessed.**
 `DASHBOARD_FLOW_QUEUES` is a comma-separated list of
@@ -301,6 +339,41 @@ no transformer and no entry is judged by its depths alone.
 §3.5.3 An entry that is not of this form, names no known `WORKFLOW_ID`, repeats a
 flow's container app, or gives a name Azure could not have, is a **startup
 failure** naming the entry.
+
+§3.6 **Which flows an environment runs is configured.** `DASHBOARD_FLOWS` is a
+comma-separated list of `WORKFLOW_ID`s, and only those are shown and counted.
+Unset, all are. An environment that does not run a flow would otherwise show it
+as Unknown for ever, and people learn to ignore a page that is never clear.
+
+§3.6.1 It changes what the overview, the flow page and `/api/status` show. It
+does not stop an alarm rule, and contacts and pauses still offer every flow.
+
+§3.6.2 An entry that names no flow is a **startup failure**. So is leaving out a
+flow that has an entry in `DASHBOARD_FLOW_QUEUES` or
+`DASHBOARD_FLOW_CONTAINERS`: one of the settings is wrong, and a flow that is
+quietly not shown is the outcome nobody would notice.
+
+§3.7 **The overview starts with what needs attention, and says why.**
+
+§3.7.1 It lists each flow that is Critical or Warning, each flow with a rule in
+alarm, and each flow whose sender waits more than 60 seconds between attempts:
+Critical first, then in the order of the flow table.
+
+§3.7.2 Each has its reasons in words: how many are dead-lettered or waiting, and
+on which queue or subscription; which container app is not running; which alarm.
+None is listed without a reason.
+
+§3.7.3 A **Suppressed** rule is in alarm and is listed as Critical. The
+background evaluation (§5.9) starts the cooldown within a minute, so a list of
+`Critical` rules alone would lose nearly every alarm. A rule for a workflow that
+is not shown is listed too, under its own name.
+
+§3.7.4 A flow that cannot be fully seen is counted below the list with what is
+missing. "Nothing needs attention" is said only when every queue, container app
+and rule was read; otherwise the page says that not everything could be seen.
+
+§3.7.5 The count of rules in alarm follows §2.2.3: when a rule was not measured
+or the store not read, it is "N or more", or Unknown when none is known to be.
 
 ---
 
@@ -952,6 +1025,9 @@ entry for `lims-soapserver`, so the SOAP ingress of
 page and cannot be alarmed on. Included here; if it was left out
 deliberately, that decision needs recording rather than inferring.
 
+*Fixed upstream:* the Python now finds its flows from the container apps, and
+LIMS is there as `lims-to-hub`. The error was then ours (§3.1.2).
+
 §9.7 **The static flow fallback builds queue names from parts.**
 `flows.py` resolves queues by matching a suffix such as
 `sbq-phw-hl7-transformer` against the namespace, using the Terraform naming
@@ -1153,10 +1229,14 @@ because a pause that was accepted and not kept would page on-call at 02:00
   minutes in the past is taken as now (a form left open, clock skew); earlier
   is refused; later than 365 days ahead is refused.
 - `end_mode` is `duration` (1 minute to 365 days), `until` (UK time, strictly
-  after the start) or `indefinite`.
+  after the start and at most 365 days after it, §10.2.7a) or `indefinite`.
 - **UK time.** Wall-clock times are `Europe/London`. A time that does not
   exist (the spring-forward gap) is refused; an ambiguous autumn time takes
   the first occurrence (BST).
+
+§10.2.7a An `until` pause has the limit a `duration` has (upstream `#490`). It
+had none, so a mistyped year silenced an alarm for good without anybody having
+asked for `indefinite`.
 
 §10.2.8 **Routes.** `GET /alarms/pauses` (page: active, scheduled, recently
 ended — the last seven days — and a form), `GET /api/alarm-pauses` (the same
@@ -1316,6 +1396,12 @@ endpoint with no samples is omitted. With persistence disabled a run is not
 an error and carries no warning (§10.1.4: nothing was ever going to be kept);
 with persistence configured and failing it carries `history_warning`.
 
+§10.4.4a **One sample is written at a time** (upstream `#490`). A sample is
+appended by reading the document and writing it back, so two tests that ended
+together could each read the same history, and the second write lost the first
+one's sample. Saving and deleting take turns within the process. Two replicas can
+still collide; the cost is one point on a graph.
+
 §10.4.5 **Flow source servers** are the managed list the page's "Flow
 Source Server" picker draws from: `description` (non-empty, at most 200),
 `url` (validated as a host, §10.4.3) and `port`. They are documents in
@@ -1335,7 +1421,7 @@ leaves both.
 `GET`/`POST /api/network-test/sources` (`201` on create);
 `PUT`/`DELETE /api/network-test/sources/{id}`;
 `POST /api/network-test/sources/import`. Statuses: `400` for a failed
-validation or a duplicate, `503` for persistence, with the same
+validation or a duplicate, `404` for an edit of a source that is not there, `503` for persistence, with the same
 disabled/unavailable messages as §10.3.7 ("Source persistence is …").
 Deleting a source that is not there is a no-op.
 
@@ -1489,3 +1575,28 @@ upstream removed. Not applicable: theme-aware charts, the pause/resume
 toggle, the stale-refresh pill, unsaved-changes modal, `prefers-reduced-motion`
 rules (this stylesheet has no animation to reduce) and the dynamic `lang`
 (§6: the shell is `en-GB`).
+
+### §10.8 Dashboard changes of December (upstream `#490` to `#526`)
+
+| Upstream | Here |
+| --- | --- |
+| `#490` corrections | **Ported:** the severity scale (§2.1.2), exceptions on a trace (§2.1.1), the limit on `until` (§10.2.7a), `404` for an unknown source (§10.4.7), one history write at a time (§10.4.4a). **Already so:** `404` for an unknown contact, several e-mail recipients. **No counterpart:** the `ResourceId contains` queries, thresholds in `dashboard.js` |
+| `#491` Rubik, metadata | **Ported:** the font (§2.5.2). The `cav-pms-to-trrr` flow is not in this repository's configuration, so it is not in the list (§3.1.2) |
+| `#492` triage, `#522` summary | **Ported** as §3.7, on the server and without a script |
+| `#493` help | **Ported** as §2.6: one page with a link from each, and no drawer |
+| `#521` each flow by itself | **Already so:** the flow page has never grouped flows by source |
+| `#524` Welsh charts and navigation, `#526` wider number inputs | **No counterpart:** there are no charts, and no threshold form |
+
+§10.8.1 **Three differences in the triage list.** Upstream matches an exception
+to a flow by comparing words of the app's name with the flow's; that is a guess,
+which §3.4.1 refuses, so exceptions stay in their own table. Upstream shows a
+suppressed alarm as a warning; §3.7.3 says why it is Critical here. Upstream
+lists queues, topics and subscriptions that belong to no flow; those are on
+`/service-bus` only.
+
+§10.8.2 The list is on the page and not in `/api/status`: nothing served here
+would read it.
+
+§10.8.3 *Known gap.* An exception or retry query that **fails** gives an empty
+list, so the overview shows 0 exceptions with only a log line to say why. With
+no Azure configuration at all it reads Unknown.

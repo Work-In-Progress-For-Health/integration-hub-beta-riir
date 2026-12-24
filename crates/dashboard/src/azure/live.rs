@@ -231,14 +231,7 @@ impl Observatory for LiveObservatory {
         self.rows("exceptions", &query)
             .await
             .iter()
-            .map(|row| Exception {
-                timestamp: logs::text(row, "timestamp").unwrap_or_default(),
-                kind: logs::text(row, "type").unwrap_or_default(),
-                outer_message: logs::text(row, "outerMessage").unwrap_or_default(),
-                severity_level: logs::integer(row, "severityLevel"),
-                app_name: logs::text(row, "appName").unwrap_or_default(),
-                operation_id: logs::text(row, "operation_Id").unwrap_or_default(),
-            })
+            .map(exception_from)
             .collect()
     }
 
@@ -349,6 +342,17 @@ impl Observatory for LiveObservatory {
             .collect()
     }
 
+    async fn trace_exceptions(&self, operation_id: &str) -> Vec<Exception> {
+        let Some(query) = kql::trace_exceptions(operation_id, self.resource_id.as_deref()) else {
+            return Vec::new();
+        };
+        self.rows("trace exceptions", &query)
+            .await
+            .iter()
+            .map(exception_from)
+            .collect()
+    }
+
     async fn last_received(
         &self,
         workflow_ids: &[String],
@@ -420,6 +424,18 @@ impl Observatory for LiveObservatory {
         // a workspace and no subscription is configured, and its queue
         // panel is the part that is unavailable.
         self.workspace_id.is_some() || (self.scope.is_some() && self.namespace.is_some())
+    }
+}
+
+/// An exception from a row of either exception query (§4.3.1).
+fn exception_from(row: &logs::Row) -> Exception {
+    Exception {
+        timestamp: logs::text(row, "timestamp").unwrap_or_default(),
+        kind: logs::text(row, "type").unwrap_or_default(),
+        outer_message: logs::text(row, "outerMessage").unwrap_or_default(),
+        severity_level: logs::integer(row, "severityLevel"),
+        app_name: logs::text(row, "appName").unwrap_or_default(),
+        operation_id: logs::text(row, "operation_Id").unwrap_or_default(),
     }
 }
 

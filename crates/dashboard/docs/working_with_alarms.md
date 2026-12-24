@@ -59,8 +59,8 @@ you caused on purpose. Open **Pauses**, then use **Pause alarms**.
    ahead. A time in the spring-forward gap (01:00–02:00 on the last Sunday
    of March) does not exist and is refused; an ambiguous autumn time is the
    first one (BST).
-3. **Ends** — after a duration (1 minute to 365 days), at a set UK time, or
-   when cancelled. A pause that ends when cancelled stays until someone ends
+3. **Ends** — after a duration (1 minute to 365 days), at a set UK time (at
+   most 365 days after the start), or when cancelled. A pause that ends when cancelled stays until someone ends
    it, so use it with a reason you will recognise.
 4. **Reason** (up to 200 characters) and **Requested by** (up to 100) are
    required. They are shown to everyone.

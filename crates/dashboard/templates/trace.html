@@ -2,6 +2,7 @@
 {% extends "base.html" %}
 
 {% block title %}Integration Hub — trace {{ operation_id }}{% endblock %}
+{% block help %}#messages{% endblock %}
 
 {% block content %}
 
@@ -12,5 +13,26 @@
   <h2>Trace <span class="kind mono">{{ operation_id }}</span></h2>
   {% include "_messages.html" %}
 </section>
+
+{# §2.1.1 -- an operation that failed before it sent an event has only these. #}
+{% if !exceptions.is_empty() %}
+<section class="panel">
+  <h2>Exceptions</h2>
+  <table>
+    <thead><tr><th>When</th><th>Service</th><th>Severity</th><th>Type</th><th>Message</th></tr></thead>
+    <tbody>
+      {% for exception in exceptions %}
+      <tr>
+        <td class="mono">{{ exception.timestamp }}</td>
+        <td>{{ exception.app_name }}</td>
+        <td>{{ exception.severity() }}</td>
+        <td class="mono">{{ exception.kind }}</td>
+        <td><pre>{{ exception.outer_message }}</pre></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
 
 {% endblock %}

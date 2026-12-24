@@ -31,6 +31,8 @@ const UNAVAILABLE: &str = "Source persistence is currently unavailable.";
 pub enum SourceError {
     /// Validation or a duplicate. Safe to show.
     Invalid(String),
+    /// There is no source with this id.
+    NotFound,
     /// Nothing could be stored. Safe to show.
     Persistence(String),
 }
@@ -41,6 +43,7 @@ impl SourceError {
     pub fn message(&self) -> &str {
         match self {
             Self::Invalid(m) | Self::Persistence(m) => m,
+            Self::NotFound => "Source not found.",
         }
     }
 }
@@ -226,7 +229,7 @@ pub async fn update<S: AlarmStore>(
         .await?
         .into_iter()
         .find(|s| s.source.id == id)
-        .ok_or_else(|| SourceError::Invalid("Source not found.".to_string()))?;
+        .ok_or(SourceError::NotFound)?;
 
     let source = Source {
         id: id.to_string(),
@@ -350,7 +353,9 @@ pub async fn import<S: AlarmStore>(store: &S, content: &str) -> ImportResult {
         let label = format!("{description} ({url}:{port})");
         match add(store, &description, &url, &Value::from(port)).await {
             Ok(_) => result.imported = crate::counting::next(result.imported),
-            Err(SourceError::Invalid(m)) => errors.push(format!("{label}: {m}")),
+            Err(error @ (SourceError::Invalid(_) | SourceError::NotFound)) => {
+                errors.push(format!("{label}: {}", error.message()));
+            }
             Err(SourceError::Persistence(m)) => {
                 errors.push(format!("{label}: {m}"));
                 result.persistence_failed = true;

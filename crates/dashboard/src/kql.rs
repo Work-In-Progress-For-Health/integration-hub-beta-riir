@@ -238,6 +238,33 @@ pub fn exceptions(hours: u32, resource_id: Option<&str>) -> String {
     )
 }
 
+/// The exceptions of one operation, for the trace page (§2.1.1).
+///
+/// `None` when nothing is left of the id once it is made safe (§4.4).
+#[must_use]
+pub fn trace_exceptions(operation_id: &str, resource_id: Option<&str>) -> Option<String> {
+    let safe = identifier(operation_id);
+    if safe.is_empty() {
+        return None;
+    }
+    Some(format!(
+        r#"
+    AppExceptions
+    | where TimeGenerated > ago(7d){filter}
+    | where OperationId == "{safe}"
+    | project timestamp=TimeGenerated,
+              type=ExceptionType,
+              outerMessage=coalesce(OuterMessage, Message),
+              severityLevel=SeverityLevel,
+              appName=AppRoleName,
+              operation_Id=OperationId
+    | order by timestamp asc
+    | take 200
+    "#,
+        filter = resource_filter(resource_id),
+    ))
+}
+
 /// §4.3.1's "Messages today".
 ///
 /// `workflow_id` is an optional term filter on `Properties` (`has`, since

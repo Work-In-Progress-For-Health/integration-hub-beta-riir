@@ -2,6 +2,7 @@
 {% extends "base.html" %}
 
 {% block title %}Integration Hub — exceptions{% endblock %}
+{% block help %}#exceptions{% endblock %}
 
 {% block content %}
 
@@ -19,15 +20,16 @@
   <p class="empty">Exception messages are <strong>redacted</strong>, because their text can quote a message.</p>
   {% endif %}
   <table>
-    <thead><tr><th>When</th><th>Service</th><th>Type</th><th>Message</th><th>Trace</th></tr></thead>
+    <thead><tr><th>When</th><th>Service</th><th>Severity</th><th>Type</th><th>Message</th><th>Trace</th></tr></thead>
     <tbody>
       {% for exception in exceptions %}
       <tr>
         <td class="mono">{{ exception.timestamp }}</td>
         <td>{{ exception.app_name }}</td>
+        <td>{{ exception.severity() }}</td>
         <td class="mono">{{ exception.kind }}</td>
         <td><pre>{{ exception.outer_message }}</pre></td>
-        <td class="mono">{{ exception.operation_id }}</td>
+        <td class="mono">{% if exception.has_trace() %}<a href="/trace/{{ exception.operation_id|urlencode }}">{{ exception.operation_id }}</a>{% else %}none{% endif %}</td>
       </tr>
       {% endfor %}
     </tbody>

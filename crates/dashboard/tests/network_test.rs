@@ -416,3 +416,41 @@ async fn history_and_list_join_descriptions_and_delete_without_a_socket() {
         assert_eq!(body["error"], "JSON body must be an object");
     }
 }
+
+#[tokio::test]
+async fn a_history_is_written_by_one_test_at_a_time() {
+    // §10.4.4a (upstream #490) -- read, append, write. Two at once each read
+    // the same samples, and the second write lost the first one's.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = app(InMemory::new());
+    let target = format!("host=127.0.0.1&port={port}");
+    let body = serde_json::json!({"host": "127.0.0.1", "port": port});
+
+    let turn = app.state.network_history.lock().await;
+    let run = app.json_request("POST", "/api/network-test/run", &body);
+    let clear_path = format!("/api/network-test/history?{target}");
+    let clear = app.send("DELETE", &clear_path, None, Vec::new());
+    let (mut run, mut clear) = (std::pin::pin!(run), std::pin::pin!(clear));
+    let wait = std::time::Duration::from_millis(700);
+    assert!(tokio::time::timeout(wait, &mut run).await.is_err());
+    assert!(tokio::time::timeout(wait, &mut clear).await.is_err());
+
+    drop(turn);
+    assert_eq!(run.await.0, StatusCode::OK);
+    assert_eq!(clear.await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_edit_of_a_source_that_is_not_there_is_a_404() {
+    // §10.4.7 (upstream #490). It was a 400, as if the form were wrong.
+    let (status, body) = app(InMemory::new())
+        .json_request(
+            "PUT",
+            "/api/network-test/sources/no-such-source",
+            &serde_json::json!({"description": "PHW", "url": "phw.example", "port": 2575}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"], "Source not found.");
+}

@@ -415,6 +415,7 @@ is a developer wondering why.
 | `ALERT_EMAIL_TO` | string | *(unset)* | One address, or several separated by commas ([`15-dashboard.md`](15-dashboard.md) §5.8.2). |
 | `ALARM_BACKGROUND_EVAL_ENABLED` | bool | `true` | Evaluate alarms without a page view ([`15-dashboard.md`](15-dashboard.md) §5.9). Off in all but one replica. |
 | `ALARM_BACKGROUND_EVAL_INTERVAL_SECONDS` | u64 | `60` | At least 30; less is a startup failure. |
+| `DASHBOARD_FLOWS` | list | *(unset)* | The `WORKFLOW_ID` of each flow this environment runs, comma-separated ([`15-dashboard.md`](15-dashboard.md) §3.6). Unset shows every flow, and one that does not run here reads Unknown. |
 | `DASHBOARD_FLOW_QUEUES` | list | *(unset)* | `{WORKFLOW_ID}.pre={queue}`, `{WORKFLOW_ID}.post={queue}` or `{WORKFLOW_ID}.sub={topic}/{subscription}`, comma-separated ([`15-dashboard.md`](15-dashboard.md) §3.4). A flow not named here reads Unknown. |
 | `DASHBOARD_FLOW_CONTAINERS` | list | *(unset)* | `{WORKFLOW_ID}={container app}`, comma-separated ([`15-dashboard.md`](15-dashboard.md) §3.5). A flow with a transformer and no entry cannot read Healthy. |
 | `ALERT_EMAIL_FROM` | string | *(unset)* | |

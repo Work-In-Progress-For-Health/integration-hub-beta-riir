@@ -5,9 +5,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Integration Hub{% endblock %}</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Rubik:wght@400;500;600&display=swap">
 <link rel="stylesheet" href="/static/dashboard.css">
 </head>
 <body>
@@ -22,6 +19,8 @@
   <a href="/alarms/pauses">Pauses</a>
   <a href="/contacts">Contacts</a>
   <a href="/network-test">Network Test</a>
+  {# §2.6.2 -- each page opens the help at its own section. #}
+  <a href="/help{% block help %}{% endblock %}">Help</a>
 </nav>
 <span class="spacer"></span>
 {% block stamp %}{% endblock %}

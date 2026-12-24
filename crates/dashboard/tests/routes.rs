@@ -41,7 +41,7 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 /// Every page and every API route of §2.
-const ROUTES: [&str; 22] = [
+const ROUTES: [&str; 23] = [
     "/",
     "/flows",
     "/exceptions",
@@ -64,6 +64,7 @@ const ROUTES: [&str; 22] = [
     "/contacts",
     "/network-test",
     "/network-test/config",
+    "/help",
     "/api/network-test/list",
     "/api/network-test/sources",
 ];
@@ -210,6 +211,10 @@ impl Observatory for Live {
         self.messages(None).await
     }
 
+    async fn trace_exceptions(&self, _operation_id: &str) -> Vec<Exception> {
+        self.exceptions(1).await
+    }
+
     async fn last_received(
         &self,
         workflow_ids: &[String],
@@ -344,7 +349,10 @@ async fn an_unconfigured_dashboard_says_unknown_rather_than_zero() {
         "{status}"
     );
     assert!(status["kpis"]["total_dlq_messages"].is_null(), "{status}");
-    assert_eq!(status["kpis"]["flows_unknown"], 8);
+    assert_eq!(
+        status["kpis"]["flows_unknown"],
+        status["flows"].as_array().unwrap().len()
+    );
     assert_eq!(status["kpis"]["flows_healthy"], 0);
 
     // And every flow row says so too.
@@ -1249,16 +1257,115 @@ async fn no_page_needs_what_the_content_policy_forbids() {
         ] {
             assert!(!body.contains(handler), "{route} has {handler}");
         }
-        for link in body.split("rel=\"stylesheet\" href=\"").skip(1) {
-            let host = link
-                .split_once("://")
-                .and_then(|(_, rest)| rest.split_once('/'))
-                .map(|(host, _)| host);
-            assert!(
-                host.is_none_or(|host| policy.contains(host)),
-                "{route} loads a style from {host:?}"
-            );
+        // §2.5.2 — nothing is loaded from anywhere else.
+        for link in body.split("<link ").skip(1) {
+            let link = link.split('>').next().unwrap();
+            assert!(link.contains("href=\"/"), "{route}: <link {link}>");
         }
+    }
+    assert!(!policy.contains("://"), "{policy}");
+}
+
+#[tokio::test]
+async fn the_font_is_served_from_here_with_its_licence() {
+    // §2.5.2 (upstream #491).
+    let app = app_with(Unconfigured);
+    let (_, css) = app.get("/static/dashboard.css").await;
+    for path in ["/static/rubik-latin.woff2", "/static/rubik-latin-ext.woff2"] {
+        assert!(css.contains(path), "{path} is not in the stylesheet");
+        let response = answer(&app, "GET", path, &[], "").await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()["content-type"], "font/woff2");
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        assert!(bytes.starts_with(b"wOF2"), "{path} is not a font");
+    }
+    let (_, licence) = app.get("/static/rubik-OFL.txt").await;
+    assert!(licence.contains("SIL Open Font License"), "{licence}");
+}
+
+#[tokio::test]
+async fn a_trace_shows_its_exceptions_masked_like_every_other() {
+    // §2.1.1 (upstream #490) and §1.3.1.
+    let (_, page) = app_with(Live).get("/trace/op-1").await;
+    assert!(page.contains("ValueError"), "{page}");
+    assert!(page.contains("<td>Error</td>"), "severity 3: {page}");
+    assert!(!page.contains("7f3c9a"), "{page}");
+
+    // And the way there.
+    let (_, page) = app_with(Live).get("/exceptions").await;
+    assert!(page.contains(r#"<a href="/trace/op-1">"#), "{page}");
+}
+
+#[tokio::test]
+async fn the_overview_says_what_is_wrong_and_why() {
+    // §3.7, through the page. `Live` puts a dead letter on the first queue.
+    let overview = async |pairs: &[(&str, &str)]| {
+        let config = Config::from_pairs(pairs.iter().copied()).unwrap();
+        let app = App {
+            state: Arc::new(AppState::new(Live, config)),
+        };
+        app.get("/").await.1
+    };
+
+    let page = overview(&[
+        ("DASHBOARD_FLOWS", "wds-to-mpi"),
+        ("DASHBOARD_FLOW_QUEUES", "wds-to-mpi.post=hub-mpi"),
+    ])
+    .await;
+    assert!(page.contains("1 dead-lettered: hub-mpi (1)"), "{page}");
+    assert!(!page.contains("Nothing needs attention"), "{page}");
+
+    // §3.7.4 — nothing found, and not everything seen.
+    let page = overview(&[("DASHBOARD_FLOWS", "wds-to-mpi")]).await;
+    assert!(page.contains("not everything could be seen"), "{page}");
+    assert!(
+        page.contains("WDS → MPI: no queue or subscription is configured"),
+        "{page}"
+    );
+
+    let (_, page) = app_with(Unconfigured).get("/").await;
+    assert!(!page.contains("Nothing needs attention."), "{page}");
+    // §2.2.2 — this one card said 0 exceptions with nobody to ask.
+    let (_, card) = page.split_once("Dead-lettered</div>").unwrap();
+    let (card, _) = card.split_once("Exceptions (1h)").unwrap();
+    assert!(card.contains("Unknown"), "{card}");
+}
+
+#[tokio::test]
+async fn the_help_gives_this_environments_limits_and_every_page_opens_its_part() {
+    // §2.6 (upstream #493).
+    let config = Config::from_pairs([
+        ("QUEUE_WARNING_THRESHOLD", "123"),
+        ("QUEUE_CRITICAL_THRESHOLD", "4567"),
+        ("DLQ_WARNING_THRESHOLD", "8"),
+    ])
+    .unwrap();
+    let app = App {
+        state: Arc::new(AppState::new(Unconfigured, config)),
+    };
+    let (_, help) = app.get("/help").await;
+    for limit in [
+        "123 or more waiting",
+        "4567 or more waiting",
+        "8 or more dead",
+    ] {
+        assert!(help.contains(limit), "{limit}: {help}");
+    }
+
+    for route in ROUTES {
+        let (_, page) = app.get(route).await;
+        let Some(link) = page.split("href=\"/help").nth(1) else {
+            assert!(
+                !page.contains("<!DOCTYPE html>"),
+                "{route} has no help link"
+            );
+            continue;
+        };
+        let section = link.split('"').next().unwrap().trim_start_matches('#');
+        assert!(
+            (section.is_empty() && route == "/help") || help.contains(&format!("id=\"{section}\"")),
+            "{route} opens the help at {section:?}, which is not there"
+        );
     }
 }
 

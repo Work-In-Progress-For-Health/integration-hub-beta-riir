@@ -37,6 +37,16 @@ use crate::status::Status;
 /// The bundled stylesheet.
 const STYLESHEET: &str = include_str!("../static/dashboard.css");
 
+/// Rubik (SIL Open Font License 1.1, `static/rubik-OFL.txt`), served from here
+/// so that no page asks another company's server for anything (§2.5.2).
+const RUBIK_LATIN: &[u8] = include_bytes!("../static/rubik-latin.woff2");
+
+/// The rest of Latin, which holds the circumflexed letters of Welsh (ŵ, ŷ).
+const RUBIK_LATIN_EXT: &[u8] = include_bytes!("../static/rubik-latin-ext.woff2");
+
+/// The licence, which has to travel with the font.
+const RUBIK_LICENCE: &str = include_str!("../static/rubik-OFL.txt");
+
 /// Everything the handlers share.
 pub struct AppState<O, S = crate::alarm::store::Disabled> {
     /// Where the Azure data comes from.
@@ -52,6 +62,8 @@ pub struct AppState<O, S = crate::alarm::store::Disabled> {
     pub contacts_purged_at: std::sync::Mutex<Option<time::OffsetDateTime>>,
     /// When the background evaluation last finished (§5.9.6).
     pub evaluated_at: std::sync::Mutex<Option<time::OffsetDateTime>>,
+    /// Held while a network test's history is read and written back (§10.4.4a).
+    pub network_history: tokio::sync::Mutex<()>,
 }
 
 impl<O: Observatory> AppState<O, crate::alarm::store::Disabled> {
@@ -76,6 +88,7 @@ impl<O: Observatory, S: AlarmStore> AppState<O, S> {
             status: Cached::new(ttl),
             contacts_purged_at: std::sync::Mutex::new(None),
             evaluated_at: std::sync::Mutex::new(None),
+            network_history: tokio::sync::Mutex::const_new(()),
         }
     }
 
@@ -330,6 +343,16 @@ impl<O: Observatory, S: AlarmStore> AppState<O, S> {
             .collect()
     }
 
+    /// One operation's exceptions, as they may be shown (§1.3.1).
+    async fn trace_exceptions(&self, operation_id: &str) -> Vec<crate::observe::Exception> {
+        self.azure
+            .trace_exceptions(operation_id)
+            .await
+            .into_iter()
+            .map(|exception| exception.rendered(self.config.redact))
+            .collect()
+    }
+
     /// The depths of the subscriptions that feed flows (§3.4.5).
     ///
     /// Not asked for when no flow has one: it is a request for each topic.
@@ -369,6 +392,7 @@ pub fn router<O: Observatory, S: AlarmStore>(state: Arc<AppState<O, S>>) -> Rout
         .route("/alarms", get(alarms_page::<O, S>))
         .route("/messages", get(messages_page::<O, S>))
         .route("/trace/{operation_id}", get(trace_page::<O, S>))
+        .route("/help", get(help_page::<O, S>))
         .route("/set-language", post(set_language))
         // §2.2's JSON API.
         .route("/healthz", get(healthz))
@@ -384,6 +408,15 @@ pub fn router<O: Observatory, S: AlarmStore>(state: Arc<AppState<O, S>>) -> Rout
         .merge(crate::pages::contacts::routes::<O, S>())
         .merge(crate::pages::network_test::routes::<O, S>())
         .route("/static/dashboard.css", get(stylesheet))
+        .route(
+            "/static/rubik-latin.woff2",
+            get(|| async { font(RUBIK_LATIN) }),
+        )
+        .route(
+            "/static/rubik-latin-ext.woff2",
+            get(|| async { font(RUBIK_LATIN_EXT) }),
+        )
+        .route("/static/rubik-OFL.txt", get(|| async { RUBIK_LICENCE }))
         .with_state(state)
         // Last, so that both cover every route above. The headers go outside
         // the guard, so that a refusal carries them too.
@@ -403,8 +436,8 @@ fn cross_site_refusal() -> Response {
 
 /// What a page may load (§2.5.1).
 const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; \
-     style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
-     font-src https://fonts.gstatic.com; img-src 'self'; connect-src 'self'; \
+     style-src 'self' 'unsafe-inline'; font-src 'self'; \
+     img-src 'self'; connect-src 'self'; \
      form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 /// Put §2.5.1's headers on a response.
@@ -650,10 +683,47 @@ async fn api_throughput<O: Observatory, S: AlarmStore>(
 #[derive(Template)]
 #[template(path = "overview.html")]
 struct OverviewPage {
+    /// What is wrong, worst first (§3.7).
+    issues: Vec<crate::triage::Issue>,
+    /// What every alarm rule is doing (§3.7.5).
+    alarms: Summary,
+    /// Whether the alarm store could not be read for some alarm (§5.6.3).
+    alarms_failed: bool,
     /// The payload the page renders.
     status: Status,
     /// Whether redaction is on, so the page can say so.
     redacted: bool,
+}
+
+impl OverviewPage {
+    /// How many rules are in alarm, or `None` when that is not known: some were
+    /// not measured or not read, and a smaller number would look like good news
+    /// (§3.7.5).
+    const fn in_alarm(&self) -> Option<usize> {
+        if self.alarms_failed || self.alarms.unknown > 0 {
+            return None;
+        }
+        self.alarms.critical.checked_add(self.alarms.suppressed)
+    }
+
+    /// How many rules are certainly in alarm, when the whole number is not known.
+    const fn at_least_in_alarm(&self) -> Option<usize> {
+        match self.alarms.critical.checked_add(self.alarms.suppressed) {
+            Some(0) | None => None,
+            known => known,
+        }
+    }
+
+    /// The flows with something that could not be seen (§3.7.4).
+    fn unseen(&self) -> Vec<&crate::status::FlowRow> {
+        let flows = self.status.flows.iter();
+        flows.filter(|flow| !flow.unseen.is_empty()).collect()
+    }
+
+    /// Whether everything was seen, so that "nothing is wrong" can be said.
+    fn all_seen(&self) -> bool {
+        self.status.azure_configured && self.unseen().is_empty() && self.in_alarm().is_some()
+    }
 }
 
 /// The flow table (§2.1).
@@ -662,6 +732,18 @@ struct OverviewPage {
 struct FlowsPage {
     /// The payload the page renders.
     status: Status,
+}
+
+/// The help page (§2.6).
+#[derive(Template)]
+#[template(path = "help.html")]
+struct HelpPage {
+    /// This environment's thresholds (§2.6.1).
+    thresholds: crate::config::Thresholds,
+    /// Whether message content is masked here.
+    redacted: bool,
+    /// How old the overview may be, in seconds (§2.2.1).
+    cache_seconds: u64,
 }
 
 /// The exceptions page (§2.1).
@@ -758,6 +840,8 @@ struct TracePage {
     operation_id: String,
     /// Its events, in order.
     messages: Vec<MessageRow>,
+    /// Its exceptions, in order (§2.1.1).
+    exceptions: Vec<crate::observe::Exception>,
     /// Whether Azure could be reached at all.
     configured: bool,
     /// Whether redaction is on.
@@ -952,9 +1036,17 @@ struct AlarmRow {
 async fn overview<O: Observatory, S: AlarmStore>(
     State(state): State<Arc<AppState<O, S>>>,
 ) -> Response {
-    let status = state.status.get_or_refresh(|| state.build_status()).await;
+    let (status, alarms) = tokio::join!(
+        state.status.get_or_refresh(|| state.build_status()),
+        state.evaluate_alarms(now_utc()),
+    );
+    let issues =
+        crate::triage::needs_attention(&status, &alarms.partitions, state.config.thresholds);
 
     page(&OverviewPage {
+        issues,
+        alarms: alarms.summary(),
+        alarms_failed: !alarms.failed.is_empty(),
         status,
         redacted: state.config.redact,
     })
@@ -1062,11 +1154,15 @@ async fn trace_page<O: Observatory, S: AlarmStore>(
     State(state): State<Arc<AppState<O, S>>>,
     Path(operation_id): Path<String>,
 ) -> Response {
-    let events = state.azure.trace(&operation_id).await;
+    let (events, exceptions) = tokio::join!(
+        state.azure.trace(&operation_id),
+        state.trace_exceptions(&operation_id),
+    );
     let redact = state.config.redact;
 
     page(&TracePage {
         operation_id,
+        exceptions,
         messages: events
             .iter()
             .map(|event| MessageRow::from(event, redact))
@@ -1197,6 +1293,29 @@ async fn alarms_page<O: Observatory, S: AlarmStore>(
         email: state.config.alert_email.describe(),
         email_missing: state.config.alert_email.missing().to_vec(),
     })
+}
+
+/// Handler: the help page (§2.6).
+async fn help_page<O: Observatory, S: AlarmStore>(
+    State(state): State<Arc<AppState<O, S>>>,
+) -> Response {
+    page(&HelpPage {
+        thresholds: state.config.thresholds,
+        redacted: state.config.redact,
+        cache_seconds: state.config.api_cache_ttl.as_secs(),
+    })
+}
+
+/// A font file. It never changes under its name, so a browser may keep it.
+fn font(bytes: &'static [u8]) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "font/woff2"),
+            (header::CACHE_CONTROL, "public, max-age=604800"),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
 /// Handler: the stylesheet.

@@ -470,13 +470,14 @@ const LOCAL_READERS: &[(&str, &[&str])] = &[
 ];
 
 /// The crates a `local/` path selects. Anything not in [`LOCAL_READERS`] is
-/// Compose configuration (an `.env` file, the stack itself), which only the
-/// end-to-end crate exercises.
+/// Compose configuration (an `.env` file, the stack itself), which the
+/// end-to-end crate exercises. The dashboard also reads the `.env` files: its
+/// flows have to be the workflows they name (`spec/15-dashboard.md` §3.1.2).
 fn local_readers(path: &str) -> &'static [&'static str] {
     LOCAL_READERS
         .iter()
         .find(|(prefix, _)| path.starts_with(prefix))
-        .map_or(&["ihb-e2e"], |(_, crates)| crates)
+        .map_or(&["dashboard", "ihb-e2e"], |(_, crates)| crates)
 }
 
 /// Normalize leading `./` and backslashes on a repository-relative path.
@@ -727,7 +728,7 @@ mod tests {
             let impact = classify_paths(&[path.to_string()], &graph);
             assert_eq!(
                 impact.rust_scope,
-                Scope::Packages(vec!["ihb-e2e".into()]),
+                Scope::Packages(vec!["dashboard".into(), "ihb-e2e".into()]),
                 "{path}"
             );
         }

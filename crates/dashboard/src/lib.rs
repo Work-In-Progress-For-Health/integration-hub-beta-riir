@@ -76,4 +76,5 @@ pub mod pages;
 pub mod period;
 pub mod status;
 pub mod topics;
+pub mod triage;
 pub mod web;

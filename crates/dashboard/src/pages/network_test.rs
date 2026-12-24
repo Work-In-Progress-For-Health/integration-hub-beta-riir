@@ -63,6 +63,7 @@ const CONFIG_SCRIPT: &str = include_str!("../../static/network-test-config.js");
 fn source_failure(error: &SourceError) -> Response {
     let status = match error {
         SourceError::Invalid(_) => StatusCode::BAD_REQUEST,
+        SourceError::NotFound => StatusCode::NOT_FOUND,
         SourceError::Persistence(_) => StatusCode::SERVICE_UNAVAILABLE,
     };
     error_json(status, error.message())
@@ -163,7 +164,12 @@ async fn api_run<O: Observatory, S: AlarmStore>(
 
     // The test has run whatever Cosmos is doing: a failure to keep the
     // result is a warning on it, not a failed test (§10.4.4).
-    if let Err(error) = network_test::save_sample(&state.alarms, &result).await {
+    let saved = {
+        // §10.4.4a — read, append, write: two at once would lose one.
+        let _turn = state.network_history.lock().await;
+        network_test::save_sample(&state.alarms, &result).await
+    };
+    if let Err(error) = saved {
         tracing::warn!(%error, "network test history could not be saved");
         result.history_warning = Some(
             "Result could not be saved to history — the history store is unreachable.".to_string(),
@@ -223,7 +229,12 @@ async fn api_history_delete<O: Observatory, S: AlarmStore>(
         Ok(t) => t,
         Err(r) => return *r,
     };
-    match network_test::delete_history(&state.alarms, &host, port).await {
+    let deleted = {
+        // §10.4.4a — or a test that is being saved puts the history back.
+        let _turn = state.network_history.lock().await;
+        network_test::delete_history(&state.alarms, &host, port).await
+    };
+    match deleted {
         Ok(()) => {
             Json(serde_json::json!({"deleted": true, "host": host, "port": port})).into_response()
         }

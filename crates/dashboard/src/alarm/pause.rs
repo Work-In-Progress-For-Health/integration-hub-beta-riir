@@ -807,6 +807,16 @@ fn resolve_end(
                     "End time must be after the start time.",
                 ));
             }
+            // §10.2.7a — the limit a duration has, so that a mistyped year does
+            // not silence an alarm for good.
+            if start
+                .checked_add(Duration::minutes(MAX_DURATION_MINUTES))
+                .is_some_and(|latest| end > latest)
+            {
+                return Err(PauseError::invalid(
+                    "End time must be within 365 days of the start time.",
+                ));
+            }
             Ok(Some(end))
         }
         "duration" => {
@@ -1466,6 +1476,27 @@ mod tests {
             Some(datetime!(2026-09-30 12:00 UTC)),
             "UK time is BST"
         );
+    }
+
+    #[test]
+    fn until_is_limited_as_a_duration_is() {
+        // §10.2.7a (upstream #490). `NOW` is 2026-09-30 10:00 UTC.
+        let until = |end: &str| {
+            build(
+                &request(serde_json::json!({"end_mode": "until", "end": end})),
+                &known(),
+                NOW,
+            )
+        };
+        let latest = NOW + Duration::minutes(MAX_DURATION_MINUTES);
+        let at = |t: OffsetDateTime| {
+            t.format(&time::format_description::well_known::Rfc3339)
+                .unwrap()
+        };
+
+        assert!(until(&at(latest)).is_ok());
+        let error = until(&at(latest + Duration::minutes(1))).unwrap_err();
+        assert!(error.message().contains("within 365 days"), "{error}");
     }
 
     #[test]

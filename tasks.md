@@ -1468,8 +1468,12 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       settings (`#523`) and the PROMs bundles (`#512`, `#514` to `#517`,
       `#532` to `#534`), topic ingress for `soap-sender` (`#531`) and
       `rest-sender` with its CDR profile (`#503`), core reference through the
-      lookup service (`#518`, `#530`) and the `wds-to-cdr` Compose profile. Next:
-      the dashboard (`#490` to `#493`, `#521`, `#522`, `#524`, `#526`, and WDS →
-      CDR on it), then the developer tools.
+      lookup service (`#518`, `#530`) and the `wds-to-cdr` Compose profile, and
+      the dashboard (`#490` to `#493`, `#521`, `#522`, `#524`, `#526`, with
+      every flow on it). Next: the developer tools (`#489`, `#497`, `#509`,
+      `#511`, `#528`).
+- [ ] **W14** Dashboard: an exception or retry query that fails shows as none
+      ([`spec/15`](spec/15-dashboard.md) §10.8.3). `buswatch` still loads its font
+      from Google (§2.5.2 there is the dashboard's rule).
 - [ ] **W11** Hub team or PHW: do live PHW control ids end with the patient's NHS
       number, as the test messages do? Not confirmed (spec/04 §2.13).

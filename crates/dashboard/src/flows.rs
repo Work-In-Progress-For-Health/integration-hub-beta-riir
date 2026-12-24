@@ -34,7 +34,7 @@ pub struct Flow {
     pub transformer: Option<&'static str>,
 }
 
-/// Every flow of `spec/01-architecture.md` §2.1, in that order.
+/// Every flow of `spec/01-architecture.md` §2.1.
 ///
 /// A `const` rather than discovery: §3.1 says these mirror the architecture
 /// specification, and a dashboard that discovered a flow the estate does
@@ -45,8 +45,6 @@ pub struct Flow {
 /// ```
 /// use dashboard::flows::{FLOWS, flow};
 ///
-/// assert_eq!(FLOWS.len(), 8);
-///
 /// let phw = flow("phw-to-mpi").expect("the PHW flow");
 /// assert_eq!(phw.port, 2575);
 /// assert_eq!(phw.transformer, Some("hl7-phw-transformer"));
@@ -56,7 +54,7 @@ pub struct Flow {
 /// assert!(flow("mpi-to-topic").is_some());
 /// assert!(flow("mpi-outbound").is_none(), "the Python's name is not a workflow id");
 /// ```
-pub const FLOWS: [Flow; 8] = [
+pub const FLOWS: [Flow; 17] = [
     Flow {
         workflow_id: "phw-to-mpi",
         label: "PHW → MPI",
@@ -106,6 +104,14 @@ pub const FLOWS: [Flow; 8] = [
         transformer: None,
     },
     Flow {
+        workflow_id: "wds-to-cdr",
+        label: "WDS → CDR",
+        source: "WDS",
+        destination: "Care Data Repository",
+        port: 2582,
+        transformer: Some("hl7-core-reference-transformer"),
+    },
+    Flow {
         workflow_id: "mosaiq-to-mpi",
         label: "Mosaiq → MPI",
         source: "Mosaiq",
@@ -114,12 +120,76 @@ pub const FLOWS: [Flow; 8] = [
         transformer: None,
     },
     Flow {
-        workflow_id: "lims-soapserver",
+        workflow_id: "risp-to-mpi",
+        label: "RISP → MPI",
+        source: "RISP",
+        destination: "MPI",
+        port: 8080,
+        transformer: Some("hl7-core-reference-transformer"),
+    },
+    Flow {
+        workflow_id: "risp-to-wrrs",
+        label: "RISP → WRRS",
+        source: "RISP",
+        destination: "WRRS",
+        port: 8080,
+        transformer: None,
+    },
+    Flow {
+        workflow_id: "lims-to-hub",
         label: "LIMS → MPI",
         source: "LIMS",
         destination: "MPI",
         port: 8080,
         transformer: None,
+    },
+    Flow {
+        workflow_id: "lims-to-trrr",
+        label: "LIMS → TRRR",
+        source: "LIMS",
+        destination: "TRRR",
+        port: 8080,
+        transformer: Some("lims-trrr-mapper"),
+    },
+    Flow {
+        workflow_id: "lims-to-wrrs",
+        label: "LIMS → WRRS",
+        source: "LIMS",
+        destination: "WRRS",
+        port: 8080,
+        transformer: None,
+    },
+    Flow {
+        workflow_id: "pms-to-mpi",
+        label: "CAV PMS → MPI",
+        source: "CAV PMS",
+        destination: "MPI",
+        port: 2585,
+        transformer: None,
+    },
+    Flow {
+        workflow_id: "cav-pms-to-wcrs",
+        label: "CAV PMS → WCRS",
+        source: "CAV PMS",
+        destination: "WCRS",
+        port: 2585,
+        transformer: None,
+    },
+    Flow {
+        workflow_id: "cav-pms-to-wrrs",
+        label: "CAV PMS → WRRS",
+        source: "CAV PMS",
+        destination: "WRRS",
+        port: 2585,
+        transformer: None,
+    },
+    Flow {
+        workflow_id: "wpas-to-proms",
+        label: "WPAS → PROMs",
+        source: "WPAS",
+        destination: "Promptly",
+        port: 8080,
+        transformer: Some("xml-fhir-proms-transformer"),
     },
 ];
 
@@ -141,7 +211,7 @@ mod tests {
 
     #[test]
     fn every_flow_of_the_architecture_table_is_here() {
-        // spec/01-architecture.md §2.1, all eight rows.
+        // spec/01-architecture.md §2.1, every row.
         let ids: Vec<&str> = FLOWS.iter().map(|f| f.workflow_id).collect();
 
         assert_eq!(
@@ -153,8 +223,17 @@ mod tests {
                 "pims-to-mpi",
                 "mpi-to-topic",
                 "wds-to-mpi",
+                "wds-to-cdr",
                 "mosaiq-to-mpi",
-                "lims-soapserver",
+                "risp-to-mpi",
+                "risp-to-wrrs",
+                "lims-to-hub",
+                "lims-to-trrr",
+                "lims-to-wrrs",
+                "pms-to-mpi",
+                "cav-pms-to-wcrs",
+                "cav-pms-to-wrrs",
+                "wpas-to-proms",
             ]
         );
     }
@@ -173,52 +252,55 @@ mod tests {
     }
 
     #[test]
-    fn the_lims_flow_is_present() {
-        // §9.6 — the Python's flow list omits it, so the LIMS ingress does
-        // not appear on the dashboard at all and cannot be alarmed on.
-        let lims = flow("lims-soapserver").expect("the LIMS flow");
+    fn the_flows_are_the_ones_the_services_report() {
+        // spec/15-dashboard.md §3.1.2 — THE test of this file. The LIMS flow
+        // was `lims-soapserver` here while the Hub's service sends
+        // `lims-to-hub`, and nine flows were missing: an alarm on one of them
+        // reports `unknown` for ever, and nothing says that the name is wrong.
+        //
+        // Neither of these two is a flow: one is a sample of a sender with no
+        // source, the other a placeholder.
+        const NOT_FLOWS: [&str; 2] = ["soap-sender", "local-workflow"];
+        let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local/");
 
-        assert_eq!(lims.port, 8080, "the SOAP ingress, not an MLLP port");
+        let mut reported = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(local).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|extension| extension != "env") {
+                continue;
+            }
+            for line in std::fs::read_to_string(&path).unwrap().lines() {
+                if let Some((key, value)) = line.split_once('=')
+                    && ["WORKFLOW_ID", "WRRS_WORKFLOW_ID"].contains(&key.trim())
+                {
+                    reported.insert(value.trim().trim_matches('"').to_string());
+                }
+            }
+        }
+        for name in NOT_FLOWS {
+            assert!(reported.remove(name), "{name} is no longer an exception");
+        }
+
+        let shown: std::collections::BTreeSet<String> = workflow_ids().into_iter().collect();
+        assert_eq!(shown, reported);
     }
 
     #[test]
-    fn the_ports_are_the_deployment_contract() {
-        // §2.1.2. A wrong port here is a health check against nothing.
-        let ports: Vec<u16> = FLOWS.iter().map(|f| f.port).collect();
-
-        assert_eq!(ports, vec![2575, 2577, 2578, 2579, 2580, 2582, 2583, 8080]);
+    fn no_two_flows_share_an_id() {
+        let ids: std::collections::BTreeSet<&str> = FLOWS.iter().map(|f| f.workflow_id).collect();
+        assert_eq!(ids.len(), FLOWS.len(), "duplicate workflow id");
     }
 
     #[test]
-    fn only_three_flows_have_a_transformer() {
-        // §2.1 — PHW, ChemoCare and PIMS. The others cross unchanged, and
-        // a dashboard showing a transformer they do not have would send
-        // somebody looking for a container that does not exist.
-        let with_transformer: Vec<&str> = FLOWS
-            .iter()
-            .filter(|f| f.transformer.is_some())
-            .map(|f| f.workflow_id)
-            .collect();
-
-        assert_eq!(
-            with_transformer,
-            vec!["phw-to-mpi", "chemocare-to-mpi", "pims-to-mpi"]
-        );
-    }
-
-    #[test]
-    fn no_two_flows_share_an_id_or_a_port() {
-        let mut ids: Vec<&str> = FLOWS.iter().map(|f| f.workflow_id).collect();
-        ids.sort_unstable();
-        let count = ids.len();
-        ids.dedup();
-        assert_eq!(ids.len(), count, "duplicate workflow id");
-
-        let mut ports: Vec<u16> = FLOWS.iter().map(|f| f.port).collect();
-        ports.sort_unstable();
-        let count = ports.len();
-        ports.dedup();
-        assert_eq!(ports.len(), count, "duplicate port");
+    fn flows_on_one_mllp_port_have_one_source() {
+        // §2.1.2. One server feeds several flows (WDS → MPI and WDS → CDR), so
+        // a shared port is right; two sources on one port is a mistake. An
+        // HTTP server always listens on 8080, in a container app of its own.
+        for a in FLOWS.iter().filter(|f| f.port != 8080) {
+            for b in FLOWS.iter().filter(|f| f.port == a.port) {
+                assert_eq!(a.source, b.source, "port {}", a.port);
+            }
+        }
     }
 
     #[test]

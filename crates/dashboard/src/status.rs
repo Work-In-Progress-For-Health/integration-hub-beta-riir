@@ -21,7 +21,7 @@
 
 use crate::config::Thresholds;
 use crate::flow_queues::FlowQueues;
-use crate::flows::{FLOWS, Flow};
+use crate::flows::Flow;
 use crate::health::{ContainerState, Health, QueueDepths};
 use crate::observe::{Container, Exception, RetryDelay};
 
@@ -68,6 +68,12 @@ pub struct FlowRow {
     /// Present when there are none, because the script reduces over it, and an
     /// absent array and an empty one are the same to `|| []` only by luck.
     pub subscriptions: Vec<FlowQueue>,
+    /// The flow's container apps that are not running (§3.7), for the page.
+    #[serde(skip)]
+    pub stopped: Vec<String>,
+    /// What could not be seen, in words (§3.7.4), for the page.
+    #[serde(skip)]
+    pub unseen: Vec<String>,
 }
 
 /// One of a flow's two queues, in the shape `dashboard.js` expects
@@ -234,7 +240,7 @@ const RECENT_EXCEPTIONS: usize = 5;
 /// assert_eq!(status.system_health, Health::Unknown);
 /// assert!(!status.azure_configured);
 /// assert_eq!(status.kpis.total_active_messages, None, "not zero");
-/// assert_eq!(status.kpis.flows_unknown, 8);
+/// assert_eq!(status.kpis.flows_unknown, status.flows.len());
 /// ```
 #[must_use]
 // The things the page is made of; a struct would name them twice.
@@ -250,7 +256,8 @@ pub fn build(
     azure_configured: bool,
     refreshed_at: String,
 ) -> Status {
-    let rows: Vec<FlowRow> = FLOWS
+    let rows: Vec<FlowRow> = queues
+        .flows()
         .iter()
         .map(|flow| flow_row(flow, depths, subscriptions, queues, containers, thresholds))
         .collect();
@@ -329,6 +336,34 @@ fn count_of(rows: &[FlowRow], health: Health) -> usize {
     rows.iter().filter(|row| row.health == health).count()
 }
 
+/// What keeps a flow from being called healthy, in words (§3.7.4).
+fn not_seen<'a>(
+    queues: impl Iterator<Item = (&'a String, QueueDepths)>,
+    apps: &[(&String, ContainerState)],
+    uncontained: bool,
+) -> Vec<String> {
+    let mut unseen: Vec<String> = Vec::new();
+    let mut any = false;
+    for (name, depths) in queues {
+        any = true;
+        if depths.active.is_none() || depths.dead_letter.is_none() {
+            unseen.push(format!("{name} could not be read"));
+        }
+    }
+    if !any {
+        unseen.push("no queue or subscription is configured".to_string());
+    }
+    if uncontained {
+        unseen.push("no container app is configured for its transformer".to_string());
+    }
+    for (name, state) in apps {
+        if *state == ContainerState::Unknown {
+            unseen.push(format!("{name} was not reported"));
+        }
+    }
+    unseen
+}
+
 /// One flow's row.
 fn flow_row(
     flow: &'static Flow,
@@ -375,19 +410,35 @@ fn flow_row(
 
     // §3.5 — by whole name too. A transformer nobody configured a container for
     // is one whose state is not known.
-    let mut states: Vec<ContainerState> = queues
+    let apps: Vec<(&String, ContainerState)> = queues
         .containers_of(flow.workflow_id)
         .iter()
         .map(|name| {
-            containers
+            let state = containers
                 .iter()
                 .find(|container| container.name == *name)
-                .map_or(ContainerState::Unknown, |container| container.state)
+                .map_or(ContainerState::Unknown, |container| container.state);
+            (name, state)
         })
         .collect();
-    if states.is_empty() && flow.transformer.is_some() {
+    let mut states: Vec<ContainerState> = apps.iter().map(|(_, state)| *state).collect();
+    let uncontained = states.is_empty() && flow.transformer.is_some();
+    if uncontained {
         states.push(ContainerState::Unknown);
     }
+    // §3.3a — what was read can condemn a flow; it cannot clear one. Without
+    // this, one unreadable queue hid the dead letters on the flow's other one.
+    let read = QueueDepths {
+        active: total(mine.iter().filter_map(|d| d.active).map(Some)),
+        dead_letter: total(mine.iter().filter_map(|d| d.dead_letter).map(Some)),
+    };
+    let health = match crate::health::assess(combined, &states, thresholds) {
+        Health::Unknown => match crate::health::assess(read, &states, thresholds) {
+            tripped @ (Health::Critical | Health::Warning) => tripped,
+            Health::Unknown | Health::Healthy => Health::Unknown,
+        },
+        decided => decided,
+    };
 
     // §2.3.1a — `dashboard.js` reads a queue *pair*, not a combined total.
     let side = |name: &Option<String>| {
@@ -398,6 +449,13 @@ fn flow_row(
     let pre_queue = side(&pair.pre);
     let post_queue = side(&pair.post);
 
+    let read_from = [&pair.pre, &pair.post]
+        .into_iter()
+        .flatten()
+        .map(|name| (name, depths_of(name)))
+        .chain(fed_by.iter().map(|(name, depths)| (*name, *depths)));
+    let unseen = not_seen(read_from, &apps, uncontained);
+
     FlowRow {
         id: flow.workflow_id,
         label: flow.label,
@@ -405,7 +463,13 @@ fn flow_row(
         destination: flow.destination,
         source_port: flow.port,
         transformer: flow.transformer,
-        health: crate::health::assess(combined, &states, thresholds),
+        health,
+        stopped: apps
+            .iter()
+            .filter(|(_, state)| *state == ContainerState::NotRunning)
+            .map(|(name, _)| (*name).clone())
+            .collect(),
+        unseen,
         pre_queue,
         post_queue,
         subscriptions: fed_by
@@ -422,6 +486,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+    use crate::flows::FLOWS;
 
     const NOW: &str = "2026-08-21T09:15:00Z";
 
@@ -529,29 +594,67 @@ mod tests {
     fn the_system_health_is_the_worst_flow() {
         // §3.2, rolled up: critical beats warning beats unknown beats
         // healthy, which is the order an operator triages in.
-        let one_critical = depths(&[
-            ("local-phw-to-mpi-ingress", QueueDepths::known(0, 5)),
-            ("local-pims-to-mpi-ingress", QueueDepths::known(0, 0)),
-            ("local-paris-to-mpi-ingress", QueueDepths::known(0, 0)),
-            ("local-chemocare-to-mpi-ingress", QueueDepths::known(0, 0)),
-            ("local-mpi-to-topic-ingress", QueueDepths::known(0, 0)),
-            ("local-wds-to-mpi-ingress", QueueDepths::known(0, 0)),
-            ("local-mosaiq-to-mpi-ingress", QueueDepths::known(0, 0)),
-            ("local-lims-soapserver-ingress", QueueDepths::known(0, 0)),
-        ]);
+        let one_critical: BTreeMap<String, QueueDepths> = FLOWS
+            .iter()
+            .map(|f| {
+                let dead = if f.workflow_id == "phw-to-mpi" { 5 } else { 0 };
+                (
+                    format!("local-{}-ingress", f.workflow_id),
+                    QueueDepths::known(0, dead),
+                )
+            })
+            .collect();
 
         let status = built(&one_critical, &[], true);
 
         assert_eq!(status.system_health, Health::Critical);
         assert_eq!(status.kpis.flows_critical, 1, "PHW, on its dead-letters");
 
-        // Five healthy and two unknown, not seven healthy: ChemoCare and
-        // PIMS have transformers (`flows` §2.1) and no container was
-        // reported for either, so §3.2's container row cannot be decided.
-        // PHW has a transformer too, but its dead-letters make it Critical
-        // whatever the container is doing.
-        assert_eq!(status.kpis.flows_healthy, 5);
-        assert_eq!(status.kpis.flows_unknown, 2);
+        // A flow with a transformer is unknown, not healthy: no container was
+        // reported for it, so §3.2's container row cannot be decided. PHW has
+        // one too, but its dead-letters make it Critical whatever the
+        // container is doing.
+        let transformed = FLOWS.iter().filter(|f| f.transformer.is_some()).count();
+        assert_eq!(status.kpis.flows_unknown, transformed - 1);
+        assert_eq!(status.kpis.flows_healthy, FLOWS.len() - transformed);
+    }
+
+    #[test]
+    fn an_unreadable_queue_does_not_hide_the_dead_letters_on_the_other() {
+        // §3.3a. The two were added up first, so a flow with 5 dead letters
+        // and one queue that did not answer read Unknown.
+        let queues = FlowQueues::parse(["phw-to-mpi.pre=a", "phw-to-mpi.post=b"]).unwrap();
+        let health_with = |read: QueueDepths| {
+            let status = built_with(&queues, &depths(&[("a", read)]), &[], true);
+            let phw = status.flows.into_iter().find(|f| f.id == "phw-to-mpi");
+            phw.unwrap()
+        };
+
+        let phw = health_with(QueueDepths::known(0, 5));
+        assert_eq!(phw.health, Health::Critical);
+        assert_eq!(phw.dlq, None, "the total is still not known");
+        assert!(phw.unseen.contains(&"b could not be read".to_string()));
+
+        assert_eq!(
+            health_with(QueueDepths::known(12, 0)).health,
+            Health::Warning
+        );
+        // And what was read never clears it.
+        assert_eq!(
+            health_with(QueueDepths::known(0, 0)).health,
+            Health::Unknown
+        );
+    }
+
+    #[test]
+    fn only_the_flows_this_environment_runs_are_shown() {
+        // §3.6.
+        let queues = FlowQueues::default().showing(["wds-to-cdr"]).unwrap();
+        let status = built_with(&queues, &BTreeMap::new(), &[], true);
+
+        assert_eq!(status.flows.len(), 1);
+        assert_eq!(status.flows[0].id, "wds-to-cdr");
+        assert_eq!(status.kpis.flows_unknown, 1);
     }
 
     #[test]

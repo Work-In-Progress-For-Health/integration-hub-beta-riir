@@ -667,7 +667,7 @@ as no rows.
 Unknown, and so does a partial Log Analytics answer or an unusable threshold.
 Exception text is masked. There is no lease yet.
 
-**What is being decided.** The queue map for each environment, and that only
+**What is being decided.** The list of flows (`DASHBOARD_FLOWS`) and the queue map for each environment, and that only
 **one** replica has `ALARM_BACKGROUND_EVAL_ENABLED` on until the lease is
 written.
 

@@ -52,6 +52,48 @@ pub struct Exception {
 }
 
 impl Exception {
+    /// Application Insights' `SeverityLevel` in words (§2.1.2).
+    ///
+    /// Upstream had the scale upside down until #490, so its critical
+    /// exceptions were the grey ones.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dashboard::observe::Exception;
+    ///
+    /// let mut exception = Exception {
+    ///     timestamp: String::new(),
+    ///     kind: String::new(),
+    ///     outer_message: String::new(),
+    ///     severity_level: Some(4),
+    ///     app_name: String::new(),
+    ///     operation_id: String::new(),
+    /// };
+    /// assert_eq!(exception.severity(), "Critical");
+    ///
+    /// exception.severity_level = Some(9);
+    /// assert_eq!(exception.severity(), "Unknown");
+    /// ```
+    #[must_use]
+    pub const fn severity(&self) -> &'static str {
+        match self.severity_level {
+            Some(4) => "Critical",
+            Some(3) => "Error",
+            Some(2) => "Warning",
+            Some(1) => "Information",
+            Some(0) => "Verbose",
+            _ => "Unknown",
+        }
+    }
+
+    /// Whether there is a trace to open. An exception raised outside any
+    /// operation has an empty id, or one that is all zeroes.
+    #[must_use]
+    pub fn has_trace(&self) -> bool {
+        self.operation_id.chars().any(|c| c != '0')
+    }
+
     /// The exception as it may be shown (§1.3.1).
     ///
     /// Masked whole when redaction is on: the message is free text that can
@@ -288,6 +330,13 @@ pub trait Observatory: Send + Sync + 'static {
 
     /// Every event sharing one operation id — a distributed trace (§2.1).
     fn trace(&self, operation_id: &str) -> impl Future<Output = Vec<MessageEvent>> + Send;
+
+    /// The exceptions sharing one operation id, oldest first (§2.1.1).
+    ///
+    /// The default is none, which is right for an observatory that cannot ask.
+    fn trace_exceptions(&self, _operation_id: &str) -> impl Future<Output = Vec<Exception>> + Send {
+        async { Vec::new() }
+    }
 
     /// The most recent `MESSAGE_RECEIVED` per workflow (§4.3.1, Alarm 1).
     ///

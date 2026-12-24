@@ -1,0 +1,179 @@
+{# The help page of `spec/15-dashboard.md` §2.6. #}
+{% extends "base.html" %}
+
+{% block title %}Integration Hub — help{% endblock %}
+
+{% block content %}
+<div class="help">
+
+<section class="panel" id="states">
+  <h2>What the colours mean</h2>
+  <div class="body">
+    <p>These limits are the ones this environment uses.</p>
+    <table>
+      <thead><tr><th>State</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><span class="state critical">Critical</span></td>
+          <td>
+            Act now: {{ thresholds.dlq_warning }} or more dead-lettered,
+            {{ thresholds.queue_critical }} or more waiting, or a container app is not running.
+          </td>
+        </tr>
+        <tr>
+          <td><span class="state warning">Warning</span></td>
+          <td>{{ thresholds.queue_warning }} or more waiting. Watch whether it goes up.</td>
+        </tr>
+        <tr>
+          <td><span class="state unknown">Unknown</span></td>
+          <td>
+            The dashboard could not see. This is <strong>not</strong> zero and not healthy: look
+            another way, for example in the Azure portal.
+          </td>
+        </tr>
+        <tr>
+          <td><span class="state healthy">Healthy</span></td>
+          <td>Everything was read, and none of the above is true.</td>
+        </tr>
+      </tbody>
+    </table>
+    <p>
+      A message is <strong>dead-lettered</strong> when the Hub has stopped trying to deliver it.
+      It stays there until somebody deals with it.
+    </p>
+  </div>
+</section>
+
+<section class="panel" id="overview">
+  <h2>Overview</h2>
+  <div class="body">
+    <p>
+      <strong>Needs attention</strong> lists each flow in trouble, the worst first, with the
+      reasons: dead-lettered or waiting messages and where they are, a stopped container app, a
+      rule in alarm, or a sender waiting more than a minute between attempts.
+    </p>
+    <p>
+      If a queue, a container app or an alarm rule could not be read, the page says so. It says
+      &ldquo;Nothing needs attention&rdquo; only when all of them were read.
+    </p>
+    <p>
+      Queue depths, exceptions and retries can be up to {{ cache_seconds }} seconds old. The page does not
+      refresh itself: reload it.
+    </p>
+  </div>
+</section>
+
+<section class="panel" id="flows">
+  <h2>Flows</h2>
+  <div class="body">
+    <p>
+      One panel for each flow. Two flows from one system are judged separately, so one can be
+      critical while the other is healthy.
+    </p>
+    <p>
+      The workflow ID is the name that the services, the alarms and the logs use. Quote it when you
+      report a problem.
+    </p>
+  </div>
+</section>
+
+<section class="panel" id="service-bus">
+  <h2>Service Bus</h2>
+  <div class="body">
+    <p>Every queue the flows use, and every topic with its subscriptions.</p>
+    <p>
+      If the number waiting keeps going up, the service that reads that queue has stopped or cannot
+      keep up. If it goes up and down, that is normal traffic.
+    </p>
+  </div>
+</section>
+
+<section class="panel" id="exceptions">
+  <h2>Exceptions</h2>
+  <div class="body">
+    <p>
+      Errors the services recorded in the last 24 hours. The severities are Critical, Error, Warning,
+      Information and Verbose, from the worst.
+    </p>
+    <p>The trace link shows everything that happened to the same message.</p>
+  </div>
+</section>
+
+<section class="panel" id="messages">
+  <h2>Messages and traces</h2>
+  <div class="body">
+    <p>
+      <a href="/messages">Messages</a> shows today&rsquo;s events, the newest first. A trace shows one
+      operation&rsquo;s events and exceptions from the last seven days.
+    </p>
+    <p>
+      {% if redacted %}Patient details are masked here, and so are the texts of
+      exceptions.{% else %}<strong>Patient details are shown here</strong>, because this environment has
+      turned masking off. Do not copy them into a ticket.{% endif %}
+    </p>
+  </div>
+</section>
+
+<section class="panel" id="alarms">
+  <h2>Alarms and pauses</h2>
+  <div class="body">
+    <dl>
+      <dt>Alarm 1: nothing received</dt>
+      <dd>No message has arrived for a flow for longer than its limit.</dd>
+      <dt>Alarm 2: nothing sent</dt>
+      <dd>No message has been sent for a flow for longer than its limit.</dd>
+      <dt>Alarm 3: failures</dt>
+      <dd>Too many messages have failed in the rule&rsquo;s time window.</dd>
+    </dl>
+    <p>
+      <strong>Suppressed</strong> means the rule is still in alarm and was raised a short time ago,
+      so no new e-mail goes yet. <strong>Paused</strong> means that somebody turned it off for a time, for example for
+      maintenance. A pause can last up to 365 days, or until somebody cancels it.
+    </p>
+  </div>
+</section>
+
+<section class="panel" id="contacts">
+  <h2>Contacts</h2>
+  <div class="body">
+    <p>Who to call about a flow. Check here before you escalate to another organisation.</p>
+  </div>
+</section>
+
+<section class="panel" id="network-test">
+  <h2>Network Test</h2>
+  <div class="body">
+    <p>
+      Tests whether the Hub&rsquo;s network can open a connection to a host and port. Success means
+      that something accepted the connection. It does not mean that the application behind it works.
+    </p>
+  </div>
+</section>
+
+<section class="panel" id="first-steps">
+  <h2>When a flow is critical</h2>
+  <div class="body">
+    <ol>
+      <li>Read the reason on the overview.</li>
+      <li>
+        <strong>Messages waiting:</strong> the service that reads that queue is stopped, or the system it
+        sends to is not answering. Test the connection on the Network Test page.
+      </li>
+      <li>
+        <strong>Dead-lettered messages:</strong> look at Exceptions for the same time, and open the
+        trace. Do not delete the messages: they were not delivered.
+      </li>
+      <li>
+        <strong>Nothing received:</strong> the fault is often at the source. Call the contact for the
+        flow.
+      </li>
+      <li>
+        <strong>Unknown:</strong> check that the dashboard can reach Azure before you decide that the
+        flow has a problem.
+      </li>
+    </ol>
+  </div>
+</section>
+
+</div>
+{% endblock %}

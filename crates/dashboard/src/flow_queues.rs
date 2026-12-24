@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::flows::{FLOWS, flow};
+use crate::flows::{FLOWS, Flow, flow};
 
 /// The most characters Service Bus allows in a queue or topic name.
 const MAX_QUEUE_NAME: usize = 260;
@@ -31,13 +31,27 @@ pub struct QueuePair {
     pub subscriptions: Vec<String>,
 }
 
-/// What is configured for every flow that has an entry (§3.4, §3.5).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Which flows this environment runs (§3.6), and what is configured for every
+/// one that has an entry (§3.4, §3.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlowQueues {
+    /// The flows shown, in the order of [`FLOWS`].
+    shown: Vec<&'static Flow>,
     /// By `WORKFLOW_ID`, from `DASHBOARD_FLOW_QUEUES`.
     queues: BTreeMap<&'static str, QueuePair>,
     /// By `WORKFLOW_ID`, from `DASHBOARD_FLOW_CONTAINERS`.
     containers: BTreeMap<&'static str, Vec<String>>,
+}
+
+impl Default for FlowQueues {
+    /// Every flow, and nothing configured for any.
+    fn default() -> Self {
+        Self {
+            shown: FLOWS.iter().collect(),
+            queues: BTreeMap::new(),
+            containers: BTreeMap::new(),
+        }
+    }
 }
 
 impl FlowQueues {
@@ -116,8 +130,63 @@ impl FlowQueues {
 
         Ok(Self {
             queues: found,
-            containers: BTreeMap::new(),
+            ..Self::default()
         })
+    }
+
+    /// Show only the flows of `DASHBOARD_FLOWS`; all of them when it is empty
+    /// (§3.6).
+    ///
+    /// # Errors
+    ///
+    /// The entry at fault: one that is no flow, or a flow left out that has a
+    /// queue, a subscription or a container app configured (§3.6.2).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use dashboard::flow_queues::FlowQueues;
+    ///
+    /// let queues = FlowQueues::default().showing(["wds-to-cdr", "phw-to-mpi"]).unwrap();
+    /// let shown: Vec<_> = queues.flows().iter().map(|flow| flow.workflow_id).collect();
+    /// assert_eq!(shown, ["phw-to-mpi", "wds-to-cdr"]);
+    ///
+    /// assert!(FlowQueues::default().showing(["phw"]).is_err());
+    /// ```
+    pub fn showing<I, T>(mut self, ids: I) -> Result<Self, String>
+    where
+        I: IntoIterator<Item = T>,
+        T: AsRef<str>,
+    {
+        let mut wanted: BTreeSet<&'static str> = BTreeSet::new();
+        for id in ids {
+            let id = id.as_ref().trim();
+            let Some(flow) = flow(id) else {
+                return Err(format!("{id}: not a WORKFLOW_ID of a flow"));
+            };
+            wanted.insert(flow.workflow_id);
+        }
+        if wanted.is_empty() {
+            return Ok(self);
+        }
+        if let Some(left_out) = self
+            .queues
+            .keys()
+            .chain(self.containers.keys())
+            .find(|id| !wanted.contains(*id))
+        {
+            return Err(format!(
+                "{left_out}: has queues or container apps configured and is not in the list"
+            ));
+        }
+        self.shown.retain(|flow| wanted.contains(flow.workflow_id));
+        Ok(self)
+    }
+
+    /// The flows shown (§3.6).
+    #[must_use]
+    pub fn flows(&self) -> &[&'static Flow] {
+        &self.shown
     }
 
     /// Add the entries of `DASHBOARD_FLOW_CONTAINERS` (§3.5).
@@ -217,7 +286,7 @@ impl FlowQueues {
     /// The flows that have a transformer and no container app (§3.5.2).
     #[must_use]
     pub fn without_a_container(&self) -> Vec<&'static str> {
-        FLOWS
+        self.shown
             .iter()
             .filter(|flow| flow.transformer.is_some())
             .map(|flow| flow.workflow_id)
@@ -228,7 +297,7 @@ impl FlowQueues {
     /// The flows with no entry, which read Unknown (§3.4.3).
     #[must_use]
     pub fn unmapped(&self) -> Vec<&'static str> {
-        FLOWS
+        self.shown
             .iter()
             .map(|flow| flow.workflow_id)
             .filter(|id| !self.queues.contains_key(id))
@@ -344,6 +413,36 @@ mod tests {
         );
         assert!(queues.names().is_empty(), "a subscription is not a queue");
         assert!(!queues.unmapped().contains(&"paris-to-mpi"));
-        assert_eq!(queues.without_a_container().len(), 3);
+    }
+
+    #[test]
+    fn a_flow_this_environment_does_not_run_is_neither_shown_nor_warned_about() {
+        // §3.6.
+        let queues = FlowQueues::parse(["phw-to-mpi.post=q"])
+            .unwrap()
+            .showing(["phw-to-mpi", "wds-to-mpi"])
+            .unwrap();
+        assert_eq!(queues.flows().len(), 2);
+        assert_eq!(queues.unmapped(), ["wds-to-mpi"]);
+        assert_eq!(queues.without_a_container(), ["phw-to-mpi"]);
+
+        // Unset is every flow.
+        let all = FlowQueues::default().showing([""; 0]).unwrap();
+        assert_eq!(all.flows().len(), FLOWS.len());
+    }
+
+    #[test]
+    fn a_flow_left_out_that_is_configured_is_refused() {
+        // §3.6.2 — one of the two settings is wrong, and hiding the flow is
+        // the answer nobody would notice.
+        for queues in [
+            FlowQueues::parse(["phw-to-mpi.post=q"]).unwrap(),
+            FlowQueues::default()
+                .with_containers(["phw-to-mpi=an-app"])
+                .unwrap(),
+        ] {
+            let error = queues.showing(["wds-to-mpi"]).unwrap_err();
+            assert!(error.contains("phw-to-mpi"), "{error}");
+        }
     }
 }

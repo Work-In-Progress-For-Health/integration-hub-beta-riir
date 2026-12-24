@@ -388,8 +388,9 @@ pub struct Config {
     pub cosmos_disable_ssl_verify: bool,
     /// §3.2's thresholds.
     pub thresholds: Thresholds,
-    /// `DASHBOARD_FLOW_QUEUES` and `DASHBOARD_FLOW_CONTAINERS` — which queues,
-    /// subscriptions and containers are whose (§3.4, §3.5).
+    /// `DASHBOARD_FLOWS`, `DASHBOARD_FLOW_QUEUES` and
+    /// `DASHBOARD_FLOW_CONTAINERS` — which flows are shown, and which queues,
+    /// subscriptions and containers are whose (§3.4 to §3.6).
     pub flow_queues: FlowQueues,
     /// Whether an alarm can send e-mail (§5.8.5).
     pub alert_email: AlertEmail,
@@ -613,10 +614,11 @@ fn is_local(endpoint: &str) -> bool {
     )
 }
 
-/// Which queues, subscriptions and containers are whose (§3.4, §3.5).
+/// Which flows are shown, and which queues, subscriptions and containers are
+/// whose (§3.4 to §3.6).
 ///
 /// An entry that cannot be right is reported, as `HOST` is, and `finish`
-/// refuses to start (§3.4.4, §3.5.3).
+/// refuses to start (§3.4.4, §3.5.3, §3.6.2).
 fn flow_queues(reader: &mut Reader) -> FlowQueues {
     let queues = FlowQueues::parse(reader.list("DASHBOARD_FLOW_QUEUES")).unwrap_or_else(|error| {
         reader.invalid(
@@ -633,6 +635,15 @@ fn flow_queues(reader: &mut Reader) -> FlowQueues {
             reader.invalid(
                 "DASHBOARD_FLOW_CONTAINERS",
                 "a list of WORKFLOW_ID=CONTAINER_APP",
+                error,
+            );
+            FlowQueues::default()
+        })
+        .showing(reader.list("DASHBOARD_FLOWS"))
+        .unwrap_or_else(|error| {
+            reader.invalid(
+                "DASHBOARD_FLOWS",
+                "a list of the WORKFLOW_ID of each flow this environment runs",
                 error,
             );
             FlowQueues::default()
