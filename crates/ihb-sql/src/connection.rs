@@ -2,15 +2,13 @@
 //!
 //! Implements `spec/12-message-store.md` §5.1, §5.2 and §5.3.
 
-use std::future::Future;
 use std::time::Duration;
 
-use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
-use tokio::net::TcpStream;
-use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
+use tiberius::{AuthMethod, Config, EncryptionLevel};
 
 use crate::config::{Auth, SqlConfig};
 use crate::error::SqlError;
+use crate::login::{Connected, login};
 
 /// The most the TCP connection may take (`spec/12-message-store.md` §5.9).
 ///
@@ -19,10 +17,6 @@ use crate::error::SqlError;
 /// system decides, which is over a minute on macOS and two on Linux: longer
 /// than the message locks a batch is held under.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// A `tiberius` client over a Tokio socket. The `Compat` adapter is needed
-/// because `tiberius` speaks `futures::io`, not `tokio::io`.
-type Connected = Client<Compat<TcpStream>>;
 
 /// A lazily-opened, long-lived connection.
 ///
@@ -133,8 +127,6 @@ impl SqlConnection {
     /// Open a connection.
     async fn open(&self) -> Result<Connected, SqlError> {
         let mut config = Config::new();
-        config.host(&self.config.server);
-        config.port(self.config.port);
         config.database(&self.config.database);
 
         // §5.5 and §5.8. `Required` means TLS or no connection: the server
@@ -189,25 +181,19 @@ impl SqlConnection {
             "opening a database connection"
         );
 
-        let address = format_host_port(&self.config.server, self.config.port);
-        let stream = connect_within(
-            CONNECT_TIMEOUT,
+        login(
             &self.config.server,
-            TcpStream::connect(&address),
+            self.config.port,
+            config,
+            CONNECT_TIMEOUT,
         )
-        .await?;
-        stream.set_nodelay(true).ok();
-
-        // Boxed: with a TLS backend the handshake future is ~17 KB, and it
-        // would otherwise be inlined into every caller's future.
-        Box::pin(Client::connect(config, stream.compat_write()))
-            .await
-            .map_err(|error| SqlError::Connect {
-                server: self.config.server.clone(),
-                // `tiberius`'s errors describe the protocol failure, not the
-                // configuration, so this carries no credential (§5.7).
-                reason: error.to_string(),
-            })
+        .await
+        .map_err(|error| SqlError::Connect {
+            server: self.config.server.clone(),
+            // These describe the protocol failure, not the configuration, so
+            // this carries no credential (§5.7).
+            reason: error.to_string(),
+        })
     }
 
     /// Run `work` inside an explicit transaction (§5.3).
@@ -269,25 +255,6 @@ impl SqlConnection {
     }
 }
 
-/// Wait for `connecting`, but no longer than `limit` (§5.9).
-///
-/// Name resolution is inside the limit too: `TcpStream::connect` does both.
-async fn connect_within<T>(
-    limit: Duration,
-    server: &str,
-    connecting: impl Future<Output = std::io::Result<T>>,
-) -> Result<T, SqlError> {
-    let reason = match tokio::time::timeout(limit, connecting).await {
-        Ok(Ok(stream)) => return Ok(stream),
-        Ok(Err(error)) => error.to_string(),
-        Err(_) => format!("no connection within {} seconds", limit.as_secs()),
-    };
-    Err(SqlError::Connect {
-        server: server.to_string(),
-        reason,
-    })
-}
-
 /// Run one statement and consume its results.
 ///
 /// `simple_query` hands back a stream that borrows the client, and the
@@ -302,15 +269,6 @@ async fn statement(client: &mut Connected, sql: &str) -> Result<(), String> {
         .await
         .map(|_| ())
         .map_err(|error| error.to_string())
-}
-
-/// Format `server:port` for TCP connection, bracketing bare IPv6 literals.
-fn format_host_port(server: &str, port: u16) -> String {
-    if server.contains(':') && !server.starts_with('[') {
-        format!("[{server}]:{port}")
-    } else {
-        format!("{server}:{port}")
-    }
 }
 
 #[cfg(test)]
@@ -362,25 +320,6 @@ mod tests {
         assert!(rendered.contains("password"), "the mode, not the value");
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_server_that_never_answers_is_given_up_on() {
-        // `spec/12-message-store.md` §5.9. Time is paused, so nothing waits.
-        let started = tokio::time::Instant::now();
-
-        let error = connect_within::<()>(CONNECT_TIMEOUT, "sqlserver", std::future::pending())
-            .await
-            .unwrap_err();
-
-        assert_eq!(started.elapsed(), CONNECT_TIMEOUT);
-        assert_eq!(
-            error,
-            SqlError::Connect {
-                server: "sqlserver".to_string(),
-                reason: "no connection within 15 seconds".to_string(),
-            }
-        );
-    }
-
     #[tokio::test]
     async fn managed_identity_without_an_endpoint_names_the_missing_variable() {
         // §5.4.1. Off Azure there is no identity endpoint, and the failure
@@ -400,13 +339,5 @@ mod tests {
 
         assert!(matches!(error, SqlError::Token(_)), "{error:?}");
         assert!(error.to_string().contains("IDENTITY_ENDPOINT"), "{error}");
-    }
-
-    #[test]
-    fn format_host_port_brackets_bare_ipv6() {
-        assert_eq!(format_host_port("sqlserver", 1433), "sqlserver:1433");
-        assert_eq!(format_host_port("127.0.0.1", 1433), "127.0.0.1:1433");
-        assert_eq!(format_host_port("::1", 1433), "[::1]:1433");
-        assert_eq!(format_host_port("[::1]", 1433), "[::1]:1433");
     }
 }

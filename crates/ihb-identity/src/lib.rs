@@ -156,7 +156,7 @@ impl ManagedIdentity {
     /// As [`Self::sql_token`].
     pub async fn token(&self, scope: &str) -> Result<String, IdentityError> {
         self.source
-            .token(scope, fetch)
+            .token(scope, fetch_dated)
             .await
             .map_err(|error| match error {
                 TokenError::Token(error) => IdentityError::Credential(error.to_string()),
@@ -180,6 +180,24 @@ impl ManagedIdentity {
         let body = fetch(request).await?;
         Fresh::read(&body, SystemTime::now())
     }
+}
+
+/// [`fetch`], with the token's lifetime in the form the cache reads.
+///
+/// The cache takes an answer with no `expires_in` for one that has expired, and
+/// Container Apps gives only `expires_on`: no token was ever kept, and every
+/// database login, dashboard query and lookup asked for another (§5.4.2).
+async fn fetch_dated(request: TokenRequest) -> Result<String, IdentityError> {
+    let body = fetch(request).await?;
+    let fresh = Fresh::read(&body, SystemTime::now())?;
+    Ok(match fresh.expires_in {
+        Some(left) => serde_json::json!({
+            "access_token": fresh.token,
+            "expires_in": left.as_secs(),
+        })
+        .to_string(),
+        None => body,
+    })
 }
 
 /// Perform one token request against the identity endpoint.
@@ -481,6 +499,28 @@ mod tests {
             "{request}"
         );
         assert!(request.contains("X-IDENTITY-HEADER: s3cret"), "{request}");
+    }
+
+    #[tokio::test]
+    async fn a_token_as_container_apps_gives_it_is_kept() {
+        // `spec/12-message-store.md` §5.4.2a. The server answers once, so a
+        // second request would fail.
+        let (port, _) = serve(
+            "HTTP/1.0 200 OK\r\n\r\n{\"access_token\":\"abc\",\"expires_on\":\"4102444800\",\
+             \"resource\":\"r\",\"token_type\":\"Bearer\"}",
+        )
+        .await;
+        let source = TokenSource::new(Credential::client_secret("t", "c", "s"));
+
+        for _ in 0..2 {
+            let token = source
+                .token(SQL_SCOPE, |_| {
+                    fetch_dated(get(format!("http://127.0.0.1:{port}/msi/token")))
+                })
+                .await
+                .unwrap();
+            assert_eq!(token, "abc");
+        }
     }
 
     #[tokio::test]

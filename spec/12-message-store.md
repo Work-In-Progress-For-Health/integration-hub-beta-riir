@@ -142,6 +142,13 @@ and presented to the server as an AAD token. This replaces the Python's
 expired five minutes early, and the cache lives as long as the connection
 object, so a reconnect reuses a live token and never presents a dead one.
 
+§5.4.2a **The lifetime is read from `expires_on` when there is no `expires_in`.**
+Container Apps sends only the first ([Microsoft's
+example](https://learn.microsoft.com/azure/container-apps/managed-identity)), and the
+cache reads only the second, so until 2026-12-24 no token was ever kept in Azure:
+every login, dashboard query and lookup asked the endpoint for another. Test:
+`a_token_as_container_apps_gives_it_is_kept`.
+
 §5.4.3 **The identity endpoint is plain HTTP on loopback, and nothing else is
 accepted.** `IDENTITY_ENDPOINT` is `http://localhost:<port>/...` on App Service
 and Container Apps. The request carries `IDENTITY_HEADER`, a secret, and the
@@ -173,7 +180,7 @@ log line or error, at any level.
 
 ### §5.8 Encryption to SQL
 
-**Status: implemented (P6.6, TLS half). Managed identity (§5.4.1) is still open.**
+**Status: implemented (P6.6).** Managed identity is §5.8.7.
 
 §5.8.1 **TLS is `rustls` 0.23 with the compiled-in Mozilla roots.**
 `tiberius` is built with `rustls` and `rustls-webpki-roots`, and the
@@ -224,6 +231,30 @@ included, may take 15 seconds (`ihb_sql::connection::CONNECT_TIMEOUT`);
 the operating system's own limit applied to the first step, which can exceed
 two minutes and so outlast the lock of every message in the batch. `db-sender`
 has its own `DB_CONNECTION_TIMEOUT` ([`10-senders.md`](10-senders.md) §7.6).
+
+### §5.10 Redirects
+
+§5.10.1 **A redirect at login MUST be followed.** The address of an Azure SQL
+server is a gateway. By default it sends a client that is itself inside Azure to
+the node that holds the database, at another host and a port from 11000 to 11999
+([connection policy](https://learn.microsoft.com/azure/azure-sql/database/connectivity-connection-policy)).
+The Python's ODBC driver follows by itself. `tiberius` returns `Error::Routing` and
+leaves it to the caller, and **no caller did** until 2026-12-24: the message store,
+the replay job and `db-sender` would each have failed at every login in Azure. SQL
+Edge never redirects, so no test showed it. All three now open their connection
+with `ihb_sql::login::login`.
+
+§5.10.2 One redirect is followed and a second is an error. The certificate is
+checked against the name of the node, and every setting for encryption and trust
+stays as it was. The next connection starts at the gateway again, because a
+database moves between nodes.
+
+§5.10.3 A node that cannot be reached is reported with its host and port, and the
+range of ports to allow: a firewall that knows only 1433 is the usual cause.
+
+§5.10.4 Tests: `crates/ihb-sql/tests/redirect.rs`, with a stand-in for the gateway,
+and `a_redirect_reaches_the_database_behind_it` through it to SQL Edge. The real
+gateway has not been tried ([cutover runbook](../docs/cutover-runbook.md) §1.4).
 
 ---
 

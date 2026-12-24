@@ -36,10 +36,10 @@ serde_json.workspace = true
 thiserror.workspace = true
 tiberius.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "time", "signal"] }
-tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+tokio-util.workspace = true
 tokio-test.workspace = true
 
 [lints]

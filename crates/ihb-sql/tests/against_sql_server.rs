@@ -40,6 +40,8 @@
 #![cfg(feature = "sqlserver")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod gateway;
+
 use ihb_sql::{SqlConfig, SqlConnection, SqlError};
 
 /// The schema, applied by the harness rather than by hand.
@@ -285,6 +287,32 @@ async fn a_failed_transaction_leaves_none() {
         0,
         "and the inserted row was rolled back"
     );
+}
+
+#[tokio::test]
+async fn a_redirect_reaches_the_database_behind_it() {
+    // §5.10. In Azure the address in `SQL_SERVER` is a gateway that holds no
+    // database. Unencrypted, because the stand-in gateway has no certificate.
+    let _ = prepared().await;
+    let (port, gateway) = gateway::gateway(&test_host(), test_port()).await;
+    let port = port.to_string();
+    let password = std::env::var("MSSQL_SA_PASSWORD").unwrap();
+    let mut sql = SqlConnection::new(
+        SqlConfig::from_pairs([
+            ("SQL_SERVER", "127.0.0.1"),
+            ("SQL_PORT", port.as_str()),
+            ("SQL_DATABASE", DATABASE),
+            ("SQL_USERNAME", "sa"),
+            ("MSSQL_SA_PASSWORD", password.as_str()),
+            ("SQL_ENCRYPT", "No"),
+        ])
+        .unwrap(),
+    );
+
+    let id = unique("redirect");
+    insert_one(&mut sql, &id).await.unwrap();
+    assert_eq!(count(&mut sql, &id).await, 1);
+    gateway.await.unwrap();
 }
 
 #[tokio::test]

@@ -6,7 +6,8 @@
 //! This does not use `ihb_sql::SqlConnection`: that one reads `SQL_*`
 //! variables, hard-codes port 1433 and has no connect timeout, and the
 //! upstream service has its own `DB_*` contract (`DB_PORT`,
-//! `DB_CONNECTION_TIMEOUT`). The rules it embodies are kept: **lazy**, **one
+//! `DB_CONNECTION_TIMEOUT`). Opening the connection is shared (`ihb_sql::login`),
+//! and the rules it embodies are kept: **lazy**, **one
 //! long-lived connection**, **discarded on any error**
 //! (`spec/12-message-store.md` §5.1, §5.2) and **no credential in any log
 //! line** (§5.7).
@@ -14,9 +15,8 @@
 use std::future::Future;
 use std::time::Duration;
 
-use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
-use tokio::net::TcpStream;
-use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
+use ihb_sql::login::{Connected, LoginError, login};
+use tiberius::{AuthMethod, Config, EncryptionLevel};
 
 use crate::config::{DbAuth, DbConfig};
 use crate::idupdate::{IdUpdate, IdentifierUpdate};
@@ -276,9 +276,6 @@ pub trait ProcedureRunner: Send {
     }
 }
 
-/// A `tiberius` client over a Tokio socket.
-type Connected = Client<Compat<TcpStream>>;
-
 /// The real runner: a lazily-opened, long-lived connection.
 pub struct SqlRunner {
     /// Where and how to connect.
@@ -361,8 +358,6 @@ impl SqlRunner {
     /// Open a connection, bounded by `DB_CONNECTION_TIMEOUT`.
     async fn open(&self) -> Result<Connected, DatabaseError> {
         let mut config = Config::new();
-        config.host(&self.config.server);
-        config.port(self.config.port);
         config.database(&self.config.database);
         // `spec/12-message-store.md` §5.8: `Required` is TLS or no
         // connection, never a quiet downgrade to plaintext.
@@ -413,19 +408,18 @@ impl SqlRunner {
             database = %self.config.database,
             "opening a database connection"
         );
-        let address = format_host_port(&self.config.server, self.config.port);
         let timeout = Duration::from_secs(self.config.connection_timeout_secs);
         let connect = async {
-            let stream = TcpStream::connect(&address)
+            login(&self.config.server, self.config.port, config, timeout)
                 .await
-                .map_err(|e| DatabaseError::new(FailureKind::Transient, 0, &e.to_string()))?;
-            stream.set_nodelay(true).ok();
-            // A login the server refused (18456) is `Error::Server`, so it
-            // is classified fatal, as upstream's `pyodbc.Error` was.
-            // Boxed: the TLS handshake future is ~17 KB (`large_futures`).
-            Box::pin(Client::connect(config, stream.compat_write()))
-                .await
-                .map_err(|e| from_tiberius(&e))
+                .map_err(|error| match error {
+                    LoginError::Tcp(reason) => {
+                        DatabaseError::new(FailureKind::Transient, 0, &reason)
+                    }
+                    // A login the server refused (18456) is `Error::Server`, so
+                    // it is classified fatal, as upstream's `pyodbc.Error` was.
+                    LoginError::Login(error) => from_tiberius(&error),
+                })
         };
         tokio::time::timeout(timeout, connect)
             .await
@@ -597,15 +591,6 @@ impl ProcedureRunner for SqlRunner {
                 .await
             }
         }
-    }
-}
-
-/// Format `server:port` for TCP connection, bracketing bare IPv6 literals.
-fn format_host_port(server: &str, port: u16) -> String {
-    if server.contains(':') && !server.starts_with('[') {
-        format!("[{server}]:{port}")
-    } else {
-        format!("{server}:{port}")
     }
 }
 
@@ -798,13 +783,5 @@ mod tests {
             SqlRunner::new(config.db).statement,
             "DECLARE @rc INT; EXEC @rc = dbo.prQueueMessage @P1, @P2; SELECT @rc;"
         );
-    }
-
-    #[test]
-    fn format_host_port_brackets_bare_ipv6() {
-        assert_eq!(format_host_port("sqlserver", 1433), "sqlserver:1433");
-        assert_eq!(format_host_port("127.0.0.1", 1433), "127.0.0.1:1433");
-        assert_eq!(format_host_port("::1", 1433), "[::1]:1433");
-        assert_eq!(format_host_port("[::1]", 1433), "[::1]:1433");
     }
 }

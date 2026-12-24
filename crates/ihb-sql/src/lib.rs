@@ -39,6 +39,7 @@ pub mod chunk;
 pub mod config;
 pub mod connection;
 pub mod error;
+pub mod login;
 pub mod sanitize;
 
 pub use chunk::{

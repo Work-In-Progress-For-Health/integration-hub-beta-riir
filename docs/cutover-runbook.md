@@ -119,7 +119,7 @@ Before the first container:
 Details: [`spec/04-observability.md`](../spec/04-observability.md) §6.6, and deviation
 35.
 
-### 1.4 Prove the sign-in to Service Bus
+### 1.4 Prove the sign-in to Service Bus and to Azure SQL
 
 No Rust service has yet connected to a real Service Bus: every test uses the local
 emulator, which has no TLS and checks no token. Do this once, in a test environment,
@@ -131,6 +131,12 @@ before planning any cutover.
 2. Its log says `connected to Service Bus`, and a message goes through.
 3. **Leave it running for more than a day**, longer than a token lasts, and send
    another. Look for `could not renew the Service Bus token`.
+
+4. Do the same with `message-store-service`, which signs in to Azure SQL. Azure
+   normally sends it on to a second address, and the log then says `the SQL server
+   redirected this connection`. Its subnet must be allowed out to Azure SQL on ports
+   11000 to 11999 as well as 1433, as the Python's is if the policy is `Redirect` or
+   `Default` ([`spec/12-message-store.md`](../spec/12-message-store.md) §5.10).
 
 If it stops with `UnknownIssuer`, the network is inspecting TLS, which this
 connection cannot be configured for

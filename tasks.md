@@ -1426,6 +1426,11 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
 - [ ] **W17a** Hub team: run one Rust service against a real namespace in a test
       environment for more than a day (runbook §1.4). Azure accepting the token is
       the one part that cannot be checked here.
+- [x] **W18** No service could have logged in to Azure SQL from inside Azure: the
+      gateway redirects its clients there by default, and nothing followed it
+      (spec/12 §5.10). `message-store-service`, `message-replay-job` and
+      `db-sender`. **Done 2026-12-24**, checked with a stand-in gateway in front of
+      SQL Edge. The real one is runbook §1.4, step 4.
 - [ ] **W4b** Hub team: a collector must be running before the first cutover, with
       an identity that may write to Application Insights (runbook §1.3, deviation
       35). Then check that events, metrics and traces arrive in the workspace.
