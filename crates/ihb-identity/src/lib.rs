@@ -1,7 +1,8 @@
-//! A managed-identity access token for Azure SQL.
+//! A managed-identity access token, for Azure SQL and Service Bus.
 //!
 //! Implements `spec/12-message-store.md` §5.4.1 and §5.4.2, shared by
-//! `ihb-sql` and `db-sender` so the two cannot disagree.
+//! `ihb-sql` and `db-sender` so the two cannot disagree, and
+//! `spec/03-message-bus.md` §1.2 for `ihb-bus`.
 //!
 //! # What this does and does not do
 //!
@@ -41,7 +42,7 @@
     )
 )]
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use azure_token_lite::{Credential, Method, TokenError, TokenRequest, TokenSource};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -49,6 +50,9 @@ use tokio::net::TcpStream;
 
 /// The scope for Azure SQL, Azure Synapse and Fabric databases.
 pub const SQL_SCOPE: &str = "https://database.windows.net/.default";
+
+/// The scope for Azure Service Bus.
+pub const SERVICE_BUS_SCOPE: &str = "https://servicebus.azure.net/.default";
 
 /// How long the identity endpoint has to answer. It is on loopback, so
 /// anything slower than this is a fault, not latency.
@@ -69,6 +73,49 @@ pub enum IdentityError {
     /// The identity endpoint could not be reached or answered with an error.
     #[error("the identity endpoint failed: {0}")]
     Endpoint(String),
+}
+
+/// A token, and how long it is good for.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Fresh {
+    /// The bearer token.
+    pub token: String,
+    /// How long it is valid for, or `None` when the endpoint did not say.
+    pub expires_in: Option<Duration>,
+}
+
+impl std::fmt::Debug for Fresh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Fresh")
+            .field("token", &"<redacted>")
+            .field("expires_in", &self.expires_in)
+            .finish()
+    }
+}
+
+impl Fresh {
+    /// Read the endpoint's answer, received at `now`.
+    ///
+    /// Container Apps and App Service say when a token expires,
+    /// `"expires_on":"1586984735"`, and not how long it has, which is all
+    /// `azure-token-lite` reads.
+    fn read(body: &str, now: SystemTime) -> Result<Self, IdentityError> {
+        let parsed = azure_token_lite::parse_response(body)
+            .map_err(|error| IdentityError::Credential(error.to_string()))?;
+        let until_the_time_given = || {
+            let document: serde_json::Value = serde_json::from_str(body).ok()?;
+            let value = document.get("expires_on")?;
+            let at = value.as_u64().or_else(|| value.as_str()?.parse().ok())?;
+            Duration::from_secs(at).checked_sub(now.duration_since(UNIX_EPOCH).ok()?)
+        };
+        let expires_in = Some(parsed.expires_in)
+            .filter(|given| !given.is_zero())
+            .or_else(until_the_time_given);
+        Ok(Self {
+            token: parsed.access_token,
+            expires_in,
+        })
+    }
 }
 
 /// A managed identity, and the tokens it has fetched.
@@ -115,6 +162,23 @@ impl ManagedIdentity {
                 TokenError::Token(error) => IdentityError::Credential(error.to_string()),
                 TokenError::Transport(error) => error,
             })
+    }
+
+    /// A token for `scope` straight from the endpoint, and how long it has.
+    ///
+    /// For a caller that must renew it in time and so has to know.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::sql_token`].
+    pub async fn fresh_token(&self, scope: &str) -> Result<Fresh, IdentityError> {
+        let request = self
+            .source
+            .credential()
+            .request(scope)
+            .map_err(|error| IdentityError::Credential(error.to_string()))?;
+        let body = fetch(request).await?;
+        Fresh::read(&body, SystemTime::now())
     }
 }
 
@@ -312,6 +376,29 @@ mod tests {
             headers: vec![("X-IDENTITY-HEADER".to_string(), "s3cret".to_string())],
             body: None,
         }
+    }
+
+    #[test]
+    fn a_token_says_how_long_it_has_in_any_of_the_three_ways() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_000);
+        let read = |rest: &str| {
+            Fresh::read(&format!(r#"{{"access_token":"t"{rest}}}"#), now)
+                .unwrap()
+                .expires_in
+                .map(|left| left.as_secs())
+        };
+        assert_eq!(read(r#","expires_in":3600"#), Some(3600));
+        assert_eq!(read(r#","expires_in":"3600""#), Some(3600));
+        // What Container Apps sends.
+        assert_eq!(read(r#","expires_on":"4600""#), Some(3600));
+        assert_eq!(read(r#","expires_on":4600"#), Some(3600));
+        // Past, unreadable, or not given: unknown, and not "for ever".
+        assert_eq!(read(r#","expires_on":"900""#), None);
+        assert_eq!(read(r#","expires_on":"tomorrow""#), None);
+        assert_eq!(read(""), None);
+
+        let shown = format!("{:?}", Fresh::read(r#"{"access_token":"s3cret"}"#, now));
+        assert!(!shown.contains("s3cret"), "{shown}");
     }
 
     #[test]

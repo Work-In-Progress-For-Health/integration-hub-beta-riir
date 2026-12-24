@@ -70,6 +70,7 @@ use fe2o3_amqp_types::messaging::ApplicationProperties;
 use tokio::sync::Mutex;
 
 use crate::connection::Endpoint;
+use crate::credential::Identity;
 use crate::error::BusError;
 use crate::message::{Incoming, Outcome, Outgoing, Peeked, Token};
 use crate::metadata::Properties;
@@ -183,6 +184,10 @@ impl BusInner {
         try_timeout: Option<Duration>,
         namespace: &str,
     ) -> Result<ServiceBusClient<BasicRetryPolicy>, BusError> {
+        // Before anything can open a TLS connection: the library builds its
+        // configuration from the process default, and panics without one.
+        ihb_tls::install_default();
+
         let mut options = ServiceBusClientOptions {
             transport_type: ServiceBusTransportType::AmqpTcp,
             ..Default::default()
@@ -191,11 +196,31 @@ impl BusInner {
             options.retry_options.try_timeout = try_timeout;
         }
 
+        let connect_error = |reason| BusError::Connect {
+            namespace: namespace.to_string(),
+            reason,
+        };
+
         let Some(connection_string) = endpoint.expose_connection_string() else {
-            // A namespace on its own needs `DefaultAzureCredential`, which
-            // arrives with the managed-identity work. Saying so is better
-            // than a connection error three layers down.
-            return Err(BusError::NotConfigured);
+            // spec/03-message-bus.md §1.2 — always over TLS: nothing but a
+            // connection string can say otherwise.
+            let client_id = std::env::var("AZURE_CLIENT_ID")
+                .ok()
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty());
+            let identity = Identity::new(client_id);
+            // The library asks when a link is opened. Asked here, a container
+            // with no identity says so, and not that it cannot open a queue.
+            identity
+                .token()
+                .await
+                .map_err(|error| connect_error(error.to_string()))?;
+            return answered(
+                OPEN_LIMIT,
+                ServiceBusClient::new_from_token_credential(namespace, Arc::new(identity), options),
+            )
+            .await
+            .map_err(connect_error);
         };
 
         let client = if endpoint.is_plaintext() {
@@ -218,10 +243,7 @@ impl BusInner {
             .await
         };
 
-        client.map_err(|reason| BusError::Connect {
-            namespace: namespace.to_string(),
-            reason,
-        })
+        client.map_err(connect_error)
     }
 
     /// Error returned if a factory is called when there is no connection.
@@ -325,9 +347,8 @@ impl LiveBus {
     ///
     /// # Errors
     ///
-    /// [`BusError::Connect`] when the namespace cannot be reached, and
-    /// [`BusError::NotConfigured`] for a namespace-only endpoint, which needs
-    /// an Azure credential this crate does not yet wire up.
+    /// [`BusError::Connect`] when the namespace cannot be reached, or when it is
+    /// to be reached with a managed identity and there is none.
     pub async fn connect(endpoint: &Endpoint) -> Result<Self, BusError> {
         Self::connect_within(endpoint, None).await
     }

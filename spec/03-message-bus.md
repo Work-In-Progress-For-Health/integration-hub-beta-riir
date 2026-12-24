@@ -20,7 +20,50 @@ When both are configured, the connection string wins
 (`connection_config.py :: is_using_connection_string`).
 
 §1.2 The namespace form appends `.servicebus.windows.net` and authenticates
-with the equivalent of `DefaultAzureCredential`.
+with the equivalent of `DefaultAzureCredential`: the container's managed identity,
+through `IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, and the user-assigned one that
+`AZURE_CLIENT_ID` names when it is set. The other sources of
+`DefaultAzureCredential` (a client secret, a workload identity, a developer's own
+sign-in) are not read; use a connection string there. The identity needs the
+Service Bus data roles, as it does for the Python.
+
+§1.2.1 *Found 2026-12-24:* this path was specified and never written. A service
+given only a namespace, which is how the deployed containers are configured, said
+that Service Bus was not configured and stopped. Every test used a connection
+string.
+
+§1.2.2 **A token is renewed five minutes before it expires, and the time given to
+the library MUST be in the future.** `azservicebus` asks for the next token *at*
+the expiry it was told, when the broker may already have dropped the link, and
+schedules nothing at all for a time that has passed. The endpoint may hand out a
+token with little time left; that is asked about again after a minute, or at its
+expiry if that is sooner. Container Apps gives the expiry as a time
+(`expires_on`) and not as a duration.
+
+§1.2.3 **A renewal that fails MUST be tried again while the last token works.** The
+library logs one failure, never asks again, and the link dies at the expiry. So the
+last token is given back, to be asked about a minute later, with a warning in the
+log that carries no token. With no token left the failure is returned, and the
+receive loop rebuilds (§1.4). Tests: `crates/ihb-bus/src/credential.rs`.
+
+§1.2.4 **The TLS crypto provider MUST be chosen before the first connection.** The
+library builds its TLS configuration from the process default, and two providers are
+linked, so with none chosen it panics ([`12-message-store.md`](12-message-store.md)
+§5.8.5 is the same fault elsewhere). *Found 2026-12-24:* every service did, on any
+connection to Service Bus over TLS, with a connection string or without. The
+emulator speaks plaintext, so no test had ever opened one. Test:
+`crates/ihb-bus/tests/tls.rs`.
+
+§1.2.5 **`SSL_CERT_FILE` does not reach this connection.** The library trusts the
+Mozilla roots it was compiled with and takes no others. Azure's own certificates
+are under those. A network that replaces them with its own, by inspecting TLS, will
+see `UnknownIssuer` here and nowhere else.
+
+§1.2.6 *Checked 2026-12-24* against the emulator behind a TLS proxy, with a stand-in
+identity endpoint whose tokens last two minutes and one of whose answers was an
+error: connected by namespace, and sent and received at 0, 75 and 150 seconds, across
+two renewals. The emulator does not check a token, so **that Azure accepts one is
+not proven here**; the cutover runbook has the step (§1.4).
 
 §1.3 The AMQP connection MUST be configured with a **30-second keep-alive**.
 Without it Azure silently drops idle connections and the next send fails

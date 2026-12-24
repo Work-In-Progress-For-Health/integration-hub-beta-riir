@@ -119,6 +119,23 @@ Before the first container:
 Details: [`spec/04-observability.md`](../spec/04-observability.md) §6.6, and deviation
 35.
 
+### 1.4 Prove the sign-in to Service Bus
+
+No Rust service has yet connected to a real Service Bus: every test uses the local
+emulator, which has no TLS and checks no token. Do this once, in a test environment,
+before planning any cutover.
+
+1. Run one Rust service there with the settings its Python container has,
+   `SERVICE_BUS_NAMESPACE` and no connection string. It uses the same managed
+   identity, and `AZURE_CLIENT_ID` if that is set.
+2. Its log says `connected to Service Bus`, and a message goes through.
+3. **Leave it running for more than a day**, longer than a token lasts, and send
+   another. Look for `could not renew the Service Bus token`.
+
+If it stops with `UnknownIssuer`, the network is inspecting TLS, which this
+connection cannot be configured for
+([`spec/03-message-bus.md`](../spec/03-message-bus.md) §1.2.5).
+
 ---
 
 ## 2. Per-container procedure

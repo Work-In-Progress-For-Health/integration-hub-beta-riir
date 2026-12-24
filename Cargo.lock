@@ -1825,17 +1825,22 @@ dependencies = [
 name = "ihb-bus"
 version = "0.2.2"
 dependencies = [
+ "async-trait",
  "azservicebus",
+ "azure_core",
  "fe2o3-amqp-types",
  "ihb-config",
+ "ihb-identity",
  "ihb-runtime",
  "ihb-telemetry",
+ "ihb-tls",
  "opentelemetry_sdk",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "time",
  "tokio",
+ "tokio-rustls",
  "tokio-test",
  "tracing",
 ]
@@ -1888,6 +1893,7 @@ name = "ihb-identity"
 version = "0.2.2"
 dependencies = [
  "azure-token-lite",
+ "serde_json",
  "thiserror 2.0.21",
  "tokio",
 ]

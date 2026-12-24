@@ -114,6 +114,17 @@ pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(aws_lc_rs::default_provider())
 }
 
+/// Make [`provider`] the process default, if there is none yet.
+///
+/// For a library that builds its own TLS configuration and takes no provider:
+/// `fe2o3-amqp`, under Service Bus. It panics otherwise, for the reason
+/// [`provider`] gives (`spec/03-message-bus.md` §1.2.4). Nothing in this
+/// workspace may rely on it for a configuration of its own.
+pub fn install_default() {
+    // An `Err` is a default that is already there.
+    let _ = aws_lc_rs::default_provider().install_default();
+}
+
 /// A client configuration builder on [`provider`].
 ///
 /// # Panics

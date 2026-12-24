@@ -19,11 +19,15 @@ testing = []
 emulator = []
 
 [dependencies]
+async-trait.workspace = true
 azservicebus.workspace = true
+azure_core.workspace = true
 fe2o3-amqp-types = "0.14"
 ihb-config.workspace = true
+ihb-identity.workspace = true
 ihb-runtime.workspace = true
 ihb-telemetry.workspace = true
+ihb-tls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -33,6 +37,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
+tokio-rustls.workspace = true
 tokio-test.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util", "time"] }
 

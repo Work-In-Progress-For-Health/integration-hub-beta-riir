@@ -1408,10 +1408,18 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       Insights, so a flow would have gone silent there at its cutover. **Done
       2026-12-24** (spec/04 §6.6), checked with the collector's Azure Monitor
       exporter and a stand-in for Azure. (F27)
-- [x] **W14** `AZURE_CONTAINER_APPS_RESOURCE_GROUP` was documented and never read,
+- [x] **W16** `AZURE_CONTAINER_APPS_RESOURCE_GROUP` was documented and never read,
       so a dashboard whose container apps are in another resource group found none
       (spec/15 §3.5.4). Every setting the Python reads was compared with the Rust's,
       and a test now checks spec/02's tables (§1.9). **Done 2026-12-24.**
+- [x] **W17** No service could connect to a real Service Bus. With a namespace and a
+      managed identity, as deployed, the connection had never been written; over TLS,
+      with either setting, the process panicked (spec/03 §1.2.1–6). **Done
+      2026-12-24**, checked with the emulator behind a TLS proxy and a stand-in
+      identity endpoint.
+- [ ] **W17a** Hub team: run one Rust service against a real namespace in a test
+      environment for more than a day (runbook §1.4). Azure accepting the token is
+      the one part that cannot be checked here.
 - [ ] **W4b** Hub team: a collector must be running before the first cutover, with
       an identity that may write to Application Insights (runbook §1.3, deviation
       35). Then check that events, metrics and traces arrive in the workspace.
