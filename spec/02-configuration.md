@@ -57,6 +57,11 @@ loading in a container; the `local/*.env` files are consumed by the compose
 runner, not by the process. `configparser`-based `config.ini` files in the
 Python are replaced by environment variables — see §7.
 
+§1.9 **A variable listed here is read, or its row says "Accepted and ignored".** One
+that is neither does nothing and says nothing. Two such rows were found on
+2026-12-24, one of them a defect ([`15-dashboard.md`](15-dashboard.md) §3.5.4). Test:
+`every_setting_in_the_specification_is_read` in `xtask`.
+
 ---
 
 ## §2 Common to every service
@@ -398,8 +403,8 @@ is a developer wondering why.
 | `AZURE_SERVICE_BUS_NAMESPACE` | string | *(unset)* | |
 | `AZURE_LOG_ANALYTICS_WORKSPACE_ID` | string | *(unset)* | |
 | `AZURE_APP_INSIGHTS_RESOURCE_ID` | string | *(unset)* | Narrows the queries that honour it to one resource ([`15-dashboard.md`](15-dashboard.md) §4.3.3). |
-| `AZURE_CONTAINER_APPS_ENVIRONMENT` | string | *(unset)* | |
-| `AZURE_CONTAINER_APPS_RESOURCE_GROUP` | string | *(`AZURE_RESOURCE_GROUP`)* | Defaults to the main resource group. |
+| `AZURE_CONTAINER_APPS_ENVIRONMENT` | string | *(unset)* | **Accepted and ignored.** The Python only checks that it is set. |
+| `AZURE_CONTAINER_APPS_RESOURCE_GROUP` | string | *(`AZURE_RESOURCE_GROUP`)* | Where the container apps are, if not beside the Service Bus ([`15-dashboard.md`](15-dashboard.md) §3.5.4). |
 | `FLASK_SECRET_KEY` | secret | *(unset)* | **Accepted and ignored**: nothing is signed (§9.2.3). |
 | `COSMOS_ENDPOINT` | url | *(unset)* | Blank disables alarm persistence; reads return empty. |
 | `COSMOS_KEY` | secret | *(unset)* | Present selects key auth and auto-creation; blank selects AAD RBAC. |

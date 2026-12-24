@@ -34,8 +34,10 @@ pub const MAX_PAGES: usize = 50;
 pub struct Scope {
     /// `AZURE_SUBSCRIPTION_ID`.
     pub subscription_id: String,
-    /// `AZURE_RESOURCE_GROUP`.
+    /// `AZURE_RESOURCE_GROUP`, which has the Service Bus.
     pub resource_group: String,
+    /// `AZURE_CONTAINER_APPS_RESOURCE_GROUP`, which has the container apps.
+    pub container_apps_resource_group: String,
 }
 
 impl Scope {
@@ -49,6 +51,7 @@ impl Scope {
     /// let scope = Scope {
     ///     subscription_id: "sub".to_string(),
     ///     resource_group: "rg".to_string(),
+    ///     container_apps_resource_group: "apps-rg".to_string(),
     /// };
     ///
     /// assert_eq!(
@@ -91,14 +94,14 @@ impl Scope {
         )
     }
 
-    /// The URL listing every Container App in the group.
+    /// The URL listing every Container App in its group (§3.5.4).
     #[must_use]
     pub fn container_apps_url(&self) -> String {
         format!(
             "{ARM_HOST}/subscriptions/{}/resourceGroups/{}\
              /providers/Microsoft.App/containerApps\
              ?api-version={CONTAINER_APPS_API_VERSION}",
-            self.subscription_id, self.resource_group,
+            self.subscription_id, self.container_apps_resource_group,
         )
     }
 }
@@ -336,6 +339,7 @@ mod tests {
         Scope {
             subscription_id: "sub-1".to_string(),
             resource_group: "rg-1".to_string(),
+            container_apps_resource_group: "rg-apps".to_string(),
         }
     }
 
@@ -364,7 +368,7 @@ mod tests {
         assert!(queues.contains("/providers/Microsoft.ServiceBus/namespaces/my-namespace/queues"));
 
         let apps = scope().container_apps_url();
-        assert!(apps.contains("/providers/Microsoft.App/containerApps"));
+        assert!(apps.contains("/resourceGroups/rg-apps/providers/Microsoft.App/containerApps"));
     }
 
     /// A queue list shaped like ARM's, including the awkward cases.

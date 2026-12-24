@@ -72,11 +72,15 @@ impl LiveObservatory {
         let scope = match (
             config.azure.subscription_id.clone(),
             config.azure.resource_group.clone(),
+            config.azure.container_apps_resource_group.clone(),
         ) {
-            (Some(subscription_id), Some(resource_group)) => Some(Scope {
-                subscription_id,
-                resource_group,
-            }),
+            (Some(subscription_id), Some(resource_group), Some(container_apps_resource_group)) => {
+                Some(Scope {
+                    subscription_id,
+                    resource_group,
+                    container_apps_resource_group,
+                })
+            }
             _ => None,
         };
 

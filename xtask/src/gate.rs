@@ -1041,6 +1041,59 @@ mod tests {
         assert!(!joined[1].contains("compose"), "{joined:?}");
     }
 
+    /// The code of every source file under `dir`, without its unit tests.
+    fn code_under(dir: &Path, into: &mut String) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                code_under(&path, into);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                into.push_str(text.split("#[cfg(test)]\nmod ").next().unwrap_or_default());
+            }
+        }
+    }
+
+    #[test]
+    fn every_setting_in_the_specification_is_read() {
+        // `spec/02-configuration.md` §1.9. An operator who sets one that is
+        // not read is told nothing, and it does nothing.
+        //
+        // Read by a dependency, which `ihb-tls` has a test of its own for.
+        const ELSEWHERE: [&str; 1] = ["SSL_CERT_FILE"];
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut code = String::new();
+        for entry in std::fs::read_dir(root.join("crates")).unwrap() {
+            let src = entry.unwrap().path().join("src");
+            if src.is_dir() {
+                code_under(&src, &mut code);
+            }
+        }
+
+        let spec = std::fs::read_to_string(root.join("spec/02-configuration.md")).unwrap();
+        let mut settings = 0;
+        let mut unread = Vec::new();
+        for row in spec.lines() {
+            let Some((name, rest)) = row.strip_prefix("| `").and_then(|row| row.split_once('`'))
+            else {
+                continue;
+            };
+            let is_setting = name
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+            if !is_setting {
+                continue;
+            }
+            settings += 1;
+            let read = code.contains(&format!("\"{name}\"")) || ELSEWHERE.contains(&name);
+            if !read && !rest.contains("Accepted and ignored") {
+                unread.push(name);
+            }
+        }
+        assert!(settings > 150, "only {settings} settings were found");
+        assert!(unread.is_empty(), "documented and never read: {unread:?}");
+    }
+
     #[test]
     fn the_stack_tier_runs_every_live_test() {
         // spec/21 §8.1.2: a live test that no tier names is a test that never

@@ -340,6 +340,11 @@ no transformer and no entry is judged by its depths alone.
 flow's container app, or gives a name Azure could not have, is a **startup
 failure** naming the entry.
 
+§3.5.4 The container apps are looked for in `AZURE_CONTAINER_APPS_RESOURCE_GROUP`,
+or in `AZURE_RESOURCE_GROUP` when that is unset. Until 2026-12-24 the first was
+documented and never read, so where the two differ no container app was found and
+every flow with a transformer read Unknown.
+
 §3.6 **Which flows an environment runs is configured.** `DASHBOARD_FLOWS` is a
 comma-separated list of `WORKFLOW_ID`s, and only those are shown and counted.
 Unset, all are. An environment that does not run a flow would otherwise show it

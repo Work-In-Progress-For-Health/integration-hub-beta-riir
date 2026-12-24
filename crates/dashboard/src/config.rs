@@ -184,6 +184,9 @@ pub struct AzureTargets {
     pub subscription_id: Option<String>,
     /// `AZURE_RESOURCE_GROUP`.
     pub resource_group: Option<String>,
+    /// `AZURE_CONTAINER_APPS_RESOURCE_GROUP`, or [`Self::resource_group`]: the
+    /// container apps need not be beside the Service Bus.
+    pub container_apps_resource_group: Option<String>,
     /// `AZURE_SERVICE_BUS_NAMESPACE`.
     pub service_bus_namespace: Option<String>,
     /// `AZURE_LOG_ANALYTICS_WORKSPACE_ID`.
@@ -535,12 +538,17 @@ impl Config {
             .bool_or("ALARM_BACKGROUND_EVAL_ENABLED", true)
             .then(|| std::time::Duration::from_secs(evaluation_seconds));
 
+        let resource_group = reader.optional_string("AZURE_RESOURCE_GROUP");
+
         let config = Self {
             listen,
             auth,
             azure: AzureTargets {
                 subscription_id: reader.optional_string("AZURE_SUBSCRIPTION_ID"),
-                resource_group: reader.optional_string("AZURE_RESOURCE_GROUP"),
+                container_apps_resource_group: reader
+                    .optional_string("AZURE_CONTAINER_APPS_RESOURCE_GROUP")
+                    .or_else(|| resource_group.clone()),
+                resource_group,
                 service_bus_namespace: reader.optional_string("AZURE_SERVICE_BUS_NAMESPACE"),
                 log_analytics_workspace_id: reader
                     .optional_string("AZURE_LOG_ANALYTICS_WORKSPACE_ID"),
@@ -755,6 +763,25 @@ mod tests {
         )])
         .unwrap();
         assert_eq!(config.flow_queues.names(), ["hub-mpi", "hub-phw"]);
+    }
+
+    #[test]
+    fn the_container_apps_may_be_in_a_resource_group_of_their_own() {
+        // `spec/15-dashboard.md` §3.5.4.
+        let group = |pairs: &[(&str, &str)]| {
+            Config::from_pairs(pairs.iter().copied())
+                .unwrap()
+                .azure
+                .container_apps_resource_group
+        };
+        let main = ("AZURE_RESOURCE_GROUP", "rg");
+        let apps = "AZURE_CONTAINER_APPS_RESOURCE_GROUP";
+        assert_eq!(
+            group(&[main, (apps, "rg-apps")]).as_deref(),
+            Some("rg-apps")
+        );
+        assert_eq!(group(&[main, (apps, " ")]).as_deref(), Some("rg"));
+        assert_eq!(group(&[main]).as_deref(), Some("rg"));
     }
 
     #[test]
