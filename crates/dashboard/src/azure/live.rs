@@ -90,48 +90,20 @@ impl LiveObservatory {
         })
     }
 
-    /// Run a Log Analytics query, or return nothing.
+    /// Run a Log Analytics query. `None` when it did not run (§4.2.1).
     ///
-    /// The single place a Log Analytics failure becomes §4.5's "no data".
-    async fn rows(&self, what: &str, kql: &str) -> Vec<logs::Row> {
+    /// The single place a Log Analytics failure becomes §4.5's "no data". It is
+    /// never an empty list: no rows is an answer, that nothing happened, and a
+    /// page or an alarm that took a failed query for one would say so.
+    async fn rows(&self, what: &str, kql: &str) -> Option<Vec<logs::Row>> {
         // Not configured is not a failure, and not worth a log line every
         // refresh.
-        let Some(workspace_id) = &self.workspace_id else {
-            return Vec::new();
-        };
-
-        let token = match self.tokens.token(LOGS_SCOPE).await {
-            Ok(token) => token,
-            Err(error) => {
-                // §4.6.4 — an empty result, and the reason logged, because
-                // the page cannot show it.
-                tracing::warn!(%error, query = what, "could not get a Log Analytics token");
-                return Vec::new();
-            }
-        };
-
-        match logs::query(&self.client, &token, workspace_id, kql).await {
-            Ok(rows) => rows,
-            Err(error) => {
-                tracing::warn!(%error, query = what, "the Log Analytics query failed");
-                Vec::new()
-            }
-        }
-    }
-
-    /// Run a query, distinguishing "did not run" from "ran and found
-    /// nothing".
-    ///
-    /// [`LiveObservatory::rows`] flattens both to an empty list, which is
-    /// right for a panel and wrong for an alarm: §5.5.2 needs a query that
-    /// returned no rows to mean **zero failures**, and a query that did not
-    /// run to mean **unknown**.
-    async fn rows_or_none(&self, what: &str, kql: &str) -> Option<Vec<logs::Row>> {
         let workspace_id = self.workspace_id.as_ref()?;
 
         let token = match self.tokens.token(LOGS_SCOPE).await {
             Ok(token) => token,
             Err(error) => {
+                // §4.6.4 — the reason logged, because the page cannot show it.
                 tracing::warn!(%error, query = what, "could not get a Log Analytics token");
                 return None;
             }
@@ -225,14 +197,11 @@ impl Observatory for LiveObservatory {
         }
     }
 
-    async fn exceptions(&self, hours: u32) -> Vec<Exception> {
+    async fn exceptions(&self, hours: u32) -> Option<Vec<Exception>> {
         let query = kql::exceptions(hours, self.resource_id.as_deref());
 
-        self.rows("exceptions", &query)
-            .await
-            .iter()
-            .map(exception_from)
-            .collect()
+        let rows = self.rows("exceptions", &query).await?;
+        Some(rows.iter().map(exception_from).collect())
     }
 
     async fn throughput(
@@ -255,7 +224,11 @@ impl Observatory for LiveObservatory {
             ..Series::default()
         };
 
-        for row in self.rows("throughput", &query).await {
+        let Some(rows) = self.rows("throughput", &query).await else {
+            return series;
+        };
+        series.known = true;
+        for row in rows {
             let Some(time) = logs::text(&row, "TimeGenerated") else {
                 continue;
             };
@@ -279,45 +252,44 @@ impl Observatory for LiveObservatory {
         series
     }
 
-    async fn retry_delays(&self, hours: u32) -> Vec<RetryDelay> {
+    async fn retry_delays(&self, hours: u32) -> Option<Vec<RetryDelay>> {
         // §4.3.1's minimum, which the Python passes as 60 seconds.
         let query = format!(
             "{}\n    | where delay_seconds > 60",
             retry_query(hours, self.resource_id.as_deref())
         );
 
-        self.rows("retry delays", &query)
-            .await
-            .iter()
-            .filter_map(|row| {
-                Some(RetryDelay {
-                    workflow_id: logs::text(row, "workflow_id")?,
-                    delay_seconds: logs::number(row, "delay_seconds"),
-                    attempt: logs::text(row, "attempt"),
-                    queue: logs::text(row, "queue").unwrap_or_default(),
-                    microservice_id: logs::text(row, "microservice_id").unwrap_or_default(),
-                    timestamp: logs::text(row, "timestamp").unwrap_or_default(),
+        let rows = self.rows("retry delays", &query).await?;
+        Some(
+            rows.iter()
+                .filter_map(|row| {
+                    Some(RetryDelay {
+                        workflow_id: logs::text(row, "workflow_id")?,
+                        delay_seconds: logs::number(row, "delay_seconds"),
+                        attempt: logs::text(row, "attempt"),
+                        queue: logs::text(row, "queue").unwrap_or_default(),
+                        microservice_id: logs::text(row, "microservice_id").unwrap_or_default(),
+                        timestamp: logs::text(row, "timestamp").unwrap_or_default(),
+                    })
                 })
-            })
-            .collect()
+                .collect(),
+        )
     }
 
-    async fn messages(&self, workflow_id: Option<&str>) -> Vec<MessageEvent> {
+    async fn messages(&self, workflow_id: Option<&str>) -> Option<Vec<MessageEvent>> {
         let query = kql::messages_today(workflow_id, self.resource_id.as_deref());
 
-        self.rows("messages", &query)
-            .await
-            .iter()
-            .map(event_from)
-            .collect()
+        let rows = self.rows("messages", &query).await?;
+        Some(rows.iter().map(event_from).collect())
     }
 
-    async fn trace(&self, operation_id: &str) -> Vec<MessageEvent> {
+    async fn trace(&self, operation_id: &str) -> Option<Vec<MessageEvent>> {
         // §4.4 — the operation id reaches a query, so it is sanitised like
         // every other interpolated identifier.
         let safe = kql::identifier(operation_id);
         if safe.is_empty() {
-            return Vec::new();
+            // No operation has such an id, so there is nothing to find.
+            return Some(Vec::new());
         }
 
         let query = format!(
@@ -335,22 +307,16 @@ impl Observatory for LiveObservatory {
             filter = kql::resource_filter(self.resource_id.as_deref()),
         );
 
-        self.rows("trace", &query)
-            .await
-            .iter()
-            .map(event_from)
-            .collect()
+        let rows = self.rows("trace", &query).await?;
+        Some(rows.iter().map(event_from).collect())
     }
 
-    async fn trace_exceptions(&self, operation_id: &str) -> Vec<Exception> {
+    async fn trace_exceptions(&self, operation_id: &str) -> Option<Vec<Exception>> {
         let Some(query) = kql::trace_exceptions(operation_id, self.resource_id.as_deref()) else {
-            return Vec::new();
+            return Some(Vec::new());
         };
-        self.rows("trace exceptions", &query)
-            .await
-            .iter()
-            .map(exception_from)
-            .collect()
+        let rows = self.rows("trace exceptions", &query).await?;
+        Some(rows.iter().map(exception_from).collect())
     }
 
     async fn last_received(
@@ -367,7 +333,7 @@ impl Observatory for LiveObservatory {
             self.resource_id.as_deref(),
         )?;
         let mut found = self
-            .rows_or_none("alarm 1", &query)
+            .rows("alarm 1", &query)
             .await
             .map(|rows| timestamps(&rows, "last_message"))?;
 
@@ -380,7 +346,7 @@ impl Observatory for LiveObservatory {
             &missing,
             kql::ALARM1_FULL_LOOKBACK_DAYS,
             self.resource_id.as_deref(),
-        ) && let Some(rows) = self.rows_or_none("alarm 1 fallback", &query).await
+        ) && let Some(rows) = self.rows("alarm 1 fallback", &query).await
         {
             found.extend(timestamps(&rows, "last_message"));
         }
@@ -394,7 +360,7 @@ impl Observatory for LiveObservatory {
             self.resource_id.as_deref(),
         )?;
 
-        self.rows_or_none("alarm 2", &query)
+        self.rows("alarm 2", &query)
             .await
             .map(|rows| timestamps(&rows, "last_message"))
     }
@@ -407,7 +373,7 @@ impl Observatory for LiveObservatory {
         let query =
             kql::alarm3_failures(workflow_ids, window_minutes, self.resource_id.as_deref())?;
 
-        let rows = self.rows_or_none("alarm 3", &query).await?;
+        let rows = self.rows("alarm 3", &query).await?;
 
         let counts = failure_totals(&rows);
         if counts.is_none() {
@@ -619,14 +585,15 @@ mod tests {
         let azure =
             LiveObservatory::new(&config(&[])).expect("no CA bundle is configured in tests");
 
-        assert!(azure.exceptions(1).await.is_empty());
+        assert_eq!(azure.exceptions(1).await, None);
         assert!(azure.containers().await.is_empty());
         let series = azure.throughput(1, None, None).await;
         assert!(series.incoming.is_empty());
         assert!(series.outgoing.is_empty());
-        assert!(azure.retry_delays(1).await.is_empty());
-        assert!(azure.messages(None).await.is_empty());
-        assert!(azure.trace("op-1").await.is_empty());
+        assert!(!series.known);
+        assert_eq!(azure.retry_delays(1).await, None);
+        assert_eq!(azure.messages(None).await, None);
+        assert_eq!(azure.trace("op-1").await, None);
     }
 
     #[tokio::test]
@@ -652,8 +619,9 @@ mod tests {
         let azure = LiveObservatory::new(&config(&[("AZURE_LOG_ANALYTICS_WORKSPACE_ID", "w")]))
             .expect("no CA bundle is configured in tests");
 
-        assert!(azure.trace("🏥").await.is_empty());
-        assert!(azure.trace("\"; drop").await.is_empty());
+        assert_eq!(azure.trace("🏥").await, Some(Vec::new()));
+        // This one leaves `drop`, so it is a query, and one that cannot run.
+        assert_eq!(azure.trace("\"; drop").await, None);
     }
 
     #[test]

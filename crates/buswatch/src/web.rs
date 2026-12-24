@@ -43,6 +43,16 @@ const SCRIPT: &str = include_str!("../static/buswatch.js");
 /// The bundled logo (§7.1, copied across unchanged).
 const LOGO: &[u8] = include_bytes!("../static/DHCW-logo-RGB-White.png");
 
+/// Rubik (SIL Open Font License 1.1, `static/rubik-OFL.txt`), served from here
+/// so that a page asks no other host for anything (§7.2.3). Latin.
+const RUBIK_LATIN: &[u8] = include_bytes!("../static/rubik-latin.woff2");
+
+/// The rest of Latin, which Welsh needs.
+const RUBIK_LATIN_EXT: &[u8] = include_bytes!("../static/rubik-latin-ext.woff2");
+
+/// The licence, which has to travel with the font.
+const RUBIK_LICENCE: &str = include_str!("../static/rubik-OFL.txt");
+
 /// Everything the routes share.
 ///
 /// The cache is behind a mutex rather than a lock-free structure because
@@ -91,12 +101,21 @@ pub fn router<R: QueueReader>(state: Arc<AppState<R>>) -> Router {
         .route("/", get(index::<R>))
         .route("/messages/{queue}/{sequence}", get(detail::<R>))
         .route("/queues/{queue}/clear", post(clear::<R>))
-        // Two files, so they are served by name rather than by walking a
+        // A few files, so they are served by name rather than by walking a
         // directory: the binary carries them, and a path parameter under
         // `/static` would be a traversal question nobody needs to answer.
         .route("/static/buswatch.css", get(stylesheet))
         .route("/static/buswatch.js", get(script))
         .route("/static/DHCW-logo-RGB-White.png", get(logo))
+        .route(
+            "/static/rubik-latin.woff2",
+            get(|| async { font(RUBIK_LATIN) }),
+        )
+        .route(
+            "/static/rubik-latin-ext.woff2",
+            get(|| async { font(RUBIK_LATIN_EXT) }),
+        )
+        .route("/static/rubik-OFL.txt", get(|| async { RUBIK_LICENCE }))
         // §3.7 — over every route, so one added later is covered.
         .layer(axum::middleware::from_fn(|request, next| {
             origin::guard(request, next, cross_site)
@@ -353,6 +372,18 @@ async fn logo() -> Response {
     (
         [(header::CONTENT_TYPE, HeaderValue::from_static("image/png"))],
         LOGO,
+    )
+        .into_response()
+}
+
+/// A font file. It never changes under its name, so a browser may keep it.
+fn font(bytes: &'static [u8]) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "font/woff2"),
+            (header::CACHE_CONTROL, "public, max-age=604800"),
+        ],
+        bytes,
     )
         .into_response()
 }

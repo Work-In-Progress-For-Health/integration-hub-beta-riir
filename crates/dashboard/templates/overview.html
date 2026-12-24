@@ -39,8 +39,11 @@
     <div class="label">Dead-lettered</div>
   </div>
   <div class="kpi">
-    {# §2.2.2 -- with nobody to ask, there is no count. #}
-    {% if status.azure_configured %}<div class="value">{{ status.kpis.exception_count_1h }}</div>{% else %}<div class="value unknown">Unknown</div>{% endif %}
+    {# §4.2.1 -- a query that did not run counted nothing, which is not zero. #}
+    {% match status.kpis.exception_count_1h %}
+    {% when Some with (count) %}<div class="value">{{ count }}{% if self.exceptions_full() %} or more{% endif %}</div>
+    {% when None %}<div class="value unknown">Unknown</div>
+    {% endmatch %}
     <div class="label">Exceptions (1h)</div>
   </div>
   <div class="kpi">
@@ -122,7 +125,7 @@
   <h2>Recent exceptions</h2>
   {% if status.recent_exceptions.is_empty() %}
   <p class="empty">
-    {% if status.azure_configured %}None in the last hour.{% else %}Unknown — Azure is not configured.{% endif %}
+    {% if status.kpis.exception_count_1h.is_some() %}None in the last hour.{% else if status.azure_configured %}Unknown — the exceptions could not be read.{% else %}Unknown — Azure is not configured.{% endif %}
   </p>
   {% else %}
   {% if redacted %}

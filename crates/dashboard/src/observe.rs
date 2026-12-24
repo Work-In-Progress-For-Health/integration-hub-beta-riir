@@ -184,6 +184,9 @@ pub struct Series {
     pub outgoing: Vec<SeriesPoint>,
     /// The window, as the page labels it: `24h`.
     pub timespan: String,
+    /// Whether the query ran. When it did not, both series are empty and that
+    /// says nothing about the traffic (§4.2.1).
+    pub known: bool,
 }
 
 /// One "Integration Hub Event" trace (§4.3.1's "Messages today").
@@ -283,8 +286,9 @@ pub struct RetryDelay {
 ///
 /// **No method returns a `Result`.** §4.2 makes every failure an empty
 /// answer, and a `Result` nobody may propagate is an invitation to
-/// propagate it. A failure is expressed in the data — a `None` depth, an
-/// empty list — where the page can render it as "unavailable".
+/// propagate it. A failure is expressed in the data, as `None`, where the page
+/// can render it as "unavailable". **An empty list is an answer**: it was asked,
+/// and there were none (§4.2.1).
 pub trait Observatory: Send + Sync + 'static {
     /// Depths for every queue named, by queue name.
     ///
@@ -308,8 +312,9 @@ pub trait Observatory: Send + Sync + 'static {
     /// Every Container App the dashboard knows about.
     fn containers(&self) -> impl Future<Output = Vec<Container>> + Send;
 
-    /// Exceptions from the last `hours` hours, newest first, at most 200.
-    fn exceptions(&self, hours: u32) -> impl Future<Output = Vec<Exception>> + Send;
+    /// Exceptions from the last `hours` hours, newest first, at most
+    /// [`crate::kql::EXCEPTIONS_LIMIT`]. `None` when they could not be read.
+    fn exceptions(&self, hours: u32) -> impl Future<Output = Option<Vec<Exception>>> + Send;
 
     /// The throughput series over `hours`, binned (§2.3.2).
     fn throughput(
@@ -320,22 +325,27 @@ pub trait Observatory: Send + Sync + 'static {
     ) -> impl Future<Output = Series> + Send;
 
     /// The most recent retry delay per flow, over `hours`.
-    fn retry_delays(&self, hours: u32) -> impl Future<Output = Vec<RetryDelay>> + Send;
+    fn retry_delays(&self, hours: u32) -> impl Future<Output = Option<Vec<RetryDelay>>> + Send;
 
     /// Message events from today, newest first, at most 500 (§4.3.1).
     ///
     /// `workflow_id` narrows to one flow.
-    fn messages(&self, workflow_id: Option<&str>)
-    -> impl Future<Output = Vec<MessageEvent>> + Send;
+    fn messages(
+        &self,
+        workflow_id: Option<&str>,
+    ) -> impl Future<Output = Option<Vec<MessageEvent>>> + Send;
 
     /// Every event sharing one operation id — a distributed trace (§2.1).
-    fn trace(&self, operation_id: &str) -> impl Future<Output = Vec<MessageEvent>> + Send;
+    fn trace(&self, operation_id: &str) -> impl Future<Output = Option<Vec<MessageEvent>>> + Send;
 
     /// The exceptions sharing one operation id, oldest first (§2.1.1).
     ///
-    /// The default is none, which is right for an observatory that cannot ask.
-    fn trace_exceptions(&self, _operation_id: &str) -> impl Future<Output = Vec<Exception>> + Send {
-        async { Vec::new() }
+    /// The default is `None`, which is right for an observatory that cannot ask.
+    fn trace_exceptions(
+        &self,
+        _operation_id: &str,
+    ) -> impl Future<Output = Option<Vec<Exception>>> + Send {
+        async { None }
     }
 
     /// The most recent `MESSAGE_RECEIVED` per workflow (§4.3.1, Alarm 1).
@@ -393,7 +403,7 @@ pub trait Observatory: Send + Sync + 'static {
 /// let azure = Unconfigured;
 ///
 /// assert!(!azure.is_configured());
-/// assert!(azure.exceptions(24).await.is_empty());
+/// assert_eq!(azure.exceptions(24).await, None, "not known, rather than none");
 ///
 /// // And a queue reads as unknown rather than as empty.
 /// let depths = azure.queue_depths(&["inbound".to_string()]).await;
@@ -421,8 +431,8 @@ impl Observatory for Unconfigured {
         Vec::new()
     }
 
-    async fn exceptions(&self, _hours: u32) -> Vec<Exception> {
-        Vec::new()
+    async fn exceptions(&self, _hours: u32) -> Option<Vec<Exception>> {
+        None
     }
 
     async fn throughput(
@@ -440,16 +450,16 @@ impl Observatory for Unconfigured {
         }
     }
 
-    async fn retry_delays(&self, _hours: u32) -> Vec<RetryDelay> {
-        Vec::new()
+    async fn retry_delays(&self, _hours: u32) -> Option<Vec<RetryDelay>> {
+        None
     }
 
-    async fn messages(&self, _workflow_id: Option<&str>) -> Vec<MessageEvent> {
-        Vec::new()
+    async fn messages(&self, _workflow_id: Option<&str>) -> Option<Vec<MessageEvent>> {
+        None
     }
 
-    async fn trace(&self, _operation_id: &str) -> Vec<MessageEvent> {
-        Vec::new()
+    async fn trace(&self, _operation_id: &str) -> Option<Vec<MessageEvent>> {
+        None
     }
 
     async fn last_received(
@@ -494,10 +504,10 @@ mod tests {
         // depends on. Nothing here may panic, block or error.
         let azure = Unconfigured;
 
-        assert!(azure.exceptions(24).await.is_empty());
+        assert_eq!(azure.exceptions(24).await, None);
         assert!(azure.containers().await.is_empty());
         assert!(azure.throughput(1, None, None).await.incoming.is_empty());
-        assert!(azure.retry_delays(1).await.is_empty());
+        assert_eq!(azure.retry_delays(1).await, None);
         assert!(!azure.is_configured());
     }
 
@@ -672,8 +682,9 @@ mod tests {
     async fn an_unconfigured_observatory_has_no_messages_or_traces() {
         // §1.2 — the two pages that show patient data must render with no
         // Azure just like every other.
-        assert!(Unconfigured.messages(None).await.is_empty());
-        assert!(Unconfigured.trace("op-1").await.is_empty());
+        assert_eq!(Unconfigured.messages(None).await, None);
+        assert_eq!(Unconfigured.trace("op-1").await, None);
+        assert_eq!(Unconfigured.trace_exceptions("op-1").await, None);
     }
 
     #[test]

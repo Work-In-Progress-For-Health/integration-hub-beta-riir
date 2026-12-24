@@ -12,9 +12,10 @@
   <h2>Exceptions — last {{ hours }} hours</h2>
   {% if exceptions.is_empty() %}
   <p class="empty">
-    {% if configured %}None.{% else %}Unknown — Azure is not configured.{% endif %}
+    {% if known %}None.{% else if configured %}Unknown — the exceptions could not be read.{% else %}Unknown — Azure is not configured.{% endif %}
   </p>
   {% else %}
+  {% if self.full() %}<p class="empty">The newest {{ exceptions.len() }}. There may be more.</p>{% endif %}
   {% if redacted %}
   {# §1.3.1 -- said here, or `***` reads as the exception's own text. #}
   <p class="empty">Exception messages are <strong>redacted</strong>, because their text can quote a message.</p>

@@ -218,6 +218,10 @@ pub fn alarm3_failures(
     ))
 }
 
+/// How many exceptions [`exceptions`] asks for. A list this long may not be all
+/// of them.
+pub const EXCEPTIONS_LIMIT: usize = 200;
+
 /// §4.3.1's "Exceptions".
 #[must_use]
 pub fn exceptions(hours: u32, resource_id: Option<&str>) -> String {
@@ -232,7 +236,7 @@ pub fn exceptions(hours: u32, resource_id: Option<&str>) -> String {
               appName=AppRoleName,
               operation_Id=OperationId
     | order by timestamp desc
-    | take 200
+    | take {EXCEPTIONS_LIMIT}
     ",
         filter = resource_filter(resource_id),
     )

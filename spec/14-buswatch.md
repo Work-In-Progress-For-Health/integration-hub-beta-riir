@@ -234,6 +234,11 @@ stylesheet sets `--nhs-blue: #2C3E72`. The brand's value is the one used
 here. Flagged rather than silently corrected, because the two pages will not
 match.
 
+§7.2.3 **A page loads nothing from another host.** Rubik is served by BusWatch,
+with its licence, as the dashboard does ([`15-dashboard.md`](15-dashboard.md)
+§2.5.2). Until 2026-12-24 each page asked Google for it, so the tool that shows
+unredacted messages told a third party who was using it and when.
+
 §7.2.2 §1.2's warning appears **on the page**, not only in this document.
 Somebody has to be able to learn that BusWatch applies no redaction without
 reading a specification.

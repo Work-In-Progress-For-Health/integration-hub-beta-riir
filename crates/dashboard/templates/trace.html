@@ -15,6 +15,7 @@
 </section>
 
 {# §2.1.1 -- an operation that failed before it sent an event has only these. #}
+{% if let Some(exceptions) = exceptions %}
 {% if !exceptions.is_empty() %}
 <section class="panel">
   <h2>Exceptions</h2>
@@ -33,6 +34,9 @@
     </tbody>
   </table>
 </section>
+{% endif %}
+{% else if configured %}
+<p class="unavailable">Unknown — this operation&rsquo;s exceptions could not be read.</p>
 {% endif %}
 
 {% endblock %}

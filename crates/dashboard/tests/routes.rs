@@ -153,15 +153,15 @@ impl Observatory for Live {
         }]
     }
 
-    async fn exceptions(&self, _hours: u32) -> Vec<Exception> {
-        vec![Exception {
+    async fn exceptions(&self, _hours: u32) -> Option<Vec<Exception>> {
+        Some(vec![Exception {
             timestamp: "2026-08-21T09:15:00Z".to_string(),
             kind: "ValueError".to_string(),
             outer_message: "a marker only this test uses: 7f3c9a".to_string(),
             severity_level: Some(3),
             app_name: "phw-hl7-server".to_string(),
             operation_id: "op-1".to_string(),
-        }]
+        }])
     }
 
     async fn throughput(
@@ -182,15 +182,16 @@ impl Observatory for Live {
             // Echoed back, so a route that ignored `hours` is caught
             // here rather than by a chart drawing the wrong window.
             timespan: format!("{hours}h"),
+            known: true,
         }
     }
 
-    async fn retry_delays(&self, _hours: u32) -> Vec<RetryDelay> {
-        Vec::new()
+    async fn retry_delays(&self, _hours: u32) -> Option<Vec<RetryDelay>> {
+        Some(Vec::new())
     }
 
-    async fn messages(&self, _workflow_id: Option<&str>) -> Vec<MessageEvent> {
-        vec![MessageEvent {
+    async fn messages(&self, _workflow_id: Option<&str>) -> Option<Vec<MessageEvent>> {
+        Some(vec![MessageEvent {
             timestamp: "2026-08-22T09:15:00Z".to_string(),
             event_type: "MESSAGE_RECEIVED".to_string(),
             workflow_id: "phw-to-mpi".to_string(),
@@ -204,14 +205,14 @@ impl Observatory for Live {
                  PID|||8888888^^^252^PI||SURNAME^FORENAME||19990101|M"
                     .to_string(),
             ),
-        }]
+        }])
     }
 
-    async fn trace(&self, _operation_id: &str) -> Vec<MessageEvent> {
+    async fn trace(&self, _operation_id: &str) -> Option<Vec<MessageEvent>> {
         self.messages(None).await
     }
 
-    async fn trace_exceptions(&self, _operation_id: &str) -> Vec<Exception> {
+    async fn trace_exceptions(&self, _operation_id: &str) -> Option<Vec<Exception>> {
         self.exceptions(1).await
     }
 
@@ -577,15 +578,15 @@ async fn exception_text_is_escaped_rather_than_injected() {
         async fn containers(&self) -> Vec<Container> {
             Vec::new()
         }
-        async fn exceptions(&self, _hours: u32) -> Vec<Exception> {
-            vec![Exception {
+        async fn exceptions(&self, _hours: u32) -> Option<Vec<Exception>> {
+            Some(vec![Exception {
                 timestamp: "2026-08-21T09:15:00Z".to_string(),
                 kind: "<script>alert('x')</script>".to_string(),
                 outer_message: "<img src=x onerror=alert(1)>".to_string(),
                 severity_level: None,
                 app_name: "x".to_string(),
                 operation_id: "y".to_string(),
-            }]
+            }])
         }
         async fn throughput(
             &self,
@@ -595,14 +596,14 @@ async fn exception_text_is_escaped_rather_than_injected() {
         ) -> Series {
             Series::default()
         }
-        async fn retry_delays(&self, _hours: u32) -> Vec<RetryDelay> {
-            Vec::new()
+        async fn retry_delays(&self, _hours: u32) -> Option<Vec<RetryDelay>> {
+            Some(Vec::new())
         }
-        async fn messages(&self, _workflow_id: Option<&str>) -> Vec<MessageEvent> {
-            Vec::new()
+        async fn messages(&self, _workflow_id: Option<&str>) -> Option<Vec<MessageEvent>> {
+            Some(Vec::new())
         }
-        async fn trace(&self, _operation_id: &str) -> Vec<MessageEvent> {
-            Vec::new()
+        async fn trace(&self, _operation_id: &str) -> Option<Vec<MessageEvent>> {
+            Some(Vec::new())
         }
         async fn last_received(
             &self,
@@ -1394,8 +1395,8 @@ impl Observatory for OneFailureAMinute {
     async fn containers(&self) -> Vec<Container> {
         Vec::new()
     }
-    async fn exceptions(&self, _hours: u32) -> Vec<Exception> {
-        Vec::new()
+    async fn exceptions(&self, _hours: u32) -> Option<Vec<Exception>> {
+        Some(Vec::new())
     }
     async fn throughput(
         &self,
@@ -1405,14 +1406,14 @@ impl Observatory for OneFailureAMinute {
     ) -> Series {
         Series::default()
     }
-    async fn retry_delays(&self, _hours: u32) -> Vec<RetryDelay> {
-        Vec::new()
+    async fn retry_delays(&self, _hours: u32) -> Option<Vec<RetryDelay>> {
+        Some(Vec::new())
     }
-    async fn messages(&self, _workflow_id: Option<&str>) -> Vec<MessageEvent> {
-        Vec::new()
+    async fn messages(&self, _workflow_id: Option<&str>) -> Option<Vec<MessageEvent>> {
+        Some(Vec::new())
     }
-    async fn trace(&self, _operation_id: &str) -> Vec<MessageEvent> {
-        Vec::new()
+    async fn trace(&self, _operation_id: &str) -> Option<Vec<MessageEvent>> {
+        Some(Vec::new())
     }
     /// Two hours ago, whatever the time is.
     async fn last_received(
@@ -1673,4 +1674,89 @@ async fn the_alarm_page_says_whether_anybody_will_be_told() {
     let (_, page) = app.get("/alarms").await;
     assert!(page.contains("<strong>cannot be sent</strong>"), "{page}");
     assert!(page.contains("ALERT_EMAIL_TO"), "{page}");
+}
+
+/// Azure is there, and no Log Analytics query can be run.
+struct LogsDown;
+
+impl Observatory for LogsDown {
+    async fn queue_depths(&self, queues: &[String]) -> BTreeMap<String, QueueDepths> {
+        Live.queue_depths(queues).await
+    }
+    async fn containers(&self) -> Vec<Container> {
+        Live.containers().await
+    }
+    async fn exceptions(&self, _hours: u32) -> Option<Vec<Exception>> {
+        None
+    }
+    async fn throughput(
+        &self,
+        _hours: u32,
+        _health_board: Option<&str>,
+        _workflow_id: Option<&str>,
+    ) -> Series {
+        Series::default()
+    }
+    async fn retry_delays(&self, _hours: u32) -> Option<Vec<RetryDelay>> {
+        None
+    }
+    async fn messages(&self, _workflow_id: Option<&str>) -> Option<Vec<MessageEvent>> {
+        None
+    }
+    async fn trace(&self, _operation_id: &str) -> Option<Vec<MessageEvent>> {
+        None
+    }
+    async fn last_received(
+        &self,
+        _workflow_ids: &[String],
+    ) -> Option<BTreeMap<String, time::OffsetDateTime>> {
+        None
+    }
+    async fn last_sent(
+        &self,
+        _workflow_ids: &[String],
+    ) -> Option<BTreeMap<String, time::OffsetDateTime>> {
+        None
+    }
+    async fn failure_counts(
+        &self,
+        _workflow_ids: &[String],
+        _window_minutes: u32,
+    ) -> Option<BTreeMap<String, u64>> {
+        None
+    }
+    fn is_configured(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn a_log_query_that_failed_is_not_shown_as_nothing_found() {
+    // §4.2.1. Each page said "None" or drew nothing, with only a log line to
+    // say why.
+    let app = app_with(LogsDown);
+    for (path, wanted) in [
+        ("/", "the exceptions could not be read"),
+        ("/exceptions", "the exceptions could not be read"),
+        ("/messages", "the message events could not be read"),
+        ("/trace/op-1", "the message events could not be read"),
+        ("/trace/op-1", "exceptions could not be read"),
+    ] {
+        let (status, body) = app.get(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(body.contains(wanted), "{path}: {body}");
+        assert!(!body.contains("Azure is not configured"), "{path}: {body}");
+    }
+
+    let status = app.json("/api/status").await;
+    assert!(status["kpis"]["exception_count_1h"].is_null(), "{status}");
+    assert_eq!(app.json("/api/messages").await["messages_known"], false);
+    assert_eq!(app.json("/api/hl7-throughput").await["known"], false);
+    let metrics = app.json("/api/servicebus-metrics").await;
+    assert_eq!(metrics["series_known"], false);
+
+    // And the other side: they ran.
+    let app = app_with(Live);
+    assert_eq!(app.json("/api/messages").await["messages_known"], true);
+    assert_eq!(app.json("/api/hl7-throughput").await["known"], true);
 }

@@ -1473,8 +1473,9 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       every flow on it), `ultra7 validate` (`#489`, `#509`), the mock receivers
       (`#497`, `#528`) and `promslens` (`#511`). `#520` is not ported, on
       purpose.
-- [ ] **W14** Dashboard: an exception or retry query that fails shows as none
-      ([`spec/15`](spec/15-dashboard.md) §10.8.3). `buswatch` still loads its font
-      from Google (§2.5.2 there is the dashboard's rule).
+- [x] **W14** Dashboard: a log query that fails no longer reads as "none", on
+      the overview, exceptions, messages and trace pages and in the APIs
+      ([`spec/15`](spec/15-dashboard.md) §4.2.1). `buswatch` serves its own font
+      ([`spec/14`](spec/14-buswatch.md) §7.2.3). **Done 2026-12-24.**
 - [ ] **W11** Hub team or PHW: do live PHW control ids end with the patient's NHS
       number, as the test messages do? Not confirmed (spec/04 §2.13).

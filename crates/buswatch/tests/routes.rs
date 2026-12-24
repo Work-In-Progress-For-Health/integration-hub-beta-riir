@@ -564,6 +564,30 @@ async fn the_static_assets_are_served() {
 
     let (status, _) = app.get("/static/DHCW-logo-RGB-White.png").await;
     assert_eq!(status, StatusCode::OK);
+
+    // §7.2.3 — the font too, with its licence.
+    for path in ["/static/rubik-latin.woff2", "/static/rubik-latin-ext.woff2"] {
+        assert!(css.contains(path), "{path} is not in the stylesheet");
+        assert_eq!(app.get(path).await.0, StatusCode::OK, "{path}");
+    }
+    let (_, licence) = app.get("/static/rubik-OFL.txt").await;
+    assert!(licence.contains("SIL Open Font License"), "{licence}");
+}
+
+#[tokio::test]
+async fn a_page_asks_no_other_host_for_anything() {
+    // §7.2.3.
+    let app = App::new();
+    let (_, page) = app.get("/").await;
+    let (_, css) = app.get("/static/buswatch.css").await;
+    for text in [page, css] {
+        for attribute in ["href=\"", "src=\"", "url(\""] {
+            for target in text.split(attribute).skip(1) {
+                let target = target.split('"').next().unwrap();
+                assert!(!target.contains("//"), "{target}");
+            }
+        }
+    }
 }
 
 #[tokio::test]

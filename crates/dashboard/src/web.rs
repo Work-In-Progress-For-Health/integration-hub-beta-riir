@@ -323,8 +323,8 @@ impl<O: Observatory, S: AlarmStore> AppState<O, S> {
             &subscriptions,
             &self.config.flow_queues,
             &containers,
-            &exceptions,
-            &retry_delays,
+            exceptions.as_deref(),
+            retry_delays.as_deref(),
             self.config.thresholds,
             self.azure.is_configured(),
             now(),
@@ -334,23 +334,27 @@ impl<O: Observatory, S: AlarmStore> AppState<O, S> {
     /// Exceptions as they may be shown (§1.3.1).
     ///
     /// The one way a handler gets them, so none can show the original.
-    async fn exceptions(&self, hours: u32) -> Vec<crate::observe::Exception> {
+    async fn exceptions(&self, hours: u32) -> Option<Vec<crate::observe::Exception>> {
         self.azure
             .exceptions(hours)
             .await
+            .map(|found| self.rendered(found))
+    }
+
+    /// Exceptions with their text masked as configured (§1.3.1).
+    fn rendered(&self, found: Vec<crate::observe::Exception>) -> Vec<crate::observe::Exception> {
+        found
             .into_iter()
             .map(|exception| exception.rendered(self.config.redact))
             .collect()
     }
 
     /// One operation's exceptions, as they may be shown (§1.3.1).
-    async fn trace_exceptions(&self, operation_id: &str) -> Vec<crate::observe::Exception> {
+    async fn trace_exceptions(&self, operation_id: &str) -> Option<Vec<crate::observe::Exception>> {
         self.azure
             .trace_exceptions(operation_id)
             .await
-            .into_iter()
-            .map(|exception| exception.rendered(self.config.redact))
-            .collect()
+            .map(|found| self.rendered(found))
     }
 
     /// The depths of the subscriptions that feed flows (§3.4.5).
@@ -581,6 +585,7 @@ async fn api_service_bus<O: Observatory, S: AlarmStore>(
         "incoming": series.incoming,
         "outgoing": series.outgoing,
         "timespan": series.timespan,
+        "series_known": series.known,
         "queues": rows,
         // §10.5.5 -- beside the existing fields, which do not change.
         "topics": topics.as_ref().map_or_else(Vec::new, |topics| {
@@ -720,6 +725,11 @@ impl OverviewPage {
         flows.filter(|flow| !flow.unseen.is_empty()).collect()
     }
 
+    /// Whether there may be more exceptions than were counted.
+    fn exceptions_full(&self) -> bool {
+        self.status.kpis.exception_count_1h >= Some(crate::kql::EXCEPTIONS_LIMIT)
+    }
+
     /// Whether everything was seen, so that "nothing is wrong" can be said.
     fn all_seen(&self) -> bool {
         self.status.azure_configured && self.unseen().is_empty() && self.in_alarm().is_some()
@@ -752,12 +762,21 @@ struct HelpPage {
 struct ExceptionsPage {
     /// What came back, newest first.
     exceptions: Vec<crate::observe::Exception>,
+    /// Whether they could be read (§4.2.1).
+    known: bool,
     /// Whether Azure could be reached at all (§2.2.2).
     configured: bool,
     /// How far back this looked.
     hours: u32,
     /// Whether redaction is on, so the page can say so.
     redacted: bool,
+}
+
+impl ExceptionsPage {
+    /// Whether there may be more than are shown.
+    const fn full(&self) -> bool {
+        self.exceptions.len() >= crate::kql::EXCEPTIONS_LIMIT
+    }
 }
 
 /// The queue depths (§2.1).
@@ -824,6 +843,8 @@ struct QueueRow {
 struct MessagesPage {
     /// The events, newest first.
     messages: Vec<MessageRow>,
+    /// Whether they could be read (§4.2.1).
+    known: bool,
     /// Whether Azure could be reached at all.
     configured: bool,
     /// Which flow was asked for, if any.
@@ -840,8 +861,11 @@ struct TracePage {
     operation_id: String,
     /// Its events, in order.
     messages: Vec<MessageRow>,
-    /// Its exceptions, in order (§2.1.1).
-    exceptions: Vec<crate::observe::Exception>,
+    /// Whether they could be read (§4.2.1).
+    known: bool,
+    /// Its exceptions, in order (§2.1.1), or `None` when they could not be
+    /// read (§4.2.1).
+    exceptions: Option<Vec<crate::observe::Exception>>,
     /// Whether Azure could be reached at all.
     configured: bool,
     /// Whether redaction is on.
@@ -1071,7 +1095,8 @@ async fn exceptions_page<O: Observatory, S: AlarmStore>(
     let exceptions = state.exceptions(EXCEPTION_HOURS).await;
 
     page(&ExceptionsPage {
-        exceptions,
+        known: exceptions.is_some(),
+        exceptions: exceptions.unwrap_or_default(),
         configured: state.azure.is_configured(),
         hours: EXCEPTION_HOURS,
         redacted: state.config.redact,
@@ -1139,7 +1164,9 @@ async fn messages_page<O: Observatory, S: AlarmStore>(
     let redact = state.config.redact;
 
     page(&MessagesPage {
+        known: events.is_some(),
         messages: events
+            .unwrap_or_default()
             .iter()
             .map(|event| MessageRow::from(event, redact))
             .collect(),
@@ -1163,7 +1190,9 @@ async fn trace_page<O: Observatory, S: AlarmStore>(
     page(&TracePage {
         operation_id,
         exceptions,
+        known: events.is_some(),
         messages: events
+            .unwrap_or_default()
             .iter()
             .map(|event| MessageRow::from(event, redact))
             .collect(),
@@ -1192,7 +1221,9 @@ async fn api_messages<O: Observatory, S: AlarmStore>(
         .await;
 
     Json(serde_json::json!({
-        "messages": events,
+        "messages": events.as_deref().unwrap_or_default(),
+        // §4.2.1: an empty list that was not read is not "none".
+        "messages_known": events.is_some(),
         "azure_configured": state.azure.is_configured(),
     }))
     .into_response()

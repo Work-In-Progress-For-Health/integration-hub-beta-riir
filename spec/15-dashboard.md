@@ -392,6 +392,19 @@ otherwise the ambient credential.
 
 §4.2 Every integration MUST degrade to empty rather than raising, per §1.2.
 
+§4.2.1 **Empty because it failed is not the same as empty.** A log query that did
+not run gives no list at all, and a page says *Unknown*, and why. In the APIs the
+lists stay lists, for the scripts, and these say whether they mean anything:
+`exception_count_1h`, `flows_over_1m` and `flows_reporting` are `null`;
+`messages_known`, `known` (`/api/hl7-throughput`) and `series_known`
+(`/api/servicebus-metrics`) are `false`. *Evidence:* until 2026-12-24 a refused
+or timed-out query showed 0 exceptions on the overview, *None* on `/exceptions`,
+and *No message events* on `/messages` and on a trace, with only a log line to say
+otherwise. The alarms were not affected (§5.5.2).
+
+§4.2.2 The exceptions query stops at 200, so a count of 200 is shown as *200 or
+more*.
+
 §4.3 The Log Analytics query texts are a contract with the telemetry names
 of [`04-observability.md`](04-observability.md) §1 and §3. A change to
 either side requires a change to both.
@@ -1597,6 +1610,5 @@ lists queues, topics and subscriptions that belong to no flow; those are on
 §10.8.2 The list is on the page and not in `/api/status`: nothing served here
 would read it.
 
-§10.8.3 *Known gap.* An exception or retry query that **fails** gives an empty
-list, so the overview shows 0 exceptions with only a log line to say why. With
-no Azure configuration at all it reads Unknown.
+§10.8.3 *Closed 2026-12-24.* An exception or retry query that failed gave an empty
+list, so the overview showed 0 exceptions. See §4.2.1.

@@ -5,7 +5,7 @@
    patient data by mistake. #}
 {% if messages.is_empty() %}
 <p class="empty">
-  {% if configured %}No message events.{% else %}Unknown — Azure is not configured.{% endif %}
+  {% if known %}No message events.{% else if configured %}Unknown — the message events could not be read.{% else %}Unknown — Azure is not configured.{% endif %}
 </p>
 {% else %}
 <table>

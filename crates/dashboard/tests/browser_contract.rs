@@ -69,15 +69,15 @@ impl Observatory for Answering {
         }]
     }
 
-    async fn exceptions(&self, _hours: u32) -> Vec<Exception> {
-        vec![Exception {
+    async fn exceptions(&self, _hours: u32) -> Option<Vec<Exception>> {
+        Some(vec![Exception {
             timestamp: "2026-08-22T09:15:00Z".to_string(),
             kind: "ValueError".to_string(),
             outer_message: "boom".to_string(),
             severity_level: Some(3),
             app_name: "phw-hl7-server".to_string(),
             operation_id: "op-1".to_string(),
-        }]
+        }])
     }
 
     async fn throughput(
@@ -96,26 +96,27 @@ impl Observatory for Answering {
                 value: 11.0,
             }],
             timespan: format!("{hours}h"),
+            known: true,
         }
     }
 
-    async fn retry_delays(&self, _hours: u32) -> Vec<RetryDelay> {
-        vec![RetryDelay {
+    async fn retry_delays(&self, _hours: u32) -> Option<Vec<RetryDelay>> {
+        Some(vec![RetryDelay {
             workflow_id: "phw-to-mpi".to_string(),
             delay_seconds: Some(90.0),
             attempt: Some("2".to_string()),
             queue: "mpi-sender-ingress".to_string(),
             microservice_id: "mpi_hl7_sender".to_string(),
             timestamp: "2026-08-22T09:10:00Z".to_string(),
-        }]
+        }])
     }
 
-    async fn messages(&self, _workflow_id: Option<&str>) -> Vec<MessageEvent> {
-        Vec::new()
+    async fn messages(&self, _workflow_id: Option<&str>) -> Option<Vec<MessageEvent>> {
+        Some(Vec::new())
     }
 
-    async fn trace(&self, _operation_id: &str) -> Vec<MessageEvent> {
-        Vec::new()
+    async fn trace(&self, _operation_id: &str) -> Option<Vec<MessageEvent>> {
+        Some(Vec::new())
     }
 
     async fn last_received(

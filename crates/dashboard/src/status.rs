@@ -147,8 +147,10 @@ pub struct Kpis {
     /// The flag §2.2.2 asks for: a browser renders "unavailable" from this
     /// rather than inferring it from a zero.
     pub queues_unknown: usize,
-    /// Exceptions in the last hour.
-    pub exception_count_1h: usize,
+    /// Exceptions in the last hour, at most
+    /// [`EXCEPTIONS_LIMIT`](crate::kql::EXCEPTIONS_LIMIT), or `None` when they
+    /// could not be read.
+    pub exception_count_1h: Option<usize>,
     /// Flows in each state.
     pub flows_healthy: usize,
     /// Flows in each state.
@@ -180,9 +182,11 @@ pub struct Status {
     /// from this, so it is part of the payload rather than only
     /// `/api/servicebus-metrics`.
     pub queues: Vec<QueueRow>,
-    /// The five most recent exceptions.
+    /// The five most recent exceptions. Empty says nothing when
+    /// `kpis.exception_count_1h` is absent.
     pub recent_exceptions: Vec<Exception>,
-    /// The most recent retry delay per flow.
+    /// The most recent retry delay per flow. Empty says nothing when
+    /// `retry_delay_kpis` is absent.
     pub retry_delays: Vec<RetryDelay>,
     /// The retry panel's headline numbers (§2.3.1).
     pub retry_delay_kpis: RetryKpis,
@@ -202,10 +206,11 @@ pub struct QueueRow {
 /// The retry panel's numbers (§2.3.1).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct RetryKpis {
-    /// Flows whose most recent retry delay exceeded a minute.
-    pub flows_over_1m: usize,
-    /// Flows reporting a retry delay at all.
-    pub flows_reporting: usize,
+    /// Flows whose most recent retry delay exceeded a minute, or `None` when the
+    /// delays could not be read.
+    pub flows_over_1m: Option<usize>,
+    /// Flows reporting a retry delay at all, or `None`.
+    pub flows_reporting: Option<usize>,
 }
 
 /// How many exceptions the overview shows.
@@ -230,8 +235,8 @@ const RECENT_EXCEPTIONS: usize = 5;
 ///     &Default::default(),
 ///     &Default::default(),
 ///     &[],
-///     &[],
-///     &[],
+///     None,
+///     None,
 ///     Thresholds::default(),
 ///     false,
 ///     "2026-08-21T09:15:00Z".to_string(),
@@ -240,6 +245,7 @@ const RECENT_EXCEPTIONS: usize = 5;
 /// assert_eq!(status.system_health, Health::Unknown);
 /// assert!(!status.azure_configured);
 /// assert_eq!(status.kpis.total_active_messages, None, "not zero");
+/// assert_eq!(status.kpis.exception_count_1h, None);
 /// assert_eq!(status.kpis.flows_unknown, status.flows.len());
 /// ```
 #[must_use]
@@ -250,8 +256,8 @@ pub fn build(
     subscriptions: &std::collections::BTreeMap<String, QueueDepths>,
     queues: &FlowQueues,
     containers: &[Container],
-    exceptions: &[Exception],
-    retry_delays: &[RetryDelay],
+    exceptions: Option<&[Exception]>,
+    retry_delays: Option<&[RetryDelay]>,
     thresholds: Thresholds,
     azure_configured: bool,
     refreshed_at: String,
@@ -292,7 +298,7 @@ pub fn build(
             total_active_messages: totals(|d| d.active),
             total_dlq_messages: totals(|d| d.dead_letter),
             queues_unknown: all.iter().filter(|d| !d.is_known()).count(),
-            exception_count_1h: exceptions.len(),
+            exception_count_1h: exceptions.map(<[Exception]>::len),
             flows_healthy: count_of(&rows, Health::Healthy),
             flows_warning: count_of(&rows, Health::Warning),
             flows_critical: count_of(&rows, Health::Critical),
@@ -307,15 +313,22 @@ pub fn build(
                 dead_letter_message_count: depths.dead_letter,
             })
             .collect(),
-        recent_exceptions: exceptions.iter().take(RECENT_EXCEPTIONS).cloned().collect(),
+        recent_exceptions: exceptions
+            .unwrap_or_default()
+            .iter()
+            .take(RECENT_EXCEPTIONS)
+            .cloned()
+            .collect(),
         retry_delay_kpis: RetryKpis {
-            flows_over_1m: retry_delays
-                .iter()
-                .filter(|delay| delay.delay_seconds.is_some_and(|seconds| seconds > 60.0))
-                .count(),
-            flows_reporting: retry_delays.len(),
+            flows_over_1m: retry_delays.map(|delays| {
+                delays
+                    .iter()
+                    .filter(|delay| delay.delay_seconds.is_some_and(|seconds| seconds > 60.0))
+                    .count()
+            }),
+            flows_reporting: retry_delays.map(<[RetryDelay]>::len),
         },
-        retry_delays: retry_delays.to_vec(),
+        retry_delays: retry_delays.unwrap_or_default().to_vec(),
     }
 }
 
@@ -532,8 +545,8 @@ mod tests {
             &BTreeMap::new(),
             queues,
             containers,
-            &[],
-            &[],
+            configured.then_some(&[]),
+            configured.then_some(&[]),
             Thresholds::default(),
             configured,
             NOW.to_string(),
@@ -768,8 +781,8 @@ mod tests {
             &BTreeMap::new(),
             &estate(),
             &[],
-            &many,
-            &[],
+            Some(&many),
+            Some(&[]),
             Thresholds::default(),
             true,
             NOW.to_string(),
@@ -777,10 +790,41 @@ mod tests {
 
         assert_eq!(status.recent_exceptions.len(), 5);
         assert_eq!(
-            status.kpis.exception_count_1h, 12,
+            status.kpis.exception_count_1h,
+            Some(12),
             "the count is not capped"
         );
         assert_eq!(status.recent_exceptions[0].outer_message, "boom 0");
+    }
+
+    #[test]
+    fn a_query_that_did_not_run_is_not_none_found() {
+        // §4.2.1. Everything else was read, so only the logs are unknown.
+        let quiet = depths(&[("in", QueueDepths::known(0, 0))]);
+        let built = |exceptions, retries| {
+            build(
+                &quiet,
+                &BTreeMap::new(),
+                &estate(),
+                &[],
+                exceptions,
+                retries,
+                Thresholds::default(),
+                true,
+                NOW.to_string(),
+            )
+        };
+
+        let failed = built(None, None);
+        assert_eq!(failed.kpis.exception_count_1h, None);
+        assert_eq!(failed.retry_delay_kpis.flows_over_1m, None);
+        assert_eq!(failed.retry_delay_kpis.flows_reporting, None);
+        let json = serde_json::to_value(&failed).unwrap();
+        assert!(json["kpis"]["exception_count_1h"].is_null(), "{json}");
+
+        let quiet = built(Some(&[]), Some(&[]));
+        assert_eq!(quiet.kpis.exception_count_1h, Some(0));
+        assert_eq!(quiet.retry_delay_kpis.flows_over_1m, Some(0));
     }
 
     #[test]
@@ -966,8 +1010,8 @@ mod tests {
                 &depths(read),
                 &queues,
                 &[],
-                &[],
-                &[],
+                Some(&[]),
+                Some(&[]),
                 Thresholds::default(),
                 true,
                 NOW.to_string(),
