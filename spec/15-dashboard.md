@@ -1594,7 +1594,7 @@ rules (this stylesheet has no animation to reduce) and the dynamic `lang`
 | Upstream | Here |
 | --- | --- |
 | `#490` corrections | **Ported:** the severity scale (§2.1.2), exceptions on a trace (§2.1.1), the limit on `until` (§10.2.7a), `404` for an unknown source (§10.4.7), one history write at a time (§10.4.4a). **Already so:** `404` for an unknown contact, several e-mail recipients. **No counterpart:** the `ResourceId contains` queries, thresholds in `dashboard.js` |
-| `#491` Rubik, metadata | **Ported:** the font (§2.5.2). The `cav-pms-to-trrr` flow is not in this repository's configuration, so it is not in the list (§3.1.2) |
+| `#491` Rubik, metadata | **Ported:** the font (§2.5.2), and the `cav-pms-to-trrr` flow since it was added to this repository's configuration (§3.1.2) |
 | `#492` triage, `#522` summary | **Ported** as §3.7, on the server and without a script |
 | `#493` help | **Ported** as §2.6: one page with a link from each, and no drawer |
 | `#521` each flow by itself | **Already so:** the flow page has never grouped flows by source |

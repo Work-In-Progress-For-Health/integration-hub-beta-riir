@@ -456,6 +456,7 @@ const LOCAL_READERS: &[(&str, &[&str])] = &[
             "ihb-e2e",
             "ihb-telemetry",
             "ihb-validation",
+            "lims-trrr-mapper",
             "promslens",
             "rest-server",
             "ultra7",

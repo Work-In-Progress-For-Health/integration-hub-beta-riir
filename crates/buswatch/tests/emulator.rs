@@ -17,7 +17,7 @@
 //! # Running them
 //!
 //! ```sh
-//! podman compose -f local/docker-compose.yml up -d
+//! cargo xtask stack up
 //! cargo test -p buswatch --features emulator --test emulator
 //! ```
 

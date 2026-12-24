@@ -31,7 +31,7 @@ Some suites need services and are behind features, so a plain
 `cargo test --workspace` never fails for want of a broker:
 
 ```sh
-podman compose -f local/docker-compose.yml --profile bus up -d
+cargo xtask stack up    # the broker and the database, and nothing that reads the queues
 
 cargo test -p ihb-bus  --features emulator --test emulator -- --test-threads=1
 cargo test -p ihb-sql  --features sqlserver

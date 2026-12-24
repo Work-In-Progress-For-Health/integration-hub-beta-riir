@@ -64,6 +64,7 @@ validation profile.
 | CAV PMS → MPI | `pms-to-mpi` | 2585 | `hl7-server` | *(none)* | *(none)* | topic `…-pms-sender-ingress` | MPI |
 | CAV PMS → WCRS | `cav-pms-to-wcrs` | 2585 (the same server) | `hl7-server` | *(none)* | *(none)* | subscription `…-pms-wcrs-sender-sub` | WCRS, by `db-sender` |
 | CAV PMS → WRRS | `cav-pms-to-wrrs` | 2585 (the same server) | `hl7-server` | *(none)* | *(none)* | subscription `…-pms-wrrs-sender-sub` | WRRS, by `db-sender` |
+| CAV PMS → TRRR | `cav-pms-to-trrr` | 2585 (the same server) | `hl7-server` | topic `…-pms-sender-ingress` | `lims-trrr-mapper` | topic `…-cav-trrr-id-update` | TRRR, by `db-sender` |
 | WPAS → PROMs | `wpas-to-proms` | 8080 | `rest-server` | topic `…-wpas-transformer-ingress` | `xml-fhir-proms-transformer` | `…-fhir-sender` | Promptly, by `rest-sender` |
 
 §2.1.1 Queue names shown as `…-` are prefixed by the namespace and

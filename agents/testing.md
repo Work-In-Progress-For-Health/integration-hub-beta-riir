@@ -27,7 +27,7 @@ never compiled (`autotests = false`). Run one with
 own targets, so `--test emulator` still works.
 
 ```sh
-podman compose -f local/docker-compose.yml --profile bus up -d
+cargo xtask stack up    # the broker and the database, and nothing that reads the queues
 cargo test -p ihb-bus --features emulator --test emulator -- --test-threads=1
 ```
 

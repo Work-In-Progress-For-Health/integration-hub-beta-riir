@@ -26,7 +26,7 @@
 //! # Running it
 //!
 //! ```sh
-//! podman compose -f local/docker-compose.yml up -d
+//! cargo xtask stack up
 //! cargo test -p ihb-e2e --features emulator --test phw_to_mpi -- --test-threads=1
 //! ```
 //!
@@ -90,6 +90,16 @@ fn sample() -> String {
         .replace('\n', "\r")
 }
 
+/// A control id unique to this run, as long as the sample's own prefix. It was a
+/// constant, so a message an interrupted run left behind passed for this one's.
+fn marker() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is after the epoch")
+        .as_nanos();
+    format!("E2E{:020}", nanos % 10_u128.pow(20))
+}
+
 /// A message with a control id unique to this run, so a queue left dirty by
 /// a previous run cannot make this one pass.
 fn unique_sample(marker: &str) -> String {
@@ -111,14 +121,18 @@ async fn bus() -> LiveBus {
         .expect("the emulator is running; see this file's documentation")
 }
 
+/// How long a hop may take. The last receive still runs to the end of its own
+/// window, a minute on a queue without sessions.
+const ARRIVES_WITHIN: Duration = Duration::from_secs(60);
+
 /// Receive from `receiver` until a message carrying `marker` arrives.
 ///
-/// Everything received on the way is settled, so a queue left dirty by an
-/// earlier run is cleaned up rather than getting in the way.
+/// Everything else received on the way is settled, so a queue left dirty by an
+/// earlier run is cleaned up rather than getting in the way. The one returned
+/// is **not** settled: the caller does that when it has used it.
 ///
-/// Gives up after three receives (each up to the bus's own sixty-second
-/// window on an idle queue, `spec/03-message-bus.md` §5.1.2), panicking
-/// with `what` so the failure names the hop that never delivered.
+/// Gives up after [`ARRIVES_WITHIN`], panicking with `what` so the failure
+/// names the hop that never delivered.
 ///
 /// # Why there is no timeout around the receive
 ///
@@ -137,19 +151,15 @@ async fn receive_until(
     marker: &str,
     what: &str,
 ) -> ihb_bus::message::Incoming {
-    for _ in 0..3 {
-        let batch = receiver.receive(50).await.expect("receiving works");
-
-        let mut found = None;
-        for message in &batch {
-            let body = String::from_utf8_lossy(&message.body);
-            if body.contains(marker) {
-                found = Some(message.clone());
+    let deadline = std::time::Instant::now() + ARRIVES_WITHIN;
+    while std::time::Instant::now() < deadline {
+        // One at a time, so what is not this run's is settled and the one that
+        // is comes back unsettled.
+        for message in receiver.receive(1).await.expect("receiving works") {
+            if String::from_utf8_lossy(&message.body).contains(marker) {
+                return message;
             }
-            receiver.settle(message, Outcome::Accepted).await.unwrap();
-        }
-        if let Some(message) = found {
-            return message;
+            receiver.settle(&message, Outcome::Accepted).await.unwrap();
         }
     }
     panic!("timed out waiting for {what}");
@@ -208,7 +218,8 @@ async fn flow() {
     // and settles whatever else it meets on the way, which is both faster
     // than draining four queues and immune to a message another test left
     // behind.
-    let marker = "E2E00000000000000000001";
+    let marker = marker();
+    let marker = marker.as_str();
     let message = unique_sample(marker);
 
     let shutdown = Shutdown::new();
@@ -295,8 +306,7 @@ async fn flow() {
     );
 
     let pre = accept_session(&bus, PRE_TRANSFORM, SESSION).await;
-    let batch = pre.receive(10).await.unwrap();
-    assert!(!batch.is_empty(), "the ingress server forwarded nothing");
+    let batch = [receive_until(&pre, marker, "the ingress server to forward").await];
 
     // The correlation id minted at ingress — the value the whole audit
     // trail rests on (`spec/03-message-bus.md` §4).
@@ -312,8 +322,7 @@ async fn flow() {
 
     // ---- The sender. ------------------------------------------------
     let post = accept_session(&bus, POST_TRANSFORM, "mpi").await;
-    let batch = post.receive(10).await.unwrap();
-    assert!(!batch.is_empty(), "the transformer forwarded nothing");
+    let batch = [receive_until(&post, marker, "the transformer to forward").await];
 
     assert_eq!(
         batch[0].properties["CorrelationId"], correlation_id,
@@ -369,6 +378,7 @@ async fn flow() {
         "with the patient's details intact: {final_message}"
     );
 
+    arrived.settle(&delivered, Outcome::Accepted).await.unwrap();
     arrived.close().await.unwrap();
 
     // ---- And the audit copy ingress wrote. --------------------------
@@ -381,6 +391,7 @@ async fn flow() {
     assert!(event.raw_payload.contains(marker));
     assert!(event.xml_payload.is_some(), "a PHW message renders");
 
+    stored.settle(&seen, Outcome::Accepted).await.unwrap();
     stored.close().await.unwrap();
 
     // ---- Stop everything. -------------------------------------------

@@ -29,3 +29,13 @@ test-group = "shared-sql-server"
 [[profile.smoke.overrides]]
 filter = "binary(against_sql_server)"
 test-group = "shared-sql-server"
+
+# These wait on real polling intervals, about twenty seconds each, and started
+# among the last they were the whole tail of a run. First, they overlap the rest.
+[[profile.default.overrides]]
+filter = "binary(main) and test(fhir_against_the_sender)"
+priority = 100
+
+[[profile.ci.overrides]]
+filter = "binary(main) and test(fhir_against_the_sender)"
+priority = 100

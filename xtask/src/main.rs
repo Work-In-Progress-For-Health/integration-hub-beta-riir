@@ -22,7 +22,7 @@
 //! workspace's path dependencies and rewrites files in the `hl7-rust` and
 //! `er7-rust` checkouts alongside it. Those are separate repositories with
 //! their own formatting; editing them from here would be both surprising and
-//! wrong. `cargo fmt -p <member>`, one member at a time, does not.
+//! wrong. `cargo fmt -p <member>`, naming every member, does not.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -406,9 +406,13 @@ fn declared_msrv() -> Result<String> {
 
 /// Format, or check the formatting of, every member of this workspace.
 ///
-/// Runs `cargo fmt -p <member>` once per member rather than
+/// Runs `cargo fmt` with a `-p` for every member rather than
 /// `cargo fmt --all`, for the reason in the module documentation: `--all`
 /// reaches into the path dependencies and edits other repositories.
+///
+/// One run, not one for each member: that was seven seconds of every commit,
+/// nearly all of it cargo starting. `--check` prints the file and line of each
+/// difference, so nothing is lost by not naming the crate.
 fn fmt(check_only: bool) -> Result<()> {
     let declared = declared_members()?;
     let known: Vec<String> = MEMBERS.iter().map(|m| (*m).to_string()).collect();
@@ -422,32 +426,20 @@ fn fmt(check_only: bool) -> Result<()> {
         );
     }
 
-    let mut unformatted = Vec::new();
-
+    let mut command = Command::new("cargo");
+    command.arg("fmt");
     for member in MEMBERS {
-        let mut command = Command::new("cargo");
-        command.arg("fmt").arg("-p").arg(member);
-        if check_only {
-            command.arg("--").arg("--check");
-        }
-        let status = command
-            .status()
-            .with_context(|| format!("running cargo fmt for {member}"))?;
-        if !status.success() {
-            unformatted.push(*member);
-        }
+        command.arg("-p").arg(member);
     }
-
-    if unformatted.is_empty() {
-        println!("  formatting ok: {}", MEMBERS.join(", "));
-        Ok(())
-    } else {
-        bail!(
-            "these crates are not formatted: {}.\n\
-             Run `cargo xtask fmt`.",
-            unformatted.join(", ")
-        )
+    if check_only {
+        command.arg("--").arg("--check");
     }
+    let status = command.status().context("running cargo fmt")?;
+    if !status.success() {
+        bail!("the files above are not formatted. Run `cargo xtask fmt`.");
+    }
+    println!("  formatting ok: {} crates", MEMBERS.len());
+    Ok(())
 }
 
 /// The workspace member names declared in the root `Cargo.toml`.

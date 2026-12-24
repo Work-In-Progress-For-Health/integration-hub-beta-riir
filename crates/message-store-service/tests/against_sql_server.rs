@@ -13,7 +13,7 @@
 //! # Running them
 //!
 //! ```sh
-//! podman compose -f local/docker-compose.yml up -d
+//! cargo xtask stack up
 //! MSSQL_SA_PASSWORD=... cargo test -p message-store-service --features sqlserver
 //! ```
 //!

@@ -824,6 +824,95 @@ async fn the_lims_flow_writes_a_queue_id_update_row() {
     tear_down();
 }
 
+/// The CAV PMS merges: MLLP in, a row in each of the three databases out.
+///
+/// `pms-hl7-server` → the PMS topic → a subscription filtered to `A40` from
+/// `140` → `db-sender`, and for TRRR the merge mapper and a topic of its own in
+/// between (`spec/09-transformers.md` §11.8). One profile each, one at a time.
+///
+/// The new identifier is this run's own, so a row left by another cannot pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_cav_pms_merge_reaches_its_database() {
+    struct Merge {
+        profile: &'static str,
+        sample: &'static str,
+        script: &'static str,
+        database: &'static str,
+        /// The row as one text, less `WHERE NewIdentifier = …`.
+        select: &'static str,
+        /// That text, with `NEW` for the new identifier.
+        row: &'static str,
+    }
+    const MERGES: [Merge; 3] = [
+        Merge {
+            profile: "cav-pms-to-wcrs",
+            sample: include_str!("../../../local/sample_messages/cav-pms-to-wcrs.sample.hl7"),
+            script: include_str!("../../../local/sql/init-ndr-db.sql"),
+            database: "NDR",
+            select: "SELECT CONCAT(OldIdentifier, '|', OldIdentifierAssigningAuthority, '|', \
+                     NewIdentifier) FROM dbo.IdentifierUpdate",
+            row: "U692047|140|NEW",
+        },
+        Merge {
+            profile: "cav-pms-to-wrrs",
+            sample: include_str!("../../../local/sample_messages/cav-pms-to-wrrs.sample.hl7"),
+            script: include_str!("../../../local/sql/init-drs-db.sql"),
+            database: "DRS",
+            select: "SELECT CONCAT(OldIdentifier, '|', OldIdentifierAssigningAuthority, '|', \
+                     NewIdentifier, '|', NewIdentifierAssigningAuthority) FROM dbo.QueueIdUpdate",
+            row: "U692047|140|NEW|140",
+        },
+        Merge {
+            profile: "cav-pms-to-trrr",
+            sample: include_str!("../../../local/sample_messages/cav-pms-to-trrr.sample.hl7"),
+            script: include_str!("../../../local/sql/init-clinical-results-db.sql"),
+            database: "Clinical_Results",
+            select: "SELECT CONCAT(OldIdentifier, '|', OldIdentifierAssigningAuthority, '|', \
+                     NewIdentifier, '|', NewIdentifierAssigningAuthority) \
+                     FROM dbo.TRRRIdentifierMerge",
+            row: "U692047|140|NEW|140",
+        },
+    ];
+    /// `local/pms-hl7-server.env`.
+    const PMS_PORT: u16 = 2585;
+
+    for merge in MERGES {
+        tear_down();
+        bring_up(merge.profile);
+        apply_script(merge.script).await;
+
+        // Twenty characters is the narrowest of the three columns.
+        let new: String = marker("U").chars().take(20).collect();
+        let message = merge
+            .sample
+            .trim_end()
+            .replace("\r\n", "\n")
+            .replace('\n', "\r")
+            .replace("U363137", &new);
+        assert!(message.contains(&new), "the sample's PID-3 has moved");
+        let ack = send_mllp(PMS_PORT, &message).await;
+        assert!(ack.contains("MSA|AA"), "{}: {ack}", merge.profile);
+
+        let query = format!("{} WHERE NewIdentifier = '{new}'", merge.select);
+        let mut found = None;
+        for _ in 0..90 {
+            found = scalar(merge.database, &query).await;
+            if found.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        assert_eq!(
+            found,
+            Some(merge.row.replace("NEW", &new)),
+            "{}: the merge was accepted and is not in {}",
+            merge.profile,
+            merge.database
+        );
+    }
+    tear_down();
+}
+
 /// The `sa` password the compose stack was started with (`local/.secrets`).
 fn sql_password() -> String {
     std::fs::read_to_string(root().join("local/.secrets"))
@@ -891,13 +980,17 @@ async fn sql_client(
     }
 }
 
-/// Apply `local/sql/init-drs-db.sql`, batch by batch (`GO` is a client-side
-/// separator).
+/// Apply `local/sql/init-drs-db.sql`.
 async fn apply_drs_script() {
+    apply_script(include_str!("../../../local/sql/init-drs-db.sql")).await;
+}
+
+/// Apply a script, batch by batch (`GO` is a client-side separator).
+async fn apply_script(script: &str) {
     let mut client = sql_client("master").await;
     let mut batches = Vec::new();
     let mut batch = String::new();
-    for line in include_str!("../../../local/sql/init-drs-db.sql").lines() {
+    for line in script.lines() {
         if line.trim().eq_ignore_ascii_case("go") {
             batches.push(std::mem::take(&mut batch));
         } else {
@@ -910,7 +1003,7 @@ async fn apply_drs_script() {
         client
             .simple_query(batch.as_str())
             .await
-            .unwrap_or_else(|error| panic!("applying the DRS script: {error}\n{batch}"))
+            .unwrap_or_else(|error| panic!("applying a SQL script: {error}\n{batch}"))
             .into_results()
             .await
             .expect("the batch completes");
@@ -919,7 +1012,12 @@ async fn apply_drs_script() {
 
 /// The first column of the first row of `sql` in `DRS`, as text.
 async fn drs_scalar(sql: &str) -> Option<String> {
-    let mut client = sql_client("DRS").await;
+    scalar("DRS", sql).await
+}
+
+/// The first column of the first row of `sql` in `database`, as text.
+async fn scalar(database: &str, sql: &str) -> Option<String> {
+    let mut client = sql_client(database).await;
     client
         .query(sql, &[])
         .await

@@ -1155,46 +1155,29 @@ the fix unblocks.
       (`gate` in 2m24s, `MSRV` in 59s, `emulator-backed` in 14m19s);
       `pipeline-ado/templates/code-quality-template.yml` now also runs
       `cargo xtask check-arithmetic` and `cargo xtask check-pauses`.
-- [ ] **A5 · Idle session renewal needs a live test** (Codex 12-07 #5). The
-      fix is in (`SESSION_RECEIVE_WAIT` 15 s, so renewal at 20 s can take the
-      receiver mutex). Add the emulator test the audit asked for: an idle
-      receiver across two original lock periods (>125 s), then send and
-      settle on the same receiver; assert a renewal and no reopen.
-      [`spec/03`](spec/03-message-bus.md) §§5.1.2a, 5.5.
-- [ ] **A6 · Upstream `#488` (`578a829`, `cav-pms-to-trrr`)**: add
-      `local-inthub-pms-trrr-merge-mapper-sub` and
-      `local-inthub-cav-trrr-id-update` (subscription
-      `local-inthub-cav-trrr-id-update-db-writer-sub`) to
-      `local/ServiceBusEmulatorConfig.json`; add
-      `local/cav-pms-trrr-merge-mapper.env`,
-      `local/cav-trrr-id-update-db-writer.env`,
-      `local/sample_messages/cav-pms-to-trrr.sample.hl7` and the
-      `cav-pms-to-trrr` profile in `local/docker-compose.yml`; add the CAV PMS
-      `A40` merge test in `crates/lims-trrr-mapper/src/processor.rs`; record
-      the deliberate omission of `Outgoing.message_id` in
-      [`spec/09`](spec/09-transformers.md) §11.5 and
-      [`docs/upstream-sync-2026-10.md`](docs/upstream-sync-2026-10.md).
-- [ ] **A7 · The PHW end-to-end test waits four minutes for nothing**
-      (testing audit §1). `crates/ihb-e2e/tests/phw_to_mpi.rs` asks for 10
-      and 50 messages at its four receives, so each waits out the 60 s
-      window; a local trial asking for one each passed in 0.32, 0.11 and
-      0.11 s. Use a per-run marker (the current one is constant despite its
-      comment), single-message receives, and the remaining deadline as the
-      SDK receive window; test a repeat run with stale events ahead and a
-      missing-event case that fails within the deadline. Same treatment for
-      `crates/ihb-bus/tests/emulator.rs` (one-message probes, 2 s `drain`
-      window): 25 s instead of 362 s locally.
-- [ ] **A8 · Faster tier 1** (testing audit §§2–4): `priority = 100` in
-      `.config/nextest.toml` for the silent-port readiness test, the
-      `fhir_against_the_sender` binary and the two retry-timeout tests
-      (median 17.3 s → 9.7 s locally; pilot on the hosted runner); one
-      `cargo fmt` invocation with every `-p` in `xtask fmt`, re-running per
-      member only on failure (4.4 s → 0.5 s; amend `spec/17` §1.0, which
-      specifies one invocation per member); narrow `Tier::Stack` in
-      `xtask/src/gate.rs` to the 42 feature-gated cases (`--test emulator
-      --test against_sql_server`) plus `phw_to_mpi`, with a drift check
-      that no live target disappears, and update
-      [`spec/21`](spec/21-local-ci.md).
+- [x] **A5 · Idle session renewal needs a live test** (Codex 12-07 #5).
+      **Done 2026-12-24:** `an_idle_session_is_kept_past_two_lock_periods` in the
+      emulator suite holds an idle session for 125 s, then receives and settles on
+      the same receiver.
+- [x] **A6 · Upstream `#488` (`578a829`, `cav-pms-to-trrr`)**. **Done
+      2026-12-24:** topic, subscriptions, `.env` files, sample, Compose profile,
+      dashboard flow and mapper test ([`spec/09`](spec/09-transformers.md) §11.8).
+      A new Compose test sends all three CAV PMS merges through the containers and
+      finds each row in its database, `cav-pms-to-wcrs` for the first time.
+- [x] **A7 · The PHW end-to-end test waits four minutes for nothing**
+      (testing audit §1). **Done 2026-12-24:** 0.4 s, with a control id of its own
+      each run. Most of the wait had gone when `receive` stopped holding a lone
+      message ([`spec/03`](spec/03-message-bus.md) §5.1.2c). The emulator suite's
+      drains wait 5 s, not 60. What it still takes, six minutes, is timeouts that
+      are the thing tested. The documented way to start the broker also started
+      `message-store-service`, which took the tests' messages; the documents now
+      say `cargo xtask stack up`.
+- [ ] **A8 · Faster tier 1** (testing audit §§2–4). **Done 2026-12-24:** one
+      `cargo fmt` run for every member (3 s, was 7 s), and the four 20-second
+      tests start first (`.config/nextest.toml`). Still open: narrow
+      `Tier::Stack` in `xtask/src/gate.rs` to the feature-gated cases plus
+      `phw_to_mpi`, with a drift check that no live target disappears, and
+      update [`spec/21`](spec/21-local-ci.md).
 - [ ] **A9 · Live tiers**: run `cargo xtask gate --tier stack` and
       `--tier flows` with Podman up, one Compose profile at a time
       (`spec/14` §6.1), and `cargo test -p db-sender --features sqlserver` for

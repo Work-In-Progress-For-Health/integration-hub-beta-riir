@@ -1178,7 +1178,9 @@ extractor of `10` §7.5): a `PID` never reaches a log line or an event.
 §11.5 **Output.** One message per input: the JSON object of §11.3 as the body,
 the egress session of §11.2, and **no Service Bus `message_id`** (unlike §10.4:
 an `A40` is mapped by two mappers into one topic, and a shared id would let
-duplicate detection drop the second request; upstream sets none). The inbound
+duplicate detection drop the second request; upstream has reused the inbound id
+since `#488`, for tracing, and this does not: the correlation id already traces
+it). The inbound
 application properties (correlation id, trace context) are forwarded, then
 `MessageControlId` (`MSH-10`) is set and `MessageType` is set **only if the
 inbound had none** (an `A40` stays `A40`), so a sender can log a request
@@ -1195,6 +1197,11 @@ an identifier). A body that is not UTF-8 is dead-lettered as `InvalidEncoding`
 publish abandons** the message, and everything behind it in the batch (§1.7),
 for redelivery: publishing is the only side effect, so a retry is safe, and a
 message whose request was not published is never completed.
+
+§11.8 **CAV PMS merges** (upstream `#488`, `578a829`). The same image with
+`TRRR_MAPPING_TYPE=MERGE` on a subscription of the PMS topic filtered to `A40`
+from `140`, publishing to a topic of its own that one `db-sender` reads. Local
+profile `cav-pms-to-trrr`. No code differs. Upstream deploys it to dev only.
 
 §11.7 Tests: every mapping case of `#458` (kept, moved with the code), the
 JSON field names and count for both types (the contract with

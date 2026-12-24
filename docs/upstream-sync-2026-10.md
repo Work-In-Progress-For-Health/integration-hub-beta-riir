@@ -146,7 +146,7 @@ touched crates were. `spUpdateIdentifier`'s parameter widths are unknown, so
 
 - `pms-to-mpi`: the A28 sample to `pms-hl7-server` :2585 returned `MSA|AA`; `pms-mpi-hl7-sender` delivered it to the topic mock, which acknowledged it. Pass.
 - `cav-pms-to-wrrs`: the A40 sample returned `MSA|AA`; `QueueIdUpdate` in DRS holds old `U692047`, new `U363137`, authority `140` (`dbo.prQueueIdUpdate`). Pass.
-- Not run: `cav-pms-to-wcrs` (changed only by the session id), the lookup, dashboard and WPAS profiles.
+- Not run: `cav-pms-to-wcrs` (changed only by the session id; run 2026-12-24, see `#488`), the lookup, dashboard and WPAS profiles.
 
 ## `#467` LIMS TRRR mapper and per-board senders (`1c2d314`)
 
@@ -170,6 +170,20 @@ touched crates were. `spUpdateIdentifier`'s parameter widths are unknown, so
 `MSSQL_TEST_PORT` and `SQL_PORT` on `ihb-sql` now allow pointing them at a
 non-1433 port when port 1433 is occupied); anything against real Azure Service
 Bus or Log Analytics (no credentials); the dashboard's new KQL.
+
+## `#488` CAV PMS merges to TRRR (`578a829`)
+
+**Ported 2026-12-24**: the topic `local-inthub-cav-trrr-id-update`, the filtered
+subscription of the PMS topic, two `.env` files, the sample and the profile
+`cav-pms-to-trrr` ([`spec/09`](../spec/09-transformers.md) §11.8). Not ported:
+publishing with the inbound `message_id` (§11.5 there says why); the rollback when
+`db-sender` closes, which a dropped connection already does; the release entries,
+which are in the Hub's own pipeline.
+
+**Run, 2026-12-24**, by the new Compose test
+`every_cav_pms_merge_reaches_its_database`: the A40 samples of `cav-pms-to-wcrs`,
+`cav-pms-to-wrrs` and `cav-pms-to-trrr` each became the expected row in `NDR`,
+`DRS` and `Clinical_Results`. Pass.
 
 ## Upstream commits after `#488`, to `#536` (`9411113`, 2026-12-23)
 

@@ -106,6 +106,7 @@ fn the_sample_messages_are_valid_for_their_flows() {
         ("pms-to-mpi.sample.hl7", Profile::Flow(Flow::Phw)),
         ("cav-pms-to-wcrs.sample.hl7", Profile::Flow(Flow::Phw)),
         ("cav-pms-to-wrrs.sample.hl7", Profile::Flow(Flow::Phw)),
+        ("cav-pms-to-trrr.sample.hl7", Profile::Flow(Flow::Phw)),
         ("paris-to-mpi.sample.hl7", Profile::Flow(Flow::Paris)),
         ("chemocare-to-mpi.sample.hl7", Profile::Flow(Flow::Chemo)),
         ("pims-to-mpi.sample.hl7", Profile::Flow(Flow::Pims)),

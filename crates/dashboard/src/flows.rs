@@ -54,7 +54,7 @@ pub struct Flow {
 /// assert!(flow("mpi-to-topic").is_some());
 /// assert!(flow("mpi-outbound").is_none(), "the Python's name is not a workflow id");
 /// ```
-pub const FLOWS: [Flow; 17] = [
+pub const FLOWS: [Flow; 18] = [
     Flow {
         workflow_id: "phw-to-mpi",
         label: "PHW → MPI",
@@ -184,6 +184,14 @@ pub const FLOWS: [Flow; 17] = [
         transformer: None,
     },
     Flow {
+        workflow_id: "cav-pms-to-trrr",
+        label: "CAV PMS → TRRR",
+        source: "CAV PMS",
+        destination: "TRRR",
+        port: 2585,
+        transformer: Some("lims-trrr-mapper"),
+    },
+    Flow {
         workflow_id: "wpas-to-proms",
         label: "WPAS → PROMs",
         source: "WPAS",
@@ -233,6 +241,7 @@ mod tests {
                 "pms-to-mpi",
                 "cav-pms-to-wcrs",
                 "cav-pms-to-wrrs",
+                "cav-pms-to-trrr",
                 "wpas-to-proms",
             ]
         );

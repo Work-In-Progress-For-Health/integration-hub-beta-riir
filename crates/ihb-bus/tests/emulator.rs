@@ -10,7 +10,7 @@
 //! # Running them
 //!
 //! ```sh
-//! podman compose -f local/docker-compose.yml up -d
+//! cargo xtask stack up    # not `compose up`: message-store-service reads these queues
 //! cargo test -p ihb-bus --features emulator --test emulator
 //! ```
 //!
@@ -121,7 +121,7 @@ fn require_emulator() {
         TcpStream::connect_timeout(&address, Duration::from_secs(2)).is_ok(),
         "nothing is listening on {address}, so the Service Bus emulator is \
          not running. Start it with:\n\n    \
-         podman compose -f local/docker-compose.yml --profile bus up -d\n\n\
+         cargo xtask stack up\n\n\
          This is not a defect in the code under test."
     );
 }
@@ -165,9 +165,16 @@ async fn accept_session(bus: &LiveBus, queue: &str, session: &str) -> LiveReceiv
 }
 
 /// Settle everything, so a run leaves the queue as it found it.
+///
+/// Five seconds, where a service waits sixty: the link is open by now, so a
+/// message that is there arrives at once, and every drain ends by waiting for
+/// one that is not. Three of them were half of this file's running time.
 async fn drain(receiver: &LiveReceiver) {
     loop {
-        let delivered = receiver.receive(50).await.unwrap();
+        let delivered = receiver
+            .receive_within(50, Duration::from_secs(5))
+            .await
+            .unwrap();
         if delivered.is_empty() {
             break;
         }
@@ -369,6 +376,56 @@ async fn a_session_lock_is_renewed_while_a_batch_is_held() {
             .await
             .expect("the session lock was still held, so settling works");
     }
+    receiver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_idle_session_is_kept_past_two_lock_periods() {
+    // spec/03-message-bus.md §5.1.2, §5.1.3 — the lock is renewed every twenty
+    // seconds, and a receive holds the receiver while it waits. A session with
+    // nothing on it waits all the time, and when a receive waited the full
+    // minute the renewal never got its turn: the session was lost, and the
+    // next message found nobody holding it.
+    const LOCK: Duration = Duration::from_secs(60);
+    let bus = bus().await;
+    let session = session("idle");
+    let receiver = accept_session(&bus, SESSION_QUEUE, &session).await;
+    // Of a run that stopped half-way, before the clock starts.
+    drain(&receiver).await;
+    let renewer = receiver
+        .renew_session_lock()
+        .expect("a session receiver has a lock to renew");
+
+    // As the receive loop does. Real time is the thing under test: the lock
+    // is the broker's, and no virtual clock reaches it (spec/17 §5.3).
+    let began = std::time::Instant::now();
+    while began.elapsed() < LOCK * 2 + Duration::from_secs(5) {
+        let delivered = receiver.receive(10).await.expect("still ours");
+        assert_eq!(delivered.len(), 0, "nothing was sent yet");
+    }
+
+    let id = message_id("IDLE");
+    let sender = bus.sender(SESSION_QUEUE).await.unwrap();
+    sender
+        .send(
+            Outgoing::new("after-a-long-silence")
+                .with_message_id(id.clone())
+                .with_session(&session),
+        )
+        .await
+        .unwrap();
+
+    // On the same receiver, which only the holder of the session can do.
+    let delivered = receiver.receive(10).await.unwrap();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].message_id.as_deref(), Some(id.as_str()));
+    receiver
+        .settle(&delivered[0], Outcome::Accepted)
+        .await
+        .expect("the lock outlived two of its periods");
+
+    let ended = renewer.stop().await;
+    assert!(ihb_bus::live::renewal_was_clean(ended), "{ended:?}");
     receiver.close().await.unwrap();
 }
 

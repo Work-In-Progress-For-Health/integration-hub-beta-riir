@@ -42,7 +42,8 @@ podman compose -f local/docker-compose.yml --profile phw-to-mpi up -d
 Profiles include `phw-to-mpi`, `pims-to-mpi`, `pms-to-mpi`,
 `chemo-to-mpi`, `paris-to-mpi`, `mosaiq-to-mpi`, `risp-to-mpi`,
 `lims-to-mpi`, `lims-to-wrrs`, `lims-to-trrr` (and `-update`, `-merge`,
-`-mllp`), `cav-pms-to-wrrs`, `cav-pms-to-wcrs`, `risp-to-wrrs`,
+`-mllp`), `cav-pms-to-wrrs`, `cav-pms-to-wcrs`, `cav-pms-to-trrr`,
+`risp-to-wrrs`,
 `wpas-to-proms`, `mpi-to-topic`, `replay`, `dashboard`, `lookup`.
 Read `local/docker-compose.yml` for the current list.
 

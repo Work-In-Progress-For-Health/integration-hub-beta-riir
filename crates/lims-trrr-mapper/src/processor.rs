@@ -305,6 +305,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_cav_pms_merge_is_mapped_like_a_lims_one() {
+        // spec/09-transformers.md §11.8 (upstream #488). The local sample, as
+        // the wire carries it: `PID-3` has the PMS number and an NHS number.
+        let sample = include_str!("../../../local/sample_messages/cav-pms-to-trrr.sample.hl7");
+        let bus = FakeBus::new();
+        let message = inbound(&bus, &sample.trim_end().replace('\n', "\r"));
+        let sink = bus.sender("mapped");
+        let session = Some("cav-trrr-id-update");
+
+        let outcome = process_one(&message, &sink, session, Mapping::Merge, &events()).await;
+
+        assert_eq!(outcome, Disposition::Complete);
+        let sent = &bus.all_sent("mapped")[0];
+        assert_eq!(sent.session_id.as_deref(), session);
+        assert_eq!(sent.message_id, None, "§11.5");
+        let json: serde_json::Value = serde_json::from_str(&sent.text().unwrap()).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "OldIdentifier": "U692047",
+                "OldIdentifierAssigningAuthority": "140",
+                "NewIdentifier": "U363137",
+                "NewIdentifierAssigningAuthority": "140",
+            })
+        );
+    }
+
+    #[tokio::test]
     async fn the_merge_mapper_publishes_a_merge_with_old_identifier() {
         let bus = FakeBus::new();
         let message = inbound(&bus, A40);

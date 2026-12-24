@@ -235,6 +235,7 @@ services:
       - pms-to-mpi
       - cav-pms-to-wcrs
       - cav-pms-to-wrrs
+      - cav-pms-to-trrr
     networks:
       integration-hub:
         aliases:
@@ -841,6 +842,64 @@ services:
       integration-hub:
         aliases:
           - "pms-wrrs-idupd-ca"
+
+  # CAV PMS -> TRRR merges (upstream #488; spec/09-transformers.md section 11.8): the merge mapper on its
+  # own filtered subscription of the PMS topic, a topic of its own, then db-sender calling
+  # dbo.spProcessIdUpdate. `sql/init-clinical-results-db.sql` creates the database and procedure; nothing
+  # applies it on start-up (no sqlcmd in Edge).
+  cav-pms-trrr-merge-mapper:
+    container_name: "ihb-rs-cav-pms-trrr-merge-mapper"
+    image: "ihb-rs/lims-trrr-mapper:${IHB_TAG:-dev}"
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        BIN: lims-trrr-mapper
+    env_file:
+      - ./cav-pms-trrr-merge-mapper.env
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/health-probe"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      - sb-emulator
+    profiles:
+      - cav-pms-to-trrr
+    networks:
+      integration-hub:
+        aliases:
+          - "cav-pms-trrr-merge-mapper"
+
+  cav-trrr-id-update-db-writer:
+    container_name: "ihb-rs-cav-trrr-id-update-db-writer"
+    image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        BIN: db-sender
+    env_file:
+      - ./cav-trrr-id-update-db-writer.env
+      - ./.secrets
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/health-probe"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      - sb-emulator
+      - sqledge
+    profiles:
+      - cav-pms-to-trrr
+    networks:
+      integration-hub:
+        aliases:
+          - "cav-trrr-id-update-db-writer"
 
   # LIMS -> TRRR (upstream #467; spec/09-transformers.md section 11, spec/10-senders.md section 7.10).
   # Two mappers run the same image with a different TRRR_MAPPING_TYPE: each consumes its own LIMS topic

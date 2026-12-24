@@ -53,7 +53,7 @@ The local container runtime is **Podman**
 
 ```sh
 # The Service Bus emulator and its backing store, for the bus tests.
-podman compose -f local/docker-compose.yml up -d
+cargo xtask stack up
 ```
 
 The workspace depends on the `hl7-2` family and nine crates extracted
