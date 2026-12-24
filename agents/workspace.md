@@ -1,6 +1,6 @@
 # The workspace
 
-39 crates plus `xtask`. Shared libraries first, then runtimes, then the
+41 crates plus `xtask`. Shared libraries first, then runtimes, then the
 binaries that assemble them.
 
 ---
@@ -56,6 +56,7 @@ like it belongs in all three, it belongs in the runtime.
 | `hl7-mock-receiver`, `http-mock-receiver` | Test doubles |
 | `buswatch` | Developer tool: browse queues and messages |
 | `ultra7` | Developer tool: send synthetic HL7/XML/JSON test messages over MLLP, REST or SOAP, repeating with one field changing, and check a message before it goes. Terminal port of the Tk GUI (`spec/ultra7-test-message-sender.md`); in no image |
+| `promslens` | Developer tool: turn a PROMs FHIR Bundle back into WPAS XML, compare the two, and show which XML field feeds which FHIR field, by running the transformer (`spec/promslens.md`); in no image |
 | `integration-hub-tester` | Developer tool: run one message through one component's real library code (transformers, servers, senders) with no Service Bus, and show the result. Terminal port of the Tk "Component Tester" (`spec/integration-hub-tester-component-preview.md`); in no image |
 | `dashboard` | Operations dashboard: flow health, alarms, e-mail |
 | `lookup-service` | Reference-data lookup service for transformers: keyed tables over HTTP, CSV upload, GUI. Phase 1, not production ready; read-only seed store only (`spec/20-lookup-service.md`) |

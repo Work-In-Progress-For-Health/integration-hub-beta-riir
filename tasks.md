@@ -1462,16 +1462,17 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       and did not read Promptly's own `statusUrl`, so every one would have been
       resent. Fixed (spec/10 §8.1a, §8.2a). `DateDeath` no longer reports a null
       or `RESURREC` as a death (spec/03 §4.1a). Not run against Promptly.
-- [ ] **W13** Port upstream `#489` to `#535`. The list is in
-      [`docs/upstream-sync-2026-10.md`](docs/upstream-sync-2026-10.md). Done:
+- [x] **W13** Port upstream `#489` to `#535`. **Done 2026-12-24.** The list is in
+      [`docs/upstream-sync-2026-10.md`](docs/upstream-sync-2026-10.md):
       the reliability fixes (`#498` to `#508`), the per-flow core reference
       settings (`#523`) and the PROMs bundles (`#512`, `#514` to `#517`,
       `#532` to `#534`), topic ingress for `soap-sender` (`#531`) and
       `rest-sender` with its CDR profile (`#503`), core reference through the
       lookup service (`#518`, `#530`) and the `wds-to-cdr` Compose profile, and
       the dashboard (`#490` to `#493`, `#521`, `#522`, `#524`, `#526`, with
-      every flow on it), `ultra7 validate` (`#489`, `#509`) and the mock
-      receivers (`#497`, `#528`). Left: `promslens` (`#511`).
+      every flow on it), `ultra7 validate` (`#489`, `#509`), the mock receivers
+      (`#497`, `#528`) and `promslens` (`#511`). `#520` is not ported, on
+      purpose.
 - [ ] **W14** Dashboard: an exception or retry query that fails shows as none
       ([`spec/15`](spec/15-dashboard.md) §10.8.3). `buswatch` still loads its font
       from Google (§2.5.2 there is the dashboard's rule).

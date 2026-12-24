@@ -48,6 +48,7 @@ members = [
   "crates/rest-server",
   "crates/lookup-service",
   "crates/ultra7",
+  "crates/promslens",
   "crates/ihb-e2e",
   "crates/integration-hub-tester",
 ]

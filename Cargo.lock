@@ -2703,6 +2703,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "promslens"
+version = "0.2.2"
+dependencies = [
+ "roxmltree 0.21.3",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+ "xml-fhir-proms-transformer",
+]
+
+[[package]]
 name = "prost"
 version = "0.14.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"

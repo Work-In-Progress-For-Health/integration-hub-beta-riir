@@ -102,7 +102,7 @@ are the most valuable ones in it.
 spec/          the normative specification — start here
 agents/        longer per-area guides for agents
 docs/          operational documents (cutover runbook, deviation sign-off)
-crates/        39 crates; see agents/workspace.md
+crates/        41 crates; see agents/workspace.md
 xtask/         workspace automation
 local/         Compose stack, .env files, sample messages
 docker/        one parameterised Dockerfile for every service

@@ -187,11 +187,12 @@ crates/
   dashboard                       flow health, alarms, e-mail                [bin]
   lookup-service                  reference-data lookup service (Phase 1)    [bin]
   ultra7                          synthetic HL7/XML/JSON test sender CLI     [bin]
+  promslens                       PROMs Bundle to WPAS XML and back, CLI     [bin]
   integration-hub-tester          one-component preview CLI                  [bin]
   ihb-e2e                         the whole chain, in process and in Compose
 ```
 
-39 crates plus `xtask`. [`agents/workspace.md`](agents/workspace.md)
+41 crates plus `xtask`. [`agents/workspace.md`](agents/workspace.md)
 explains how they fit together; [`tasks.md`](tasks.md) is the order they
 were built in.
 

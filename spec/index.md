@@ -39,6 +39,7 @@ directory says what "built" means.
 | [`tests/optimizations/index.md`](tests/optimizations/index.md) | Local testing and CI optimization specification: `--tier smoke`, `--changed`, clean-room sanitization, pre-push stamp deduplication |
 | [`integration-hub-tester-component-preview.md`](integration-hub-tester-component-preview.md) | Integration Hub tester: developer tool that previews one component's logic on one message, no Service Bus |
 | [`ultra7-test-message-sender.md`](ultra7-test-message-sender.md) | Ultra7: developer tool that sends synthetic test messages (MLLP, REST, SOAP) |
+| [`promslens.md`](promslens.md) | PromsLens: developer tool that turns a PROMs Bundle back into WPAS XML and compares the two |
 | [`rust-msrv-n-minus-2.md`](rust-msrv-n-minus-2.md) | The minimum supported Rust version, and why |
 | [`agents-directory-name-is-lowercase.md`](agents-directory-name-is-lowercase.md) | What an AI agents directory is called |
 

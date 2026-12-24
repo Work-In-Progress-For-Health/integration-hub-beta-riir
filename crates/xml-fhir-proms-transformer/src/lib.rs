@@ -15,8 +15,8 @@
 //!
 //! §1.1 makes this a transformer in the runtime sense — same receive loop,
 //! same configuration — but the payload is a bespoke XML schema, **not**
-//! HL7 v2.xml, so none of the HL7 tooling applies. Nothing else in this
-//! workspace depends on it.
+//! HL7 v2.xml, so none of the HL7 tooling applies. No other service depends on
+//! it; the developer tools do, and `promslens` exists to explain it.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(

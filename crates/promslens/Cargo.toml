@@ -1,0 +1,36 @@
+[package]
+name = "promslens"
+# One integration-test binary, declared below (spec/17 §4.3a).
+autotests = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+description = "Developer tool: turns a PROMs FHIR Bundle back into WPAS XML, compares the two, and shows which XML field feeds which FHIR field."
+
+[lib]
+name = "promslens"
+path = "src/lib.rs"
+
+[[bin]]
+name = "promslens"
+path = "src/main.rs"
+
+[dependencies]
+roxmltree.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+# The transformer this tool explains. It is run, not imitated.
+xml-fhir-proms-transformer.workspace = true
+
+[lints]
+workspace = true
+
+# Every file in `tests/` is a module of this one binary (spec/17 §4.3a).
+[[test]]
+name = "main"
+path = "tests/main.rs"

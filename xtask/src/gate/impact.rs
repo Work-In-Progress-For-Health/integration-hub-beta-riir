@@ -456,7 +456,9 @@ const LOCAL_READERS: &[(&str, &[&str])] = &[
             "ihb-e2e",
             "ihb-telemetry",
             "ihb-validation",
+            "promslens",
             "rest-server",
+            "ultra7",
         ],
     ),
     (
@@ -471,13 +473,15 @@ const LOCAL_READERS: &[(&str, &[&str])] = &[
 
 /// The crates a `local/` path selects. Anything not in [`LOCAL_READERS`] is
 /// Compose configuration (an `.env` file, the stack itself), which the
-/// end-to-end crate exercises. The dashboard also reads the `.env` files: its
-/// flows have to be the workflows they name (`spec/15-dashboard.md` §3.1.2).
+/// end-to-end crate exercises. Two more read the `.env` files: the dashboard's
+/// flows have to be the workflows they name (`spec/15-dashboard.md` §3.1.2), and
+/// `ultra7` knows a server's rules by its port
+/// (`spec/ultra7-test-message-sender.md` §11.2.1).
 fn local_readers(path: &str) -> &'static [&'static str] {
     LOCAL_READERS
         .iter()
         .find(|(prefix, _)| path.starts_with(prefix))
-        .map_or(&["dashboard", "ihb-e2e"], |(_, crates)| crates)
+        .map_or(&["dashboard", "ihb-e2e", "ultra7"], |(_, crates)| crates)
 }
 
 /// Normalize leading `./` and backslashes on a repository-relative path.
@@ -728,7 +732,7 @@ mod tests {
             let impact = classify_paths(&[path.to_string()], &graph);
             assert_eq!(
                 impact.rust_scope,
-                Scope::Packages(vec!["dashboard".into(), "ihb-e2e".into()]),
+                Scope::Packages(vec!["dashboard".into(), "ihb-e2e".into(), "ultra7".into()]),
                 "{path}"
             );
         }

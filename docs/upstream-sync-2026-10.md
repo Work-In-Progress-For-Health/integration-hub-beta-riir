@@ -196,7 +196,7 @@ were with that copy.
 | `#489` (`855f548`), `#509` | `ultra7`: message validation; Python lint | **Ported 2026-12-24**: `ultra7 validate` and `send --validate`, [`spec/ultra7`](../spec/ultra7-test-message-sender.md) §11. `#509` has no counterpart |
 | `#497` (`6ae076f`) | Every MLLP flow delivers to the topic mock receiver | **Ported 2026-12-24.** [`spec/11`](../spec/11-mock-receivers.md) §5.6. The port found that `lims-to-mpi` did not start the mock its sender calls ([`spec/18`](../spec/18-deployment.md) §5.2.5) |
 | `#528` (`1f4fc12`) | `MOCK_ERROR` in the WCRS and TRRR mock procedures | **Ported 2026-12-24.** [`spec/10`](../spec/10-senders.md) §7.9a |
-| `#511` (`1abe901`) | `promslens`: PROMs Bundle to WPAS XML and back | Not yet ported |
+| `#511` (`1abe901`) | `promslens`: PROMs Bundle to WPAS XML and back | **Ported 2026-12-24** as a terminal tool, `crates/promslens`, [`spec/promslens`](../spec/promslens.md). It runs the transformer to find which field feeds which, where upstream keeps a table. Same fields as upstream on 16 Bundles, but for `<pathway>`, which upstream loses on every event after a referral (its §3.4) |
 | `#494`, `#510`, `#513`, `#527`, `#529`, `3d2aaeb` | Agent skills, their release pipeline, `uv` flags, a local commit | Not applicable |
 
 The captured outputs were replayed through the Python at `9411113`: PHW (2),

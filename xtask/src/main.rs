@@ -102,6 +102,7 @@ const MEMBERS: &[&str] = &[
     "rest-server",
     "lookup-service",
     "ultra7",
+    "promslens",
     "ihb-e2e",
     "integration-hub-tester",
 ];
@@ -245,10 +246,11 @@ fn verify_pipelines() -> Result<()> {
         // common Dockerfile) and a Compose service, but nothing is pushed.
         "lookup-service",
         // Developer tooling that is never deployed
-        // (`spec/ultra7-test-message-sender.md` §1.1,
+        // (`spec/ultra7-test-message-sender.md` §1.1, `spec/promslens.md` §1.1,
         // `spec/integration-hub-tester-component-preview.md`): no image, no
         // pipeline, nothing pushed.
         "ultra7",
+        "promslens",
         "integration-hub-tester",
     ];
 
