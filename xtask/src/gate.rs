@@ -121,6 +121,7 @@ fn smoke_steps(
                     "clippy",
                     "--workspace",
                     "--all-targets",
+                    "--all-features",
                     "--",
                     "-D",
                     "warnings",
@@ -151,7 +152,7 @@ fn smoke_steps(
                 clippy_cmd.push(pkg.clone());
             }
             clippy_cmd.extend(
-                ["--all-targets", "--", "-D", "warnings"]
+                ["--all-targets", "--all-features", "--", "-D", "warnings"]
                     .iter()
                     .map(ToString::to_string),
             );
@@ -209,15 +210,17 @@ fn steps(tier: Tier, msrv_version: &str) -> Vec<Step> {
             doc.env.push(("RUSTDOCFLAGS", "-D warnings".to_string()));
             vec![
                 cargo("fmt-check", &["xtask", "fmt-check"]),
-                // Without `--all-features`: the `emulator` and `sqlserver`
-                // features need services tier 1 does not have and belong to
-                // tier 2 (`spec/17` §1, `spec/21` §2.3).
+                // With `--all-features`, unlike the tests: the tests behind a
+                // feature need services to run and none to be compiled, and
+                // one that no longer compiles was found only by tier 2
+                // (`spec/21` §2.3).
                 cargo(
                     "clippy",
                     &[
                         "clippy",
                         "--workspace",
                         "--all-targets",
+                        "--all-features",
                         "--",
                         "-D",
                         "warnings",
@@ -245,21 +248,18 @@ fn steps(tier: Tier, msrv_version: &str) -> Vec<Step> {
             // Run in parallel as `cargo test` runs everything: these tests
             // are isolated by construction, and `--test-threads=1` would
             // hide the contention `spec/17` §9.2.1 exists to prevent.
-            // `ihb-e2e` is excluded because its `compose` feature tears a
-            // whole profile down and up (tier 3, `spec/21` §8.1.1).
-            cargo(
-                "emulator-backed tests",
-                &[
-                    "test",
-                    "--workspace",
-                    "--all-features",
-                    "--exclude",
-                    "ihb-e2e",
-                ],
-            ),
+            live_tests(),
             cargo(
                 "in-process chain",
-                &["test", "-p", "ihb-e2e", "--features", "emulator"],
+                &[
+                    "test",
+                    "-p",
+                    "ihb-e2e",
+                    "--features",
+                    "emulator",
+                    "--test",
+                    "phw_to_mpi",
+                ],
             ),
         ],
         Tier::Flows => vec![cargo(
@@ -278,6 +278,39 @@ fn steps(tier: Tier, msrv_version: &str) -> Vec<Step> {
         )],
         Tier::Msrv => vec![msrv_step(msrv_version)],
     }
+}
+
+/// The crates with tests against the broker or the database: the crate, the
+/// feature that compiles them and the test target that holds them.
+///
+/// Named, rather than `--workspace --all-features`, which also ran again every
+/// test that tier 1 had just run (`spec/21` §8.1.2).
+/// `the_stack_tier_runs_every_live_test` reads the crates and fails when one is
+/// missing here.
+const LIVE_TESTS: [(&str, &str, &str); 6] = [
+    ("buswatch", "emulator", "emulator"),
+    ("db-sender", "sqlserver", "against_sql_server"),
+    ("ihb-bus", "emulator", "emulator"),
+    ("ihb-sql", "sqlserver", "against_sql_server"),
+    ("message-replay-job", "sqlserver", "against_sql_server"),
+    ("message-store-service", "sqlserver", "against_sql_server"),
+];
+
+/// `cargo test` for every one of [`LIVE_TESTS`].
+fn live_tests() -> Step {
+    let mut step = cargo("emulator-backed tests", &["test"]);
+    let targets: std::collections::BTreeSet<&str> =
+        LIVE_TESTS.iter().map(|(_, _, target)| *target).collect();
+    for (package, feature, _) in LIVE_TESTS {
+        step.command.extend(["-p".to_string(), package.to_string()]);
+        step.command
+            .extend(["--features".to_string(), format!("{package}/{feature}")]);
+    }
+    for target in targets {
+        step.command
+            .extend(["--test".to_string(), target.to_string()]);
+    }
+    step
 }
 
 /// `cargo +<msrv> check --workspace --all-targets` (`spec/17` §1.4).
@@ -977,10 +1010,14 @@ mod tests {
 
     #[test]
     fn tier_one_needs_neither_podman_nor_the_stack() {
-        // spec/21 §2.3: no all-features build, no compose feature.
+        // spec/21 §2.3: Clippy compiles the live tests; nothing runs them.
         for step in steps(Tier::Gate, "1.98") {
             let joined = step.command.join(" ");
-            assert!(!joined.contains("all-features"), "{joined}");
+            assert_eq!(
+                joined.contains("all-features"),
+                step.name == "clippy",
+                "{joined}"
+            );
             assert!(!joined.contains("compose"), "{joined}");
             assert!(!joined.contains("podman"), "{joined}");
         }
@@ -1000,8 +1037,57 @@ mod tests {
             .iter()
             .map(|step| step.command.join(" "))
             .collect();
-        assert!(joined[0].contains("--exclude ihb-e2e"), "{joined:?}");
+        assert!(!joined[0].contains("ihb-e2e"), "{joined:?}");
         assert!(!joined[1].contains("compose"), "{joined:?}");
+    }
+
+    #[test]
+    fn the_stack_tier_runs_every_live_test() {
+        // spec/21 §8.1.2: a live test that no tier names is a test that never
+        // runs, and nothing else would say so.
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates");
+        let mut found = Vec::new();
+        for package in std::fs::read_dir(crates).unwrap() {
+            let package = package.unwrap();
+            let name = package.file_name().into_string().unwrap();
+            let Ok(tests) = std::fs::read_dir(package.path().join("tests")) else {
+                continue;
+            };
+            for test in tests {
+                let path = test.unwrap().path();
+                if path.extension() != Some(OsStr::new("rs")) {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let target = path.file_stem().unwrap().to_str().unwrap().to_string();
+                for feature in ["emulator", "sqlserver"] {
+                    if text.contains(&format!("#![cfg(feature = \"{feature}\")]")) {
+                        found.push((name.clone(), feature.to_string(), target.clone()));
+                    }
+                }
+            }
+        }
+        found.sort();
+        let mut named: Vec<_> = LIVE_TESTS
+            .iter()
+            .map(|(package, feature, target)| {
+                (package.to_string(), feature.to_string(), target.to_string())
+            })
+            .collect();
+        // Its own step, because its other feature is tier 3's.
+        named.push((
+            "ihb-e2e".to_string(),
+            "emulator".to_string(),
+            "phw_to_mpi".to_string(),
+        ));
+        named.sort();
+        assert_eq!(found, named);
+
+        let joined = live_tests().command.join(" ");
+        for (package, feature, target) in LIVE_TESTS {
+            assert!(joined.contains(&format!("-p {package} --features {package}/{feature}")));
+            assert!(joined.contains(&format!("--test {target}")));
+        }
     }
 
     #[test]

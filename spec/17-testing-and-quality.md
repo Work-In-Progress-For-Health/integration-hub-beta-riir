@@ -13,7 +13,7 @@ the gate, and `gate.yml` only calls it). It runs, cheapest first:
 
 ```sh
 cargo xtask fmt-check
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo xtask check-arithmetic                # §2.4a
 cargo xtask check-pauses                    # §5.3.1
 cargo nextest run --workspace               # 21-local-ci.md §2.4
@@ -27,9 +27,10 @@ cargo +$(cargo xtask msrv) check --workspace --all-targets   # §1.4, when a
 ```
 
 The list is shown for reading only; the task is what runs, and a test in
-`xtask` fails if the workflow lists a step of its own. Clippy and the tests
-run **without** `--all-features`: the `emulator` and `sqlserver` features
-need services and are tier 2 (`21-local-ci.md` §2.1, §9.2 below).
+`xtask` fails if the workflow lists a step of its own. The tests run
+**without** `--all-features`: the `emulator` and `sqlserver` features need
+services and are tier 2 (`21-local-ci.md` §2.1, §9.2 below). Clippy runs with
+it, because compiling those tests needs nothing (`21-local-ci.md` §8.1.2).
 
 §1.4 **The MSRV is checked, not intended.** The workspace declares
 `rust-version` under `[workspace.package]`, and the gate builds against that

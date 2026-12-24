@@ -39,9 +39,9 @@ expensive ones when it matters:
 | Tier | Name | Runs | Needs | Typical time |
 | --- | --- | --- | --- | --- |
 | 0 | `fast` | `fmt-check` | nothing | seconds |
-| 0.5 | `smoke` | `fmt-check`, `check-arithmetic`, `check-pauses`, `clippy --all-targets -- -D warnings`, and `--lib` unit tests (`cargo nextest --profile smoke`, or `cargo test --lib` when `IHB_NEXTEST=0`) | a toolchain | seconds |
+| 0.5 | `smoke` | `fmt-check`, `check-arithmetic`, `check-pauses`, `clippy --all-targets --all-features -- -D warnings`, and `--lib` unit tests (`cargo nextest --profile smoke`, or `cargo test --lib` when `IHB_NEXTEST=0`) | a toolchain | seconds |
 | 1 | `gate` | §1's steps (the tests under `cargo nextest`, §2.4), `cargo xtask check-arithmetic` (`spec/17` §2.4a), `cargo xtask check-pauses` (`spec/17` §5.3.1), `cargo doc`, `verify-dictionaries`, `verify-pipelines`, `cargo deny`; MSRV `check` when `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml` changed since the merge base | a toolchain | minutes |
-| 2 | `stack` | the `emulator` and `sqlserver` feature tests (`17-testing-and-quality.md` §9.2) | Podman; the `bus` Compose profile | ~9 min |
+| 2 | `stack` | the `emulator` and `sqlserver` feature tests (`17-testing-and-quality.md` §9.2) | Podman; `cargo xtask stack up` | ~5 min |
 | 3 | `flows` | each `ihb-e2e` flow, **one Compose profile at a time** | Podman | ~4 min per flow, cold |
 
 `--changed [BASE]` narrows tier `smoke` (`cargo xtask gate --tier smoke --changed [BASE]`)
@@ -224,6 +224,16 @@ and reading the next failure rather than by guessing, on 2026-11-04:
 Every other suite ran green on the runner in that run: the `ihb-bus`
 emulator tests (70 s), the SQL Server tests and the rest. That is the first
 time the emulator tier has had a hosted record.
+
+§8.1.2 **Tier 2 runs the live tests and nothing else** (2026-12-24). It was
+`cargo test --workspace --all-features`, which ran again every test tier 1 had
+just run. It now names the six crates that have live tests, and
+`the_stack_tier_runs_every_live_test` reads the crates and fails when one is not
+named. Tier 1's Clippy has `--all-features`, so a live test that no longer
+compiles is found in tier 1; before, only tier 2 compiled them. On an M4 Max
+the tier took 320 s, was 532 s, with the same 54 live tests.
+The dashboard's `cosmos` tests are in no tier: they need a third service, and
+are run by hand (`15-dashboard.md` §5.6.5).
 
 §8.2 The three gate lists of §1.2 disagree. **Closed** (2026-11-17):
 `gate.yml` calls `cargo xtask gate`, `AGENTS.md` and
