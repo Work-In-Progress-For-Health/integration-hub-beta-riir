@@ -784,9 +784,14 @@ async fn whichever_session_is_waiting_on_a_subscription_is_accepted_and_a_messag
         message.properties["DeadLetterErrorDescription"],
         "the receiver rejected it"
     );
+    // Only clearing up, and the emulator may drop the link here as well: what
+    // is left is read, and passed over, by the next run.
     for message in &found {
-        dead.settle(message, Outcome::Accepted).await.unwrap();
+        if let Err(error) = dead.settle(message, Outcome::Accepted).await {
+            assert!(error.is_session_lost(), "{error}");
+            break;
+        }
     }
-    dead.close().await.unwrap();
+    let _ = dead.close().await;
     drop(sender);
 }
