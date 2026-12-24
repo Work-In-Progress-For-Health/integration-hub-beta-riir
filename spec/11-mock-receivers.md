@@ -187,7 +187,7 @@ mode.
 
 §3.10 **The Promptly mock** (upstream `#442`, `#454`). The same binary also
 answers the WPAS-Promptly `$process-message` asynchronous API, so
-`fhir-sender` ([`10-senders.md`](10-senders.md) §8) can be tested without
+`rest-sender` ([`10-senders.md`](10-senders.md) §8) can be tested without
 Promptly. `crates/http-mock-receiver/src/fhir.rs`.
 
 | Request | Answer |
@@ -216,7 +216,7 @@ is forgotten.
 
 §3.10.0 **The operation path is matched with `$` literal or as `%24`.** The
 local env files must write it `%24process-message` (Compose reads a bare
-`$process` as a variable), and `fhir-sender` sends the URL as configured.
+`$process` as a variable), and `rest-sender` sends the URL as configured.
 Upstream's FastAPI decodes the path before routing; matching only the literal
 `$` made the request fall through to the SOAP endpoint, which answered
 `500` "No HL7 payload found". Found by the `wpas-to-proms` compose run
@@ -230,7 +230,23 @@ queue, and an end-to-end test can read the queue to confirm a message reached
 the end of the flow. **Deviation:** upstream logs a failed forward and still
 answers `202`. Here it answers `500`, for the reason §3.9 gives for SOAP: a
 `202` that forwarded nothing makes a test waiting on the queue hang rather
-than fail, and `fhir-sender` treats a `500` as transient and retries.
+than fail, and `rest-sender` treats a `500` as transient and retries.
+
+§3.11 **The CDR mock** (upstream `#503`). The same binary answers for the CDR and
+the gateway in front of it, so `rest-sender`'s `cdr_hl7_b64` profile
+([`10-senders.md`](10-senders.md) §8.9) can be tested without either.
+`crates/http-mock-receiver/src/cdr.rs`.
+
+| Request | Answer |
+| --- | --- |
+| `POST /auth/oauth/v0/token` | `200` with a new `access_token` and `expires_in` as a string; `400` for another grant or assertion type; `401` when the assertion is not three non-empty parts |
+| `POST /cdr/hl7v2/v0` | `200` with `name`, `data`, `messageType` and `createTime`; `401` with no bearer token and no API key; `400` for a body that is not `{"message": {"data": …}}` holding base64 UTF-8 that starts with `MSH\|` |
+
+Every answer has an `x-request-id`. The assertion's signature is **not** checked,
+and any bearer token is taken: the mock has no key, and `rest-sender`'s own tests
+check the signature. `data` is sent back because the real store sends it back, so a
+sender that logged the answer would be caught here. An accepted message is
+forwarded as ER7, and a forward that fails is a `500`, as §3.10.1.
 
 ---
 
@@ -257,15 +273,19 @@ including the `fail` trigger producing a fault that the sender rejects.
 §4.8 Unit: every scenario of §3.10, the retention of a finished job against
 an explicit clock, and the status URL built on the given origin.
 
-§4.9 Integration: `fhir-sender`'s real client against the Promptly mock over a
+§4.9 Integration: `rest-sender`'s real client against the Promptly mock over a
 socket: a success is polled to the end and forwarded once; a rejected `POST` is
 `Permanent` and not forwarded; an error `OperationOutcome` after a `202` is
 `Permanent`; a `403` is an authorization failure; `mock-500-once` is delivered
 and forwarded once; the percent-encoded operation URL reaches the FHIR mock.
 
+§4.9a Integration: the same client against the CDR mock: a token asked for with a
+signed assertion, and two messages stored with it and forwarded byte for byte; an
+API key accepted; and a body that is not HL7 refused as `Permanent`.
+
 §4.10 Compose: `ihb-e2e` `the_wpas_flow_reaches_the_promptly_mock` posts the
 WPAS sample XML to `wpas-rest-server` and reads the Bundle from the mock's
-queue, through `proms-fhir-transformer` and `fhir-sender` (profile
+queue, through `proms-fhir-transformer` and `fhir-sender`, the `rest-sender` image (profile
 `wpas-to-proms`, about three minutes cold).
 
 ---

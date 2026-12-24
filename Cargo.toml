@@ -40,7 +40,7 @@ members = [
   "crates/hl7-lims-wrrs-transformer",
   "crates/lims-trrr-mapper",
   "crates/db-sender",
-  "crates/fhir-sender",
+  "crates/rest-sender",
   "crates/wrds-service",
   "crates/hl7-core-reference-transformer",
   "crates/hl7-rest-server",
@@ -118,7 +118,7 @@ hl7-sender = { version = "0.2", path = "crates/hl7-sender" }
 hl7-phw-transformer = { version = "0.2", path = "crates/hl7-phw-transformer" }
 hl7-server = { version = "0.2", path = "crates/hl7-server" }
 hl7-rest-server = { version = "0.2", path = "crates/hl7-rest-server" }
-fhir-sender = { version = "0.2", path = "crates/fhir-sender" }
+rest-sender = { version = "0.2", path = "crates/rest-sender" }
 hl7-chemo-transformer = { version = "0.2", path = "crates/hl7-chemo-transformer" }
 hl7-core-reference-transformer = { version = "0.2", path = "crates/hl7-core-reference-transformer" }
 hl7-pims-transformer = { version = "0.2", path = "crates/hl7-pims-transformer" }

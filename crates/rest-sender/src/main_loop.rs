@@ -1,4 +1,4 @@
-//! Assembling and running the FHIR sender.
+//! Assembling and running the REST sender.
 //!
 //! Implements `spec/10-senders.md` §8.1 and §8.7, over the receive loop every
 //! service shares (`spec/03-message-bus.md` §5.3.3).
@@ -17,18 +17,18 @@ use std::process::ExitCode;
 use ihb_bus::connection::Endpoint;
 use ihb_bus::live::LiveBus;
 use ihb_bus::message::Incoming;
-use ihb_bus::worker::{self, Decision, Finished, Handler, Ingress, LiveSource, Settlement};
+use ihb_bus::worker::{self, Decision, Finished, Handler, LiveSource, Settlement};
 use ihb_runtime::shutdown::Shutdown;
 use ihb_telemetry::events::EventLogger;
 use ihb_telemetry::metrics::Metrics;
 
-use crate::client::{FhirClient, TokioClock};
+use crate::client::{RestClient, TokioClock};
 use crate::config::AppConfig;
 use crate::http::HyperTransport;
 use crate::processor::{Disposition, process_one};
 
 /// The client this service runs.
-type Client = FhirClient<HyperTransport, TokioClock>;
+type Client = RestClient<HyperTransport, TokioClock>;
 
 /// Read the configuration, connect, and run until shutdown.
 ///
@@ -49,7 +49,7 @@ pub async fn run(default_service: &str) -> ExitCode {
 
     let telemetry = ihb_telemetry::otel::configure(&ihb_telemetry::otel::Config::from_env(
         &config.microservice_id,
-        // ERROR, as upstream `fhir_sender` does: `LOG_LEVEL` defaults to
+        // ERROR, as upstream `rest_sender` does: `LOG_LEVEL` defaults to
         // `ERROR` there, and the local env file turns it up.
         "ERROR",
     ));
@@ -59,15 +59,13 @@ pub async fn run(default_service: &str) -> ExitCode {
         return ExitCode::FAILURE;
     }
     tracing::info!(
-        queue = %config.ingress_queue,
+        profile = config.settings.profile.as_str(),
+        ingress = %config.ingress.entity(),
         endpoint = %config.endpoint_url.split('?').next().unwrap_or(""),
-        auth = %match config.auth {
-            crate::config::AuthConfig::ApiKey(_) => "api_key",
-            crate::config::AuthConfig::OAuth2 { .. } => "oauth2",
-        },
+        auth = config.auth.mode(),
         batch = config.max_batch_size,
         export_enabled = telemetry.export_enabled,
-        "fhir-sender starting"
+        "rest-sender starting"
     );
 
     let Ok(endpoint) = Endpoint::from_config(
@@ -107,7 +105,7 @@ pub async fn run(default_service: &str) -> ExitCode {
     let client = match build_client(&config) {
         Ok(client) => client,
         Err(error) => {
-            tracing::error!(%error, "could not build the FHIR client");
+            tracing::error!(%error, "could not build the REST client");
             health.stop().await;
             return ExitCode::FAILURE;
         }
@@ -115,10 +113,7 @@ pub async fn run(default_service: &str) -> ExitCode {
 
     // A session is required, for the lock renewal that a long status poll
     // depends on.
-    let source = LiveSource::new(
-        &bus,
-        Ingress::queue(&config.ingress_queue).with_session(Some(&config.ingress_session_id)),
-    );
+    let source = LiveSource::new(&bus, config.ingress.on_bus());
     let mut submit = Submit {
         client,
         events: &events,
@@ -137,7 +132,7 @@ pub async fn run(default_service: &str) -> ExitCode {
     if finished == Finished::Unhealthy {
         return ExitCode::FAILURE;
     }
-    tracing::info!("fhir-sender stopped");
+    tracing::info!("rest-sender stopped");
     ExitCode::SUCCESS
 }
 
@@ -172,7 +167,7 @@ impl Handler for Submit<'_> {
 /// The client for the configured endpoint and credentials.
 fn build_client(config: &AppConfig) -> Result<Client, String> {
     let transport = HyperTransport::new().map_err(|error| error.to_string())?;
-    FhirClient::new(
+    RestClient::new(
         &config.endpoint_url,
         config.build_auth()?,
         config.settings,

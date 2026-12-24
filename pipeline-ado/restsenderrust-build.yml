@@ -1,11 +1,11 @@
-# FHIR Sender Build Pipeline (Rust)
+# REST Sender Build Pipeline (Rust)
 #
-# Replaces the Python `fhirsender-build.yml`. The ACR repository
-# (`proms-fhirsender`) and the `imageTag` artefact are identical to the Python's, so
+# Replaces the Python `restsender-build.yml`. The ACR repository
+# (`restsender`) and the `imageTag` artefact are identical to the Python's, so
 # the release definition is unchanged — spec/18-deployment.md §6.3. Cutover
 # is repointing the ADO pipeline named
 #
-#     FHIR Sender - Build
+#     REST Sender - Build
 #
 # at this repository and this file. See §6.4.
 
@@ -47,22 +47,22 @@ stages:
     jobs:
       - template: templates/code-quality-template.yml
         parameters:
-          jobName: 'CodeQualityFhirSender'
-          appDisplayName: 'FHIR Sender'
+          jobName: 'CodeQualityRestSender'
+          appDisplayName: 'REST Sender'
           poolName: ${{ variables.POOL_NAME }}
 
-  - stage: BuildAndPushFhirSender
-    displayName: 'Build and Push FHIR Sender'
+  - stage: BuildAndPushRestSender
+    displayName: 'Build and Push REST Sender'
     dependsOn: CodeQuality
     jobs:
       - template: templates/docker-build-push-template.yml
         parameters:
-          jobName: 'BuildPushFhirSender'
-          displayName: 'Build and Push FHIR Sender'
-          appName: 'proms-fhirsender'
+          jobName: 'BuildPushRestSender'
+          displayName: 'Build and Push REST Sender'
+          appName: 'restsender'
           dockerfilePath: 'docker/Dockerfile'
           buildContext: '.'
-          buildArgs: 'BIN=fhir-sender'
+          buildArgs: 'BIN=rest-sender'
           acrName: $(acrName)
           azureServiceConnection: $(azureServiceConnection)
           POOL_NAME: ${{ variables.POOL_NAME }}

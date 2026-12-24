@@ -1,13 +1,13 @@
 //! Delivery failure classes.
 //!
-//! Implements `spec/10-senders.md` §8.2. Upstream: `fhir_sender/errors.py`.
+//! Implements `spec/10-senders.md` §8.2. Upstream: `rest_sender/errors.py`.
 
 /// Why a delivery did not complete.
 ///
 /// The processor maps each class to a Service Bus outcome (`§8.5`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DeliveryError {
-    /// Promptly rejected the message (`400`, `404`, `409`, any other `4xx`)
+    /// The receiver rejected the message (`400`, `404`, `409`, any other `4xx`)
     /// or reported an `error` or `fatal` issue. Retrying cannot help:
     /// dead-letter.
     #[error("HTTP {status}: {detail}")]
@@ -26,7 +26,7 @@ pub enum DeliveryError {
         /// What was rejected. Never the credential.
         detail: String,
     },
-    /// Promptly did not accept the message (network, `429`, `5xx`) after every
+    /// The receiver is not known to have the message (network, `429`, `5xx`) after every
     /// attempt. Abandon: Service Bus redelivers.
     #[error("{0}")]
     Transient(String),

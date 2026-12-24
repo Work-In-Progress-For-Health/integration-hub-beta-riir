@@ -44,6 +44,31 @@ pub enum Ingress {
 }
 
 impl Ingress {
+    /// Read a queue xor a topic with its subscription, and an optional session
+    /// (`spec/02-configuration.md` §6.1.1). The messages are the Python's,
+    /// shared with the transformers. A problem is recorded in `reader`.
+    pub fn from_reader(reader: &mut Reader) -> Self {
+        read_queue_or_topic(reader)
+    }
+
+    /// This ingress as the receive loop takes it, with its own session.
+    #[must_use]
+    pub fn on_bus(&self) -> ihb_bus::worker::Ingress {
+        self.transport().with_session(self.session_id())
+    }
+
+    /// The queue or the subscription, with no session chosen yet.
+    fn transport(&self) -> ihb_bus::worker::Ingress {
+        match self {
+            Self::Queue { name, .. } => ihb_bus::worker::Ingress::queue(name),
+            Self::Subscription {
+                topic,
+                subscription,
+                ..
+            } => ihb_bus::worker::Ingress::subscription(topic, subscription),
+        }
+    }
+
     /// What this ingress is called in a log line or a metric.
     ///
     /// `spec/10-senders.md` §5.3, via `spec/03-message-bus.md` §2.2: a
@@ -155,18 +180,10 @@ impl Config {
     /// (`spec/02-configuration.md` §6.1, §6.2).
     #[must_use]
     pub fn receives_from(&self) -> ihb_bus::worker::Ingress {
-        let ingress = match &self.ingress {
-            Ingress::Queue { name, .. } => ihb_bus::worker::Ingress::queue(name),
-            Ingress::Subscription {
-                topic,
-                subscription,
-                ..
-            } => ihb_bus::worker::Ingress::subscription(topic, subscription),
-        };
         if self.accept_any_session {
-            ingress.with_any_session()
+            self.ingress.transport().with_any_session()
         } else {
-            ingress.with_session(self.ingress.session_id())
+            self.ingress.on_bus()
         }
     }
 

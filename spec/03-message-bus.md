@@ -479,7 +479,7 @@ on (`worker::Finished`).
 §5.3.3 **There is one receive loop**, `ihb_bus::worker::run`. A service
 supplies a `Handler`, which says how each message is to be settled, and nothing
 else. All seven services that receive use it: the shared transformer and sender
-runtimes, `db-sender`, `fhir-sender`, the WRRS classifier, the TRRR mapper and
+runtimes, `db-sender`, `rest-sender`, the WRRS classifier, the TRRR mapper and
 `message-store-service`. Each used to carry its own copy and the copies had
 drifted: the middle four never rebuilt a dead connection, the last never
 reopened a receiver at all, and none of the seven waited after a batch it could

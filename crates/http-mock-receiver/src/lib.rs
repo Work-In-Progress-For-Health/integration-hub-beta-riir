@@ -20,6 +20,9 @@
 //!
 //! Implements `spec/11-mock-receivers.md` §3.
 //!
+//! It is also the stand-in for `rest-sender`'s two receivers: Promptly
+//! ([`fhir`], §3.10) and the CDR ([`cdr`], §3.11).
+//!
 //! A test stand-in for a downstream SOAP system, used behind `soap-sender`:
 //! [`soap`] reads a request and builds replies, [`server`] is the HTTP
 //! listener that forwards the payload (optionally) and answers. Nothing here
@@ -28,6 +31,7 @@
 //! expansion attacks that `spec/11-mock-receivers.md` §3.8 requires a real
 //! parser to be hardened against.
 
+pub mod cdr;
 pub mod config;
 pub mod fhir;
 pub mod server;

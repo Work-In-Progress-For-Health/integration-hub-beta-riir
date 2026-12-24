@@ -1439,7 +1439,9 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       receiver alter `MSH-10` in `MSA-2` (sign-off pack, 15, 18, 20, 21). Also:
       does WPAS always send a time with `CANCELLED`, since one without it now
       never reaches Promptly (spec/16 §6.6.2); and does any environment still
-      send `PREREAD` or a `SURGERY-` code, which no longer route (§10.7.1).
+      send `PREREAD` or a `SURGERY-` code, which no longer route (§10.7.1). And
+      what does the CDR do with the same message sent twice, as happens when its
+      answer is lost (spec/10 §8.9.2)?
 - [ ] **W6** Repository owner: protect `main` (F30), turn on secret scanning
       (F31), choose a licence (F33). Merged to `main` on 2026-12-23, so the
       advisories workflow now runs weekly (F32).
@@ -1464,6 +1466,8 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       [`docs/upstream-sync-2026-10.md`](docs/upstream-sync-2026-10.md). Done:
       the reliability fixes (`#498` to `#508`), the per-flow core reference
       settings (`#523`) and the PROMs bundles (`#512`, `#514` to `#517`,
-      `#532` to `#534`). Next: WDS to CDR (`#503`, `#518`, `#530`, `#531`).
+      `#532` to `#534`), topic ingress for `soap-sender` (`#531`) and
+      `rest-sender` with its CDR profile (`#503`). Next: core reference through
+      the lookup service (`#518`, `#530`), then the WDS to CDR flow in Compose.
 - [ ] **W11** Hub team or PHW: do live PHW control ids end with the patient's NHS
       number, as the test messages do? Not confirmed (spec/04 §2.13).

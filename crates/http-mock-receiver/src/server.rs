@@ -249,6 +249,12 @@ where
             |host| format!("http://{host}"),
         );
 
+    // §3.11 — and so does the mock CDR.
+    let post = request.method() == hyper::Method::POST;
+    let is_token = post && path == crate::cdr::TOKEN_PATH;
+    let is_cdr = post && path == crate::cdr::MESSAGE_PATH;
+    let authorised = is_authorised(request.headers());
+
     if let Some(job_id) = status_id {
         let result = receiver.fhir.status(&job_id);
         tracing::info!(status = result.status, "FHIR status poll");
@@ -282,6 +288,14 @@ where
 
     if is_process_message {
         return Ok(process_message(&receiver, &body, &origin).await);
+    }
+    if is_token {
+        let result = crate::cdr::token(&body);
+        tracing::info!(status = result.status, "CDR token request");
+        return Ok(json_response(&result, crate::cdr::JSON));
+    }
+    if is_cdr {
+        return Ok(store_in_cdr(&receiver, &body, authorised).await);
     }
 
     // §3.3 — detected from the raw text, so a body that does not parse
@@ -398,8 +412,49 @@ async fn process_message<S: MessageSink>(
     fhir_response(&result)
 }
 
+/// Whether a request has a bearer token or an API key. Which one is not
+/// checked: the mock issues neither in advance.
+fn is_authorised(headers: &hyper::HeaderMap) -> bool {
+    let given = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    given("authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .or_else(|| given("x-api-key"))
+        .is_some_and(|credential| !credential.trim().is_empty())
+}
+
+/// `POST /cdr/hl7v2/v0` (§3.11). An accepted message is forwarded as ER7, and
+/// a forward that fails is a `500`, as §3.10.1.
+async fn store_in_cdr<S: MessageSink>(
+    receiver: &Receiver<S>,
+    body: &str,
+    authorised: bool,
+) -> Response<Full<Bytes>> {
+    let (result, message) = crate::cdr::store(body, authorised);
+    tracing::info!(bytes = body.len(), status = result.status, "CDR POST");
+
+    if let Some(message) = message
+        && let Some(sink) = receiver.sink.as_ref()
+    {
+        let outgoing = Outgoing::new(message).with_optional_session(receiver.session_id.as_deref());
+        if let Err(error) = sink.send(outgoing).await {
+            tracing::error!(%error, "could not forward the message; rejecting");
+            let body = serde_json::json!({ "error": { "code": 500, "status": "INTERNAL" } });
+            return json_response(&crate::cdr::answer(500, body), crate::cdr::JSON);
+        }
+    }
+    json_response(&result, crate::cdr::JSON)
+}
+
 /// A [`crate::fhir::MockResponse`] as HTTP.
 fn fhir_response(result: &crate::fhir::MockResponse) -> Response<Full<Bytes>> {
+    json_response(result, "application/fhir+json")
+}
+
+/// A [`crate::fhir::MockResponse`] as HTTP, in the media type given.
+fn json_response(
+    result: &crate::fhir::MockResponse,
+    media_type: &'static str,
+) -> Response<Full<Bytes>> {
     let bytes = result
         .body
         .as_ref()
@@ -408,7 +463,7 @@ fn fhir_response(result: &crate::fhir::MockResponse) -> Response<Full<Bytes>> {
         .status(result.status)
         .header(hyper::header::CONTENT_LENGTH, bytes.len());
     if result.body.is_some() {
-        builder = builder.header(CONTENT_TYPE, "application/fhir+json");
+        builder = builder.header(CONTENT_TYPE, media_type);
     }
     for (name, value) in &result.headers {
         builder = builder.header(name, value);

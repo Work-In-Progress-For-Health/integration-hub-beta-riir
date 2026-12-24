@@ -49,7 +49,7 @@ like it belongs in all three, it belongs in the runtime.
 | `hl7-sender` | MLLP egress; also builds `hl7-subscription-sender` |
 | `soap-sender` | SOAP egress (http, or https with mTLS); also builds `soap-subscription-sender` |
 | `db-sender` | One topic subscription in, one SQL Server stored procedure out (WRRS, WCRS, TRRR) |
-| `fhir-sender` | FHIR egress to Promptly: `$process-message`, completed only on a non-error `OperationOutcome` |
+| `rest-sender` | REST egress, by profile: `fhir_async` posts a Bundle to Promptly and is completed only on a non-error `OperationOutcome`; `cdr_hl7_b64` posts an HL7 v2 message to the CDR and is completed only when it is given a resource name |
 | `message-store-service` | Drains the store queue into SQL |
 | `message-replay-job` | Replays stored messages onto the bus |
 | `hl7-mock-receiver`, `http-mock-receiver` | Test doubles |

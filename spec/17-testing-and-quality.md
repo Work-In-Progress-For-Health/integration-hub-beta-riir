@@ -159,7 +159,7 @@ outside `#[cfg(test)]`. Float arithmetic goes through
 code (a `Duration` in seconds, a count at most `u32::MAX`) may carry
 `#[expect(clippy::float_arithmetic, reason = "RCA-EXC-2: …")]`. Floats stay
 for measurements only (latencies, backoff seconds, epoch seconds in the
-fhir-sender clock); money, counts and identifiers are integers (RCA-FLT-1).
+rest-sender clock); money, counts and identifiers are integers (RCA-FLT-1).
 Equality on a computed float is compared as bits or not at all (RCA-FLT-3).
 A non-finite figure shown to a person is "unknown" (`format_duration`).
 

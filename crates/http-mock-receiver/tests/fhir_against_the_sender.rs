@@ -1,4 +1,4 @@
-//! `fhir-sender` against the Promptly mock, end to end.
+//! `rest-sender` against the Promptly mock, end to end.
 //!
 //! Implements `spec/11-mock-receivers.md` §3.10 and `spec/10-senders.md` §8.8.
 //!
@@ -8,38 +8,40 @@
 //! the mock offers.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// `cdr_against_the_sender` uses the same mock, set up here.
+#![allow(unreachable_pub)]
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use fhir_sender::auth::Auth;
-use fhir_sender::client::{FhirClient, Settings, TokioClock};
-use fhir_sender::error::DeliveryError;
-use fhir_sender::http::HyperTransport;
 use http_mock_receiver::fhir::FhirMock;
 use http_mock_receiver::server::{Receiver, serve};
 use ihb_bus::fake::FakeBus;
 use ihb_config::Secret;
 use ihb_runtime::shutdown::Shutdown;
+use rest_sender::auth::Auth;
+use rest_sender::client::{RestClient, Settings, TokioClock};
+use rest_sender::error::DeliveryError;
+use rest_sender::http::HyperTransport;
 use tokio::net::TcpStream;
 
-const QUEUE: &str = "fhir-egress";
+pub const QUEUE: &str = "fhir-egress";
 
-struct Mock {
-    base: String,
-    bus: FakeBus,
+pub struct Mock {
+    pub base: String,
+    pub bus: FakeBus,
     shutdown: Shutdown,
     task: tokio::task::JoinHandle<std::io::Result<()>>,
 }
 
 impl Mock {
-    async fn stop(self) {
+    pub async fn stop(self) {
         self.shutdown.stop();
         self.task.await.unwrap().unwrap();
     }
 }
 
-async fn mock() -> Mock {
+pub async fn mock() -> Mock {
     let bus = FakeBus::new();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -67,8 +69,8 @@ async fn mock() -> Mock {
     }
 }
 
-fn client(base: &str) -> FhirClient<HyperTransport, TokioClock> {
-    FhirClient::new(
+fn client(base: &str) -> RestClient<HyperTransport, TokioClock> {
+    RestClient::new(
         &format!("{base}/fhir/r4/$process-message"),
         Auth::api_key(Secret::new("local-dev-key")).unwrap(),
         Settings {
@@ -171,7 +173,7 @@ async fn the_percent_encoded_operation_url_reaches_the_fhir_mock_not_the_soap_en
     // The local env files write `$` as `%24` for Compose; the real sender
     // sends it that way (found by the wpas-to-proms compose run).
     let mock = mock().await;
-    let mut client = FhirClient::new(
+    let mut client = RestClient::new(
         &format!("{}/fhir/r4/%24process-message", mock.base),
         Auth::api_key(Secret::new("k")).unwrap(),
         Settings {

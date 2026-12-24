@@ -65,6 +65,7 @@ messages converted before it.
 | 29 | The dashboard reads each flow's queues from configuration, and has no e-mail lease | `dashboard` | Visible difference |
 | 30 | A lookup CSV that ends inside a quoted field is refused | `lookup-service` | Safety tightening |
 | 31 | BusWatch clears only the queues it lists | `buswatch` | Safety tightening |
+| 32 | The REST sender records no message and no receiver's sentence | `rest-sender` | Safety tightening |
 
 **Every container is covered.** Deviations 4, 5, 7 and 28 apply to *all* of
 them, so a container that no other row names still has those to fill in before
@@ -702,6 +703,27 @@ Evidence: [`spec/20-lookup-service.md`](../spec/20-lookup-service.md) §6.1a.
 **What is being decided.** Nothing clinical.
 
 Evidence: [`spec/14-buswatch.md`](../spec/14-buswatch.md) §3.6.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 32 — The REST sender records no message and no receiver's sentence
+
+**Python.** Its audit events carry the whole Bundle or HL7 message. Its log lines
+and dead letters for Promptly carry the text of each `OperationOutcome` issue.
+
+**Rust.** The events carry the size. A refusal is described by its codes, with
+Promptly's `traceId` or the CDR's `x-request-id` to look the rest up by. A status
+URL on another host is `PromptlyUnconfirmed`, not `PromptlyRejected`. A token
+answer whose `expires_in` is not a number is refused, not given the default.
+
+**What is being decided.** Whether the people who look into refusals can get the
+text from Promptly or the CDR, since it will not be in the Hub's logs.
+
+Evidence: [`spec/10-senders.md`](../spec/10-senders.md) §8.2a, §8.3, §8.6, §8.9.3.
 
 | Confirmed by | Date | Decision |
 |---|---|---|

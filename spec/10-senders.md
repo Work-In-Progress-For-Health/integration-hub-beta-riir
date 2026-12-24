@@ -74,7 +74,7 @@ be logged at warn naming both sizes, the limit and the interval.
 
 §2.3.1 `MAX_BATCH_SIZE` MUST be positive. Zero is a **startup failure** naming
 the variable: a sender that asks for no messages receives none, for ever, with
-its health check green. `fhir-sender` (§8.7) and `message-store-service`
+its health check green. `rest-sender` (§8.7) and `message-store-service`
 already refused it.
 
 §2.4 **Throttling.** `message_throttler.py`. Configured by
@@ -317,7 +317,7 @@ bodies, `<faultstring>` text, or unrecognised `<Status>` text (`spec/index.md`
 §0.8): record only the HTTP status, byte length, or an allow-listed status token
 (`UNRECOGNISED` otherwise).
 
-§4.4.3 **Checked arithmetic** (`rust-checked-arithmetic`): `fhir-sender` denies
+§4.4.3 **Checked arithmetic** (`rust-checked-arithmetic`): `rest-sender` denies
 `arithmetic_side_effects`, `as_conversions`, `indexing_slicing`, `string_slice`,
 `integer_division` and `unreachable`. An attempt number that cannot be advanced
 ends the attempts (the delivery fails as "failed after N attempt(s)"); the
@@ -720,25 +720,28 @@ was the first time either path had met a real server.
 
 ---
 
-## §8 FHIR sender (`fhir-sender`)
+## §8 REST sender (`rest-sender`)
 
-Reference implementation: `Integration-Hub-Beta/senders/fhir_sender/`
-(upstream `#441`, `#442`, `#448`; `#506`, `#519` and `#535` since, by which
-time it was `senders/rest_sender/`). Implemented by `crates/fhir-sender`. The
-WPAS → PROMS flow's last hop: the Bundle `xml-fhir-proms-transformer`
-produces ([`16-proms-transformer.md`](16-proms-transformer.md)) goes to
-Promptly.
+Reference implementation: `Integration-Hub-Beta/senders/rest_sender/`
+(upstream `#503`, `#506`, `#519`, `#535`), which was `senders/fhir_sender/`
+before (`#441`, `#442`, `#448`). Implemented by `crates/rest-sender`, which was
+`crates/fhir-sender`. One binary, with a delivery **profile** for each receiver:
 
-§8.1 **Shape.** One session on one queue in, one `$process-message`
-delivery to Promptly out, per message. Like §7 it is **not** the §2
-pipeline: no throttle, no message-store write, no HL7 acknowledgement. §1.1
-holds: a message is completed only when Promptly reported a non-error
+| `REST_SENDER_PROFILE` | Flow | Delivers | Clauses |
+| --- | --- | --- | --- |
+| `fhir_async` (default) | WPAS → PROMS | the Bundle of [`16-proms-transformer.md`](16-proms-transformer.md) to Promptly | §8.1 to §8.6 |
+| `cdr_hl7_b64` | WDS → CDR | an HL7 v2 message to the Care Data Repository | §8.9, over §8.3 to §8.5 |
+
+§8.1 **Shape.** One session, on a queue or a topic subscription, in; one
+delivery out per message. Like §7 it is **not** the §2 pipeline: no throttle, no
+message-store write, no HL7 acknowledgement. §1.1 holds: a message is completed
+only when the receiver said it has it. From Promptly that is a non-error
 `OperationOutcome`.
 
 The WPAS-Promptly IG's asynchronous pattern:
 
 ```
-POST  {FHIR_ENDPOINT_URL}          Content-Type: application/fhir+json
+POST  {REST_ENDPOINT_URL}          Content-Type: application/fhir+json
   202 Accepted + status URL        (or 200 + OperationOutcome: done)
 GET   {status URL}                 until processing ends
 ```
@@ -765,10 +768,10 @@ GET   {status URL}                 until processing ends
 | `200` with an `error` or `fatal` issue | `Permanent` | dead-letter, reason `PromptlyRejected` |
 | `401`, with OAuth2: one retry with a fresh token | | |
 | `401` otherwise, `403`, a token endpoint that rejects the client | `Authorization` | log `ALERT`, **abandon** (redrive after the credentials are fixed) |
-| `429` | | wait `Retry-After` (capped by `FHIR_MAX_RETRY_AFTER_SECONDS`), else the backoff; counts as an attempt |
-| `5xx`, network error, timeout | | exponential backoff from `FHIR_BACKOFF_SECONDS`, up to `FHIR_MAX_ATTEMPTS`; then `Transient`, **abandon** |
+| `429` | | wait `Retry-After` (capped by `REST_MAX_RETRY_AFTER_SECONDS`), else the backoff; counts as an attempt |
+| `5xx`, network error, timeout | | exponential backoff from `REST_BACKOFF_SECONDS`, up to `REST_MAX_ATTEMPTS`; then `Transient`, **abandon** |
 | a `200` to the `POST` that is neither form of §8.1a, or says it is still processing | `Transient` | abandon |
-| **after a `202`**, any of: no status URL, or one on another origin; a poll that is `404`, `3xx`, `401`, `403`, or fails after its retries; a `200` that cannot be read; polling past `FHIR_POLL_TIMEOUT_SECONDS` | `Unconfirmed` | **dead-letter**, reason `PromptlyUnconfirmed` |
+| **after a `202`**, any of: no status URL, or one on another origin; a poll that is `404`, `3xx`, `401`, `403`, or fails after its retries; a `200` that cannot be read; polling past `REST_POLL_TIMEOUT_SECONDS` | `Unconfirmed` | **dead-letter**, reason `PromptlyUnconfirmed` |
 | body is not a `Bundle` of `type=message`, or not UTF-8 | | dead-letter without a request, reason `InvalidFhirBundle` |
 
 A dead-letter description is at most 1000 characters; a detail taken from
@@ -789,27 +792,47 @@ without its query, so an operator can ask Promptly before redriving it.
 poll, are `Unconfirmed` here and `PromptlyRejected` there. Neither says that
 Promptly refused the message, and "rejected" invites an operator to resend it.
 
-§8.2b **Polls are at least `FHIR_POLL_INTERVAL_SECONDS` apart.** Promptly asks
+§8.2b **Polls are at least `REST_POLL_INTERVAL_SECONDS` apart.** Promptly asks
 for no more than one in ten seconds, so a `Retry-After` can lengthen the gap (to
-`FHIR_MAX_RETRY_AFTER_SECONDS`) and never shorten it.
+`REST_MAX_RETRY_AFTER_SECONDS`) and never shorten it.
 
-§8.3 **Authentication**, one mechanism per environment (`FHIR_AUTH_MODE`,
+§8.3 **Authentication**, one mechanism per environment (`REST_AUTH_MODE`,
 default `api_key`):
 
-- `api_key`: `X-API-Key: {FHIR_API_KEY}`. A blank key is refused.
-- `oauth2`: client-credentials grant against `FHIR_OAUTH_TOKEN_URL` (`https`
-  only), sent as a form (`grant_type`, `client_id`, `client_secret`,
+- `api_key`: `X-API-Key: {REST_API_KEY}`. A blank key is refused.
+- `oauth2_jwt_bearer`: §8.3a.
+- `oauth2`: client-credentials grant against `REST_OAUTH_TOKEN_URL` (`https`,
+  or `http` where §8.4 (a) allows it), sent as a form (`grant_type`, `client_id`, `client_secret`,
   `scope`), `Authorization: Bearer`. The token is cached and refreshed 60
   seconds before `expires_in` (default 3600). A `400`, `401` or `403` from
   the token endpoint is an `Authorization` failure; any other non-`200`, an
   unreachable endpoint or an unreadable response is `Transient`. The
-  response body is never echoed.
+  response body is never echoed. `expires_in` may be a number or, as Apigee
+  sends it, a string. **Deviation:** upstream takes the default for one that is
+  neither; here the response is unreadable (`AGENTS.md`: invalid input is an
+  error, never repaired).
+
+§8.3a **A signed assertion** (`oauth2_jwt_bearer`), for the CDR's Apigee gateway
+(RFC 7523). The token request's form has `grant_type=client_credentials`,
+`client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer`
+and `client_assertion`, a JWT signed with `RS512` and `REST_OAUTH_PRIVATE_KEY`:
+
+- Header: `alg` and `typ`, and no `kid`.
+- Claims: `iss` and `sub` are `REST_OAUTH_CONSUMER_KEY`; `aud` is the token URL;
+  `iat` and `nbf` are now; `exp` is five minutes later; `jti` is a new UUID.
+
+Each token request signs a new one. The token is refreshed
+`REST_TOKEN_REFRESH_MARGIN_SECONDS` before it expires, and lasts
+`REST_TOKEN_DEFAULT_TTL_SECONDS` when the gateway does not say. The key is an
+unencrypted RSA PEM of 2048 to 8192 bits, PKCS#8 or PKCS#1, and may have its line
+breaks written as `\n`. One that cannot be used is a **startup failure** that says
+what is wanted and quotes nothing.
 
 Credentials are never printed: they are `Secret`s and appear in no `Debug`
 output.
 
-§8.4 **Safeguards.** (a) The endpoint MUST be `https`; plain `http` only
-with `FHIR_ALLOW_INSECURE_HTTP=true` (exactly that word), for local mocks.
+§8.4 **Safeguards.** (a) The endpoint and the token URL MUST be `https`; plain
+`http` only with `REST_ALLOW_INSECURE_HTTP=true` (exactly that word), for local mocks.
 (b) Redirects are **never followed**: a `3xx` is a `Permanent` rejection.
 (c) The status URL (`Content-Location`, absolute, scheme-relative,
 path-absolute or relative) MUST have the endpoint's scheme and host and
@@ -818,7 +841,7 @@ port, because the credentials are sent to it; otherwise `Unconfirmed`
 request is made to it. A scheme's default port is the same origin whether
 written or not (`https://h` and `https://h:443`); refusing that spelling
 dead-lettered a Bundle that Promptly had accepted. (d) A response is read to at most 1 MiB. (e) Every
-request is bounded by `FHIR_TIMEOUT_SECONDS`, shortened to what remains of
+request is bounded by `REST_TIMEOUT_SECONDS`, shortened to what remains of
 the polling deadline.
 
 §8.5 **Per message**, in order:
@@ -849,23 +872,32 @@ digits, `-` or `_`, and `status` when it is letters and `_`. Upstream `#520` log
 every issue's text, up to 8,000 characters; that is **not ported**, because the
 text can quote the patient. The `traceId` is how to look it up instead.
 
-§8.7 **Configuration.**
+§8.7 **Configuration.** Each `REST_` name but `REST_SENDER_PROFILE`,
+`REST_OAUTH_CONSUMER_KEY`, `REST_OAUTH_PRIVATE_KEY` and the two `REST_TOKEN_`
+ones is also read as `FHIR_`, its name before `#503`, when the `REST_` one is
+not set. So an image can be changed before its settings are. A problem is
+reported under the name that was set.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `FHIR_ENDPOINT_URL` | — | **Required.** The full `$process-message` URL |
-| `FHIR_AUTH_MODE` | `api_key` | `api_key` or `oauth2` (case-insensitive); anything else is a startup failure |
-| `FHIR_API_KEY` | — | Required for `api_key` |
-| `FHIR_OAUTH_TOKEN_URL`, `FHIR_OAUTH_CLIENT_ID`, `FHIR_OAUTH_CLIENT_SECRET`, `FHIR_OAUTH_SCOPE` | — | Required for `oauth2` |
-| `FHIR_TIMEOUT_SECONDS` | `30` | Per request; positive |
-| `FHIR_MAX_ATTEMPTS` | `3` | Per request, for `429`/`5xx`/network; positive |
-| `FHIR_BACKOFF_SECONDS` | `2` | First backoff; doubles each attempt |
-| `FHIR_MAX_RETRY_AFTER_SECONDS` | `60` | Cap on a `Retry-After` wait |
-| `FHIR_POLL_INTERVAL_SECONDS` | `10` | Shortest gap between polls (§8.2b) |
-| `FHIR_POLL_TIMEOUT_SECONDS` | `120` | Longest wait for processing to finish |
-| `FHIR_ALLOW_INSECURE_HTTP` | `false` | Local mocks only |
-| `INGRESS_QUEUE_NAME` | — | **Required** |
-| `INGRESS_SESSION_ID` | — | **Required.** The queue MUST be session-enabled: only a session receiver renews its lock (`03-message-bus.md` §5.1), and a status poll can outlast the queue's lock duration |
+| `REST_SENDER_PROFILE` | `fhir_async` | `fhir_async` or `cdr_hl7_b64` (case-insensitive); anything else is a startup failure |
+| `REST_ENDPOINT_URL` | — | **Required.** The full URL to post to |
+| `REST_AUTH_MODE` | `api_key` | `api_key`, `oauth2` or `oauth2_jwt_bearer` (case-insensitive); anything else is a startup failure |
+| `REST_API_KEY` | — | Required for `api_key` |
+| `REST_OAUTH_TOKEN_URL` | — | Required for `oauth2` and `oauth2_jwt_bearer` |
+| `REST_OAUTH_CLIENT_ID`, `REST_OAUTH_CLIENT_SECRET`, `REST_OAUTH_SCOPE` | — | Required for `oauth2` |
+| `REST_OAUTH_CONSUMER_KEY`, `REST_OAUTH_PRIVATE_KEY` | — | Required for `oauth2_jwt_bearer` (§8.3a) |
+| `REST_TOKEN_DEFAULT_TTL_SECONDS` | `1800` | `oauth2_jwt_bearer`: a token's life when the gateway does not say; positive |
+| `REST_TOKEN_REFRESH_MARGIN_SECONDS` | `120` | `oauth2_jwt_bearer`: how early a token is replaced; positive |
+| `REST_TIMEOUT_SECONDS` | `30` | Per request; positive |
+| `REST_MAX_ATTEMPTS` | `3` | Per request, for `429`/`5xx`/network; positive |
+| `REST_BACKOFF_SECONDS` | `2` | First backoff; doubles each attempt |
+| `REST_MAX_RETRY_AFTER_SECONDS` | `60` | Cap on a `Retry-After` wait |
+| `REST_POLL_INTERVAL_SECONDS` | `10` | Shortest gap between polls (§8.2b) |
+| `REST_POLL_TIMEOUT_SECONDS` | `120` | Longest wait for processing to finish |
+| `REST_ALLOW_INSECURE_HTTP` | `false` | Local mocks only |
+| `INGRESS_QUEUE_NAME`, or `INGRESS_TOPIC_NAME` with `INGRESS_SUBSCRIPTION_NAME` | — | **Required**, one or the other ([`02-configuration.md`](02-configuration.md) §6.1.1) |
+| `INGRESS_SESSION_ID` | — | **Required.** The queue or subscription MUST be session-enabled: only a session receiver renews its lock (`03-message-bus.md` §5.1), and a status poll can outlast the queue's lock duration |
 | `MAX_BATCH_SIZE` | `1` | Keep small: each message may poll for the full timeout, and a renewed lock is capped at five minutes |
 | `SERVICE_BUS_CONNECTION_STRING`, `SERVICE_BUS_NAMESPACE` | | One of |
 | `WORKFLOW_ID`, `MICROSERVICE_ID`, `HEALTH_BOARD`, `PEER_SERVICE` | — | **Required** |
@@ -891,3 +923,45 @@ Promptly, or against a TLS peer. **Known, upstream:** the IG defines no
 idempotency mechanism, so a retry after a `POST` whose answer was lost can
 resubmit a Bundle; so can redelivery after a completion that failed to settle.
 A polling timeout no longer can (§8.2a).
+
+§8.9 **The CDR profile** (`cdr_hl7_b64`, upstream `#503`). The Care Data
+Repository is a Google Cloud Healthcare HL7 v2 store behind NHS Wales' Apigee
+gateway. It answers a message at once, so there is no polling.
+
+§8.9.1 The body MUST start with `MSH|`; otherwise it is dead-lettered without a
+request, reason `InvalidHl7Message`. Its bytes, unchanged, go in base64:
+
+```
+POST {REST_ENDPOINT_URL}           Content-Type: application/json
+{"message": {"data": "<base64 of the ER7 text>"}}
+```
+
+§8.9.2 **Outcomes** are §8.2's classes and actions, and its retry policy is the
+same loop:
+
+| Result | Class | Action |
+| --- | --- | --- |
+| `200` or `201` with a non-blank `name` | | complete |
+| `200` or `201` without one | `Transient` | abandon: a gateway can answer `200` with a page of its own, and only `name` says a message was stored |
+| `401`, `403` | `Authorization` | as §8.2 |
+| `429`, `5xx`, network error, timeout | | as §8.2 |
+| any other status | `Permanent` | dead-letter, reason `CdrRejected` |
+
+A message whose answer was lost is therefore sent again. What the CDR does with
+the same message twice is not known here; `tasks.md` W5 asks.
+
+§8.9.3 **Nothing the CDR says is repeated, except in shapes that cannot be a
+sentence.** Its answer carries the message back (`data`, `patientIds`,
+`schematizedData`), and `error.message` and `fault.faultstring` can quote the field
+they refuse. What is recorded: `x-request-id`; `name`, when it has only the
+characters of a resource name; `messageType`; `createTime`; and an error's
+`error.status`, `error.code` or `fault.detail.errorcode`, when it is one word. The
+audit events say `HL7 message, {n} bytes (content not logged)`, as §8.6.
+
+§8.9.4 **Tests.** The envelope byte for byte; every row of §8.9.2; the shared
+retry; what is and is not recorded; and an assertion checked with the public half
+of its key. `crates/http-mock-receiver/tests/cdr_against_the_sender.rs` runs the
+real client against the mock CDR ([`11-mock-receivers.md`](11-mock-receivers.md)
+§3.11) over a socket: it signs an assertion, is given a token, and delivers a
+message with it. Test keys are made when the test runs, so the repository holds
+no private key. **Not run:** against the CDR or its gateway.

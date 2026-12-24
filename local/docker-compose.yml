@@ -525,16 +525,17 @@ services:
         aliases:
           - "proms-fhir-transformer"
 
-  # WPAS -> PROMS egress (spec/10-senders.md section 8): consumes the session-enabled
+  # WPAS -> PROMS egress: rest-sender with its fhir_async profile
+  # (spec/10-senders.md section 8). Consumes the session-enabled
   # queue the PROMs transformer writes and delivers Bundles to the Promptly mock.
   fhir-sender:
     container_name: "ihb-rs-fhir-sender"
-    image: "ihb-rs/fhir-sender:${IHB_TAG:-dev}"
+    image: "ihb-rs/rest-sender:${IHB_TAG:-dev}"
     build:
       context: ..
       dockerfile: docker/Dockerfile
       args:
-        BIN: fhir-sender
+        BIN: rest-sender
     env_file:
       - ./fhir-sender.env
     restart: on-failure

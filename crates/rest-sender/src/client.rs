@@ -1,9 +1,10 @@
-//! The `$process-message` client: the `POST`, the poll and the retry policy.
+//! The client: one delivery by either profile, and the retry policy.
 //!
-//! Implements `spec/10-senders.md` §8.2 and §8.4. Upstream:
-//! `fhir_sender/fhir_sender_client.py`.
+//! Implements `spec/10-senders.md` §8.2, §8.4 and §8.9. Upstream:
+//! `rest_sender/rest_sender_client.py`.
 //!
-//! The IG's asynchronous pattern: `POST` the message Bundle; `202 Accepted`
+//! [`Profile::CdrHl7Base64`] is one `POST` and its answer ([`crate::cdr`]).
+//! [`Profile::FhirAsync`] is the IG's asynchronous pattern: `POST` the message Bundle; `202 Accepted`
 //! carries a status URL; poll that URL until it says how processing ended.
 //! Promptly departs from the IG in two ways, and both forms are read
 //! (`§8.1a`): the URL may be `statusUrl` in the body, not `Content-Location`,
@@ -23,24 +24,84 @@
 //! | any other `4xx` | [`DeliveryError::Permanent`], never retried |
 
 use std::future::Future;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ihb_runtime::float;
 
 use crate::auth::Auth;
+use crate::cdr;
 use crate::error::DeliveryError;
 use crate::http::{Method, Request, Response, Transport};
 
-/// The media type of every request and the one asked for in reply.
+/// The media type of every Promptly request and the one asked for in reply.
 pub const FHIR_JSON: &str = "application/fhir+json";
 
 /// The longest detail carried into a log line or a dead letter.
 pub const MAX_DETAIL_LENGTH: usize = 500;
 
+/// Which receiver this is, and so how a message is delivered to it
+/// (`REST_SENDER_PROFILE`, `spec/10-senders.md` §8.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Profile {
+    /// `fhir_async`: a message Bundle to Promptly's `$process-message`.
+    #[default]
+    FhirAsync,
+    /// `cdr_hl7_b64`: an HL7 v2 message to the CDR (`§8.9`).
+    CdrHl7Base64,
+}
+
+impl Profile {
+    /// The profile called `name`, whatever its case.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::FhirAsync, Self::CdrHl7Base64]
+            .into_iter()
+            .find(|profile| name.trim().eq_ignore_ascii_case(profile.as_str()))
+    }
+
+    /// What the environment calls it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FhirAsync => "fhir_async",
+            Self::CdrHl7Base64 => "cdr_hl7_b64",
+        }
+    }
+
+    /// What an operator calls the receiver.
+    #[must_use]
+    pub const fn receiver(self) -> &'static str {
+        match self {
+            Self::FhirAsync => "Promptly",
+            Self::CdrHl7Base64 => "CDR",
+        }
+    }
+
+    /// The media type sent and asked for.
+    const fn media_type(self) -> &'static str {
+        match self {
+            Self::FhirAsync => FHIR_JSON,
+            Self::CdrHl7Base64 => cdr::JSON,
+        }
+    }
+
+    /// A log-safe line about an error response (`§8.6`, `§8.9.3`).
+    fn summarise(self, response: &Response) -> String {
+        match self {
+            Self::FhirAsync => summarise_outcome(response),
+            Self::CdrHl7Base64 => cdr::summarise_error(response),
+        }
+    }
+}
+
 /// A monotonic clock that can wait, so the policy is tested without waiting.
 pub trait Clock: Send + Sync {
     /// Seconds on a monotonic scale.
     fn now(&self) -> f64;
+
+    /// Unix time in whole seconds, for a signed assertion's claims. `None`
+    /// when the machine's clock is set before 1970.
+    fn unix_seconds(&self) -> Option<u64>;
 
     /// Wait.
     fn sleep(&mut self, seconds: f64) -> impl Future<Output = ()> + Send;
@@ -74,6 +135,13 @@ impl Clock for TokioClock {
         self.start.elapsed().as_secs_f64()
     }
 
+    fn unix_seconds(&self) -> Option<u64> {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|since| since.as_secs())
+    }
+
     async fn sleep(&mut self, seconds: f64) {
         // A negative wait is no wait; one that is not a finite duration cannot
         // be slept and is not (it was bounded by `max_retry_after_seconds`).
@@ -86,6 +154,8 @@ impl Clock for TokioClock {
 /// The tunables (`spec/10-senders.md` §8.7).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Settings {
+    /// Which receiver, and so which delivery.
+    pub profile: Profile,
     /// Per-request timeout, seconds.
     pub timeout_seconds: f64,
     /// Attempts per request for `429`, `5xx` and network errors.
@@ -106,6 +176,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            profile: Profile::default(),
             timeout_seconds: 30.0,
             max_attempts: 3,
             backoff_seconds: 2.0,
@@ -117,10 +188,10 @@ impl Default for Settings {
     }
 }
 
-/// A client for one `$process-message` endpoint.
+/// A client for one endpoint.
 #[derive(Debug)]
-pub struct FhirClient<T, C> {
-    /// The `$process-message` URL.
+pub struct RestClient<T, C> {
+    /// The URL messages are posted to.
     endpoint: String,
     /// The credentials.
     auth: Auth,
@@ -132,7 +203,7 @@ pub struct FhirClient<T, C> {
     clock: C,
 }
 
-impl<T: Transport, C: Clock> FhirClient<T, C> {
+impl<T: Transport, C: Clock> RestClient<T, C> {
     /// A client for `endpoint`.
     ///
     /// # Errors
@@ -153,7 +224,7 @@ impl<T: Transport, C: Clock> FhirClient<T, C> {
         if !(lower.starts_with("https://")
             || (settings.allow_insecure_http && lower.starts_with("http://")))
         {
-            return Err("FHIR endpoint must use HTTPS".to_string());
+            return Err("REST endpoint must use HTTPS".to_string());
         }
         Ok(Self {
             endpoint: endpoint.to_string(),
@@ -162,6 +233,62 @@ impl<T: Transport, C: Clock> FhirClient<T, C> {
             transport,
             clock,
         })
+    }
+
+    /// Which receiver this client delivers to.
+    #[must_use]
+    pub const fn profile(&self) -> Profile {
+        self.settings.profile
+    }
+
+    /// Deliver `body` the way the profile says.
+    ///
+    /// # Errors
+    ///
+    /// As [`RestClient::send_bundle`] and [`RestClient::send_hl7`].
+    pub async fn send(&mut self, body: &str) -> Result<(), DeliveryError> {
+        match self.settings.profile {
+            Profile::FhirAsync => self.send_bundle(body).await,
+            Profile::CdrHl7Base64 => self.send_hl7(body).await,
+        }
+    }
+
+    /// Store an ER7 message in the CDR (`§8.9`).
+    ///
+    /// # Errors
+    ///
+    /// [`DeliveryError::Permanent`]: refused, do not retry.
+    /// [`DeliveryError::Authorization`]: the credentials were rejected.
+    /// [`DeliveryError::Transient`]: not known to be stored; send it again.
+    pub async fn send_hl7(&mut self, message: &str) -> Result<(), DeliveryError> {
+        let endpoint = self.endpoint.clone();
+        let body = cdr::envelope(message);
+        let response = self
+            .request(Method::Post, &endpoint, Some(&body), None)
+            .await?;
+        if !matches!(response.status, 200 | 201) {
+            return Err(self.refused(&response));
+        }
+        let stored = cdr::accepted(&response)?;
+        tracing::info!(
+            request_id = stored.request_id,
+            name = stored.name,
+            message_type = stored.message_type,
+            create_time = stored.create_time,
+            "the CDR stored the message"
+        );
+        Ok(())
+    }
+
+    /// The failure class for a status that is not a success.
+    fn refused(&self, response: &Response) -> DeliveryError {
+        let status = response.status;
+        let detail = self.settings.profile.summarise(response);
+        if matches!(status, 401 | 403) {
+            DeliveryError::Authorization { status, detail }
+        } else {
+            DeliveryError::Permanent { status, detail }
+        }
     }
 
     /// Submit a message Bundle and wait for Promptly to finish processing it.
@@ -186,7 +313,7 @@ impl<T: Transport, C: Clock> FhirClient<T, C> {
                     "200 response reported processing still in progress".to_string(),
                 )),
             },
-            _ => Err(error_for_status(&response)),
+            _ => Err(self.refused(&response)),
         }
     }
 
@@ -270,7 +397,7 @@ impl<T: Transport, C: Clock> FhirClient<T, C> {
                         response.status
                     )));
                 }
-                _ => return Err(error_for_status(&response)),
+                _ => return Err(self.refused(&response)),
             }
 
             let interval = self.settings.poll_interval_seconds;
@@ -310,20 +437,21 @@ impl<T: Transport, C: Clock> FhirClient<T, C> {
     ) -> Result<Response, DeliveryError> {
         let name = method.as_str();
         let shown = without_query(url);
+        let media_type = self.settings.profile.media_type();
         let max = self.settings.max_attempts;
         let mut last_error = "no attempts made".to_string();
         let mut token_refreshed = false;
         let mut attempt = 1_u32;
 
         while attempt <= max {
-            let mut headers = vec![("Accept".to_string(), FHIR_JSON.to_string())];
+            let mut headers = vec![("Accept".to_string(), media_type.to_string())];
             headers.extend(
                 self.auth
                     .headers(&mut self.transport, &self.clock, deadline)
                     .await?,
             );
             if data.is_some() {
-                headers.push(("Content-Type".to_string(), FHIR_JSON.to_string()));
+                headers.push(("Content-Type".to_string(), media_type.to_string()));
             }
 
             let mut timeout = self.settings.timeout_seconds;
@@ -396,7 +524,10 @@ impl<T: Transport, C: Clock> FhirClient<T, C> {
                 continue;
             }
             if status >= 500 {
-                last_error = format!("HTTP {status}: {}", summarise_outcome(&response));
+                last_error = format!(
+                    "HTTP {status}: {}",
+                    self.settings.profile.summarise(&response)
+                );
                 tracing::warn!(
                     url = shown,
                     status,
@@ -466,22 +597,6 @@ fn retry_after_seconds(response: &Response) -> Option<f64> {
     float::finite(seconds).filter(|s| *s > 0.0)
 }
 
-/// The failure class for a status that is not a success.
-fn error_for_status(response: &Response) -> DeliveryError {
-    let detail = summarise_outcome(response);
-    if matches!(response.status, 401 | 403) {
-        DeliveryError::Authorization {
-            status: response.status,
-            detail,
-        }
-    } else {
-        DeliveryError::Permanent {
-            status: response.status,
-            detail,
-        }
-    }
-}
-
 /// How far Promptly has got with a message it accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Processing {
@@ -518,7 +633,7 @@ fn is_outcome(value: &serde_json::Value) -> bool {
 ///
 /// The receiver's text reaches a log and a dead letter only in a shape that
 /// cannot be a sentence about a patient (`spec/10-senders.md` §8.6).
-fn token(text: Option<&str>, allowed: fn(char) -> bool, other: &str) -> String {
+pub(crate) fn token(text: Option<&str>, allowed: fn(char) -> bool, other: &str) -> String {
     text.filter(|text| (1..=64).contains(&text.len()) && text.chars().all(allowed))
         .unwrap_or(other)
         .to_string()
@@ -814,6 +929,10 @@ pub mod test_support {
             *self.now.lock().unwrap()
         }
 
+        fn unix_seconds(&self) -> Option<u64> {
+            Some(1_700_000_000)
+        }
+
         async fn sleep(&mut self, seconds: f64) {
             self.sleeps.lock().unwrap().push(seconds);
             self.advance(seconds);
@@ -861,9 +980,9 @@ mod tests {
     fn client(
         script: Vec<Result<Response, TransportError>>,
         auth: Auth,
-    ) -> (FhirClient<FakeTransport, FakeClock>, FakeClock) {
+    ) -> (RestClient<FakeTransport, FakeClock>, FakeClock) {
         let clock = FakeClock::new();
-        let client = FhirClient::new(
+        let client = RestClient::new(
             ENDPOINT,
             auth,
             Settings::default(),
@@ -892,6 +1011,85 @@ mod tests {
                 .contains(&("Content-Type".into(), FHIR_JSON.into()))
         );
         assert!(sent.headers.contains(&("Accept".into(), FHIR_JSON.into())));
+    }
+
+    /// A client for the CDR (`§8.9`).
+    fn cdr_client(
+        script: Vec<Result<Response, TransportError>>,
+    ) -> (RestClient<FakeTransport, FakeClock>, FakeClock) {
+        let (mut client, clock) = client(script, key());
+        client.settings.profile = Profile::CdrHl7Base64;
+        (client, clock)
+    }
+
+    const ER7: &str = "MSH|^~\\&|WDS|WDS|CDR|CDR|20261224||ADT^A28|1|P|2.5\rPID|1||SECRET\r";
+    const STORED: &str = r#"{"name":"projects/p/messages/1","messageType":"ADT","data":"SECRET"}"#;
+
+    #[tokio::test]
+    async fn the_cdr_is_sent_base64_in_json_and_its_answer_completes_the_message() {
+        // spec/10-senders.md §8.9.1 and §8.9.2.
+        for status in [200, 201] {
+            let (mut c, _) = cdr_client(vec![reply(status, &[], STORED)]);
+            c.send(ER7).await.unwrap();
+            let sent = &c.transport.sent[0];
+            assert_eq!(sent.body.as_deref(), Some(&*cdr::envelope(ER7)));
+            for name in ["Accept", "Content-Type"] {
+                assert!(
+                    sent.headers
+                        .contains(&(name.into(), "application/json".into()))
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_cdr_outcomes_are_classed_as_promptly_ones_are() {
+        // spec/10-senders.md §8.9.2.
+        for status in [202, 204, 302, 400, 404, 409, 422] {
+            let (mut c, _) = cdr_client(vec![reply(status, &[], "SECRET")]);
+            let error = c.send(ER7).await.unwrap_err();
+            assert!(
+                matches!(error, DeliveryError::Permanent { status: s, .. } if s == status),
+                "{status}: {error:?}"
+            );
+            assert!(!error.to_string().contains("SECRET"), "{error}");
+        }
+        let (mut c, _) = cdr_client(vec![reply(403, &[], "")]);
+        assert!(matches!(
+            c.send(ER7).await,
+            Err(DeliveryError::Authorization { status: 403, .. })
+        ));
+        // Not known to be stored, so it is sent again.
+        let (mut c, _) = cdr_client(vec![reply(200, &[], "{}")]);
+        assert!(matches!(
+            c.send(ER7).await,
+            Err(DeliveryError::Transient(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_cdr_is_retried_by_the_shared_policy() {
+        let (mut c, clock) = cdr_client(vec![
+            reply(429, &[("Retry-After", "7")], ""),
+            reply(503, &[], r#"{"error":{"status":"UNAVAILABLE"}}"#),
+            reply(200, &[], STORED),
+        ]);
+        c.send(ER7).await.unwrap();
+        assert_eq!(*clock.sleeps.lock().unwrap(), [7.0, 4.0]);
+
+        let down = || reply(503, &[], r#"{"error":{"status":"UNAVAILABLE"}}"#);
+        let (mut c, _) = cdr_client(vec![down(), down(), down()]);
+        let error = c.send(ER7).await.unwrap_err().to_string();
+        assert!(error.contains("HTTP 503: UNAVAILABLE"), "{error}");
+    }
+
+    #[test]
+    fn a_profile_is_named_as_upstream_names_it() {
+        for profile in [Profile::FhirAsync, Profile::CdrHl7Base64] {
+            assert_eq!(Profile::parse(profile.as_str()), Some(profile));
+        }
+        assert_eq!(Profile::parse(" CDR_HL7_B64 "), Some(Profile::CdrHl7Base64));
+        assert_eq!(Profile::parse("soap"), None);
     }
 
     #[tokio::test]
@@ -976,7 +1174,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_401_with_oauth_refreshes_the_token_once_then_succeeds() {
-        let auth = Auth::oauth2(
+        let auth = crate::auth::test_support::by_secret(
             "https://auth.example/t",
             "i",
             Secret::new("s"),
@@ -1007,7 +1205,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_second_401_after_the_refresh_is_an_authorization_failure() {
-        let auth = Auth::oauth2(
+        let auth = crate::auth::test_support::by_secret(
             "https://a/t",
             "i",
             Secret::new("s"),
@@ -1316,7 +1514,7 @@ mod tests {
     #[test]
     fn the_endpoint_must_be_https_unless_insecure_is_allowed() {
         let make = |url: &str, insecure: bool| {
-            FhirClient::new(
+            RestClient::new(
                 url,
                 key(),
                 Settings {
@@ -1444,7 +1642,7 @@ mod tests {
         }
 
         let clock = FakeClock::new();
-        let auth = Auth::oauth2(
+        let auth = crate::auth::test_support::by_secret(
             "https://auth.example/token",
             "id",
             Secret::new("sec"),
@@ -1464,7 +1662,7 @@ mod tests {
                 reply(200, &[], &outcome("information")),
             ]),
         };
-        let mut c = FhirClient::new(ENDPOINT, auth, Settings::default(), transport, clock).unwrap();
+        let mut c = RestClient::new(ENDPOINT, auth, Settings::default(), transport, clock).unwrap();
         let err = c.send_bundle("{}").await.unwrap_err();
         assert!(
             matches!(&err, DeliveryError::Unconfirmed { detail, .. } if detail.contains("Polling deadline reached")),
@@ -1474,7 +1672,7 @@ mod tests {
 }
 
 #[cfg(test)]
-impl<C: Clock> FhirClient<test_support::FakeTransport, C> {
+impl<C: Clock> RestClient<test_support::FakeTransport, C> {
     /// How many requests the fake transport has seen.
     pub fn transport_requests(&self) -> usize {
         self.transport.sent.len()

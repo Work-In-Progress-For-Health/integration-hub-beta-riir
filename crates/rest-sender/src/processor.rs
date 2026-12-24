@@ -1,14 +1,15 @@
 //! One message, from receipt to disposition.
 //!
-//! Implements `spec/10-senders.md` §8.5 and §8.6. Upstream:
-//! `fhir_sender/application.py :: _process_message`.
+//! Implements `spec/10-senders.md` §8.5, §8.6 and §8.9. Upstream:
+//! `rest_sender/application.py :: _process_message`.
 
 use ihb_bus::message::Incoming;
 use ihb_bus::metadata::{LogValues, correlation_id_for_event};
 use ihb_telemetry::events::EventLogger;
 use ihb_telemetry::metrics::Metrics;
 
-use crate::client::{Clock, FhirClient};
+use crate::cdr;
+use crate::client::{Clock, Profile, RestClient};
 use crate::error::DeliveryError;
 use crate::http::Transport;
 
@@ -17,6 +18,12 @@ pub const INVALID_BUNDLE_REASON: &str = "InvalidFhirBundle";
 
 /// Dead-letter reason for a delivery Promptly refused for good.
 pub const REJECTED_REASON: &str = "PromptlyRejected";
+
+/// Dead-letter reason for a body that is not an HL7 v2 message (`§8.9`).
+pub const INVALID_HL7_REASON: &str = "InvalidHl7Message";
+
+/// Dead-letter reason for a message the CDR refused for good.
+pub const CDR_REJECTED_REASON: &str = "CdrRejected";
 
 /// Dead-letter reason for a message Promptly accepted and then did not
 /// confirm. An operator asks Promptly before sending it again (`§8.2a`).
@@ -28,7 +35,7 @@ pub const MAX_DEAD_LETTER_DESCRIPTION: usize = 1000;
 /// What to do with the message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Disposition {
-    /// Promptly confirmed it. Complete it.
+    /// The receiver has it. Complete it.
     Complete,
     /// Not delivered, and worth trying again. Abandon it, and everything
     /// behind it in the batch (`spec/03-message-bus.md` §5.2.2).
@@ -37,7 +44,7 @@ pub enum Disposition {
     DeadLetter {
         /// The reason.
         reason: String,
-        /// Why, for the operator. Never the Bundle.
+        /// Why, for the operator. Never the message.
         description: String,
     },
 }
@@ -52,7 +59,7 @@ pub enum Disposition {
 /// # Examples
 ///
 /// ```
-/// use fhir_sender::processor::validate_bundle;
+/// use rest_sender::processor::validate_bundle;
 ///
 /// assert!(validate_bundle(r#"{"resourceType":"Bundle","type":"message"}"#).is_ok());
 /// assert!(validate_bundle(r#"{"resourceType":"Bundle","type":"collection"}"#).is_err());
@@ -73,31 +80,55 @@ pub fn validate_bundle(body: &str) -> Result<(), String> {
     }
 }
 
-/// What the audit events carry in place of the Bundle (`§8.6`).
+/// What the audit events carry in place of the message (`§8.6`).
 ///
-/// Upstream logs the whole Bundle. A Bundle is a patient record, and
-/// `AGENTS.md` forbids patient data in a log, so the events carry its size.
-fn audit_text(body_len: usize) -> String {
-    format!("FHIR Bundle, {body_len} bytes (content not logged)")
+/// Upstream logs all of it. It is a patient record, and `AGENTS.md` forbids
+/// patient data in a log, so the events carry its size.
+fn audit_text(profile: Profile, body_len: usize) -> String {
+    let what = match profile {
+        Profile::FhirAsync => "FHIR Bundle",
+        Profile::CdrHl7Base64 => "HL7 message",
+    };
+    format!("{what}, {body_len} bytes (content not logged)")
+}
+
+/// Refuse a body the receiver could not take, before spending a request on it.
+fn validate(profile: Profile, body: &str) -> Result<(), String> {
+    match profile {
+        Profile::FhirAsync => validate_bundle(body),
+        Profile::CdrHl7Base64 => cdr::validate_message(body),
+    }
+}
+
+/// The dead-letter reasons for a body that is not a message of the profile's
+/// kind, and for one the receiver refused.
+const fn reasons(profile: Profile) -> (&'static str, &'static str) {
+    match profile {
+        Profile::FhirAsync => (INVALID_BUNDLE_REASON, REJECTED_REASON),
+        Profile::CdrHl7Base64 => (INVALID_HL7_REASON, CDR_REJECTED_REASON),
+    }
 }
 
 /// Take one message through `§8.5`.
 ///
-/// The message is **completed only when Promptly confirmed delivery**
+/// The message is **completed only when the receiver said it has it**
 /// (`spec/10-senders.md` §1.1).
 pub async fn process_one<T: Transport, C: Clock>(
     message: &Incoming,
-    client: &mut FhirClient<T, C>,
+    client: &mut RestClient<T, C>,
     events: &EventLogger,
     metrics: &Metrics,
 ) -> Disposition {
     let values = LogValues::from_properties(&message.properties);
     let correlation = correlation_id_for_event(&values.correlation_id);
+    let profile = client.profile();
+    let receiver = profile.receiver();
+    let (invalid, _) = reasons(profile);
 
     if let Some(body_error) = &message.body_error {
         tracing::error!(correlation_id = %values.correlation_id, "message body is unreadable: {body_error}");
         return Disposition::DeadLetter {
-            reason: INVALID_BUNDLE_REASON.into(),
+            reason: invalid.into(),
             description: "Message body could not be read as bytes".into(),
         };
     }
@@ -105,52 +136,56 @@ pub async fn process_one<T: Transport, C: Clock>(
     let Ok(body) = std::str::from_utf8(&message.body) else {
         tracing::error!(correlation_id = %values.correlation_id, "message body is not valid UTF-8");
         return Disposition::DeadLetter {
-            reason: INVALID_BUNDLE_REASON.into(),
+            reason: invalid.into(),
             description: "Message body is not valid UTF-8".into(),
         };
     };
-    let audit = audit_text(body.len());
+    let audit = audit_text(profile, body.len());
 
     tracing::info!(
         correlation_id = %values.correlation_id,
         workflow_id = %values.workflow_id,
         source_system = %values.source_system,
-        "message received for FHIR sending"
+        profile = profile.as_str(),
+        "message received for REST sending"
     );
     events.log_message_received(
         &audit,
-        Some("Message received for FHIR sending"),
+        Some(&format!(
+            "Message received for REST sending ({})",
+            profile.as_str()
+        )),
         correlation,
     );
 
-    if let Err(reason) = validate_bundle(body) {
+    if let Err(reason) = validate(profile, body) {
         events.log_message_failed(
             &audit,
             &truncate(&reason, MAX_DEAD_LETTER_DESCRIPTION),
-            Some("Invalid FHIR Bundle - dead-lettered"),
+            Some(&format!("Invalid payload for {receiver} - dead-lettered")),
             correlation,
         );
         return Disposition::DeadLetter {
-            reason: INVALID_BUNDLE_REASON.into(),
+            reason: invalid.into(),
             description: truncate(&reason, MAX_DEAD_LETTER_DESCRIPTION),
         };
     }
 
-    match client.send_bundle(body).await {
+    match client.send(body).await {
         Ok(()) => {
             metrics.message_sent();
             events.log_message_processed(
                 &audit,
-                Some("Message delivered to Promptly"),
+                Some(&format!("Message delivered to {receiver}")),
                 correlation,
             );
-            tracing::info!(correlation_id = %values.correlation_id, "message delivered to Promptly");
+            tracing::info!(correlation_id = %values.correlation_id, receiver, "message delivered");
             Disposition::Complete
         }
         Err(error) => {
-            let (why, disposition) = failed(&error);
+            let (why, disposition) = failed(profile, &error);
             tracing::error!(correlation_id = %values.correlation_id, %error, "{why}");
-            events.log_message_failed(&audit, &error.to_string(), Some(why), correlation);
+            events.log_message_failed(&audit, &error.to_string(), Some(&why), correlation);
             disposition
         }
     }
@@ -158,25 +193,32 @@ pub async fn process_one<T: Transport, C: Clock>(
 
 /// What a failed delivery is called, and what becomes of the message
 /// (`§8.2`). `ALERT` is what the alert rule for bad credentials matches.
-fn failed(error: &DeliveryError) -> (&'static str, Disposition) {
+fn failed(profile: Profile, error: &DeliveryError) -> (String, Disposition) {
+    let receiver = profile.receiver();
+    let (_, rejected) = reasons(profile);
     let dead_letter = |reason: &str| Disposition::DeadLetter {
         reason: reason.into(),
         description: truncate(&error.to_string(), MAX_DEAD_LETTER_DESCRIPTION),
     };
     match error {
         DeliveryError::Permanent { .. } => (
-            "Promptly rejected the message - dead-lettered",
-            dead_letter(REJECTED_REASON),
+            format!("{receiver} rejected the message - dead-lettered"),
+            dead_letter(rejected),
         ),
         DeliveryError::Unconfirmed { .. } => (
-            "Promptly accepted the message but the outcome is unconfirmed - dead-lettered, not resent",
+            format!(
+                "{receiver} accepted the message but the outcome is unconfirmed - dead-lettered, not resent"
+            ),
             dead_letter(UNCONFIRMED_REASON),
         ),
         DeliveryError::Authorization { .. } => (
-            "ALERT: Promptly credential/authorisation failure",
+            format!("ALERT: {receiver} credential/authorisation failure"),
             Disposition::Abandon,
         ),
-        DeliveryError::Transient(_) => ("Delivery to Promptly failed", Disposition::Abandon),
+        DeliveryError::Transient(_) => (
+            format!("Delivery to {receiver} failed"),
+            Disposition::Abandon,
+        ),
     }
 }
 
@@ -187,7 +229,7 @@ fn failed(error: &DeliveryError) -> (&'static str, Disposition) {
 /// batch.
 pub async fn process_batch<T: Transport, C: Clock>(
     batch: &[Incoming],
-    client: &mut FhirClient<T, C>,
+    client: &mut RestClient<T, C>,
     events: &EventLogger,
     metrics: &Metrics,
 ) -> Vec<Disposition> {
@@ -240,8 +282,8 @@ mod tests {
 
     fn client(
         script: Vec<Result<Response, TransportError>>,
-    ) -> FhirClient<FakeTransport, FakeClock> {
-        FhirClient::new(
+    ) -> RestClient<FakeTransport, FakeClock> {
+        RestClient::new(
             "https://p.example/x",
             Auth::api_key(Secret::new("k")).unwrap(),
             Settings::default(),
@@ -317,6 +359,60 @@ mod tests {
             matches!(outcome, Disposition::DeadLetter { ref reason, .. } if reason == INVALID_BUNDLE_REASON)
         );
         assert_eq!(client.transport_requests(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_cdr_message_is_settled_as_a_bundle_is_with_the_cdr_reasons() {
+        // spec/10-senders.md §8.9.2.
+        const ER7: &str = "MSH|^~\\&|WDS\rPID|1||SECRET_PATIENT\r";
+        let run = async |body: &str, script| {
+            let mut client = RestClient::new(
+                "https://gateway.example/cdr",
+                Auth::api_key(Secret::new("k")).unwrap(),
+                Settings {
+                    profile: Profile::CdrHl7Base64,
+                    ..Settings::default()
+                },
+                FakeTransport::new(script),
+                FakeClock::new(),
+            )
+            .unwrap();
+            let outcome = process_one(
+                &inbound(body),
+                &mut client,
+                &EventLogger::new("w", "m"),
+                &Metrics::new("w", "m", "h", "p"),
+            )
+            .await;
+            (outcome, client.transport_requests())
+        };
+
+        let stored = reply(200, r#"{"name":"projects/p/messages/1"}"#);
+        assert_eq!(run(ER7, vec![stored]).await, (Disposition::Complete, 1));
+        assert_eq!(
+            run(ER7, vec![reply(200, "{}")]).await.0,
+            Disposition::Abandon
+        );
+        assert_eq!(run(ER7, vec![reply(403, "")]).await.0, Disposition::Abandon);
+
+        for (body, script, reason, requests) in [
+            (ER7, vec![reply(400, "SECRET_PATIENT")], "CdrRejected", 1),
+            ("PID|1||SECRET_PATIENT", vec![], "InvalidHl7Message", 0),
+            (" ", vec![], "InvalidHl7Message", 0),
+            (BUNDLE, vec![], "InvalidHl7Message", 0),
+        ] {
+            let (outcome, sent) = run(body, script).await;
+            assert_eq!(sent, requests);
+            let Disposition::DeadLetter {
+                reason: given,
+                description,
+            } = outcome
+            else {
+                panic!("expected a dead letter for {reason}");
+            };
+            assert_eq!(given, reason);
+            assert!(!description.contains("SECRET_PATIENT"), "{description}");
+        }
     }
 
     #[tokio::test]
@@ -407,7 +503,7 @@ mod tests {
 
     #[test]
     fn the_audit_text_carries_the_size_and_nothing_of_the_bundle() {
-        let text = audit_text(BUNDLE.len());
+        let text = audit_text(Profile::FhirAsync, BUNDLE.len());
         assert!(!text.contains("SECRET_PATIENT"));
         assert!(text.contains(&BUNDLE.len().to_string()));
     }

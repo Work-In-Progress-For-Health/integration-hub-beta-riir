@@ -324,7 +324,7 @@ succeed**, so that it stops holding back the flow behind it. These do:
 | --- | --- | --- |
 | `hl7-sender`, `soap-sender` | the receiver answered `AR` | [`10-senders.md`](10-senders.md) §3.7.1 |
 | `db-sender` | the body or its identifiers cannot be used, or the server refused the procedure for good | [`10-senders.md`](10-senders.md) §7.2, §7.3, §7.8 |
-| `fhir-sender` | the submission was refused for good | [`10-senders.md`](10-senders.md) §8 |
+| `rest-sender` | the submission was refused for good | [`10-senders.md`](10-senders.md) §8 |
 | `hl7-lims-wrrs-transformer`, `lims-trrr-mapper` | the message cannot be classified or mapped | [`09-transformers.md`](09-transformers.md) §10.5, §11.6 |
 
 Everything else abandons the message and leaves the decision to

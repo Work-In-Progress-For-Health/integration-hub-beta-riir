@@ -39,7 +39,7 @@ parameters:
       - 'HL7 LIMS WRRS Transformer'
       - 'LIMS TRRR Mapper'
       - 'Database Sender'
-      - 'FHIR Sender'
+      - 'REST Sender'
       - 'HL7 Core Reference Transformer'
       - 'Message Store Service'
       - 'Message Replay Job'
@@ -320,19 +320,19 @@ stages:
             azureServiceConnection: $(azureServiceConnection)
             POOL_NAME: ${{ variables.POOL_NAME }}
             SEMANTIC_VERSION: ${{ parameters.SEMANTIC_VERSION }}
-  - ${{ if containsValue(parameters.appsToBuild, 'FHIR Sender') }}:
-    - stage: BuildAndPush_fhirsender
-      displayName: 'Build — FHIR Sender'
+  - ${{ if containsValue(parameters.appsToBuild, 'REST Sender') }}:
+    - stage: BuildAndPush_restsender
+      displayName: 'Build — REST Sender'
       dependsOn: CodeQuality
       jobs:
         - template: templates/docker-build-push-template.yml
           parameters:
-            jobName: 'BuildPushFhirSender'
-            displayName: 'Build and Push FHIR Sender'
-            appName: 'proms-fhirsender'
+            jobName: 'BuildPushRestSender'
+            displayName: 'Build and Push REST Sender'
+            appName: 'restsender'
             dockerfilePath: 'docker/Dockerfile'
             buildContext: '.'
-            buildArgs: 'BIN=fhir-sender'
+            buildArgs: 'BIN=rest-sender'
             acrName: $(acrName)
             azureServiceConnection: $(azureServiceConnection)
             POOL_NAME: ${{ variables.POOL_NAME }}

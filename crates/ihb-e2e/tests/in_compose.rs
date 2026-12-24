@@ -627,7 +627,8 @@ async fn the_lims_soap_flow_reaches_its_topic() {
 /// The WPAS → PROMS flow, through the containers to the Promptly mock.
 ///
 /// `wpas-rest-server` → topic → `proms-fhir-transformer` → queue →
-/// `fhir-sender` → `promptly-mock-receiver`, which forwards what it accepted
+/// `fhir-sender` (the `rest-sender` image) → `promptly-mock-receiver`, which
+/// forwards what it accepted
 /// to a plain queue (`spec/11-mock-receivers.md` §3.10.1). The assertion is
 /// taken **there**, so it proves the Bundle was delivered through the whole
 /// `$process-message` exchange (the sender completes a message only after the

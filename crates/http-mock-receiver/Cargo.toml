@@ -20,6 +20,7 @@ name = "http-mock-receiver"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
@@ -35,7 +36,8 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-fhir-sender.workspace = true
+aws-lc-rs.workspace = true
+rest-sender.workspace = true
 ihb-sender.workspace = true
 soap-sender.workspace = true
 

@@ -9,11 +9,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use fhir_sender::auth::Auth;
-use fhir_sender::client::{FhirClient, Settings, TokioClock};
-use fhir_sender::error::DeliveryError;
-use fhir_sender::http::HyperTransport;
 use ihb_config::Secret;
+use rest_sender::auth::Auth;
+use rest_sender::client::{RestClient, Settings, TokioClock};
+use rest_sender::error::DeliveryError;
+use rest_sender::http::HyperTransport;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -66,8 +66,8 @@ fn http(status: &str, headers: &str, body: &str) -> String {
     )
 }
 
-fn client(base: &str) -> FhirClient<HyperTransport, TokioClock> {
-    FhirClient::new(
+fn client(base: &str) -> RestClient<HyperTransport, TokioClock> {
+    RestClient::new(
         &format!("{base}/fhir/r4/$process-message"),
         Auth::api_key(Secret::new("wire-key")).unwrap(),
         Settings {
@@ -148,7 +148,7 @@ async fn an_unreachable_endpoint_is_transient_after_its_attempts() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         listener.local_addr().unwrap().port()
     };
-    let mut client = FhirClient::new(
+    let mut client = RestClient::new(
         &format!("http://127.0.0.1:{port}/x"),
         Auth::api_key(Secret::new("k")).unwrap(),
         Settings {

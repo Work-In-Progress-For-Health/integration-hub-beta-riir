@@ -1023,26 +1023,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fhir-sender"
-version = "0.2.2"
-dependencies = [
- "http-body-util",
- "hyper",
- "hyper-util",
- "ihb-bus",
- "ihb-config",
- "ihb-health",
- "ihb-runtime",
- "ihb-telemetry",
- "ihb-tls",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "tracing",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1610,7 +1590,8 @@ dependencies = [
 name = "http-mock-receiver"
 version = "0.2.2"
 dependencies = [
- "fhir-sender",
+ "aws-lc-rs",
+ "base64 0.23.1",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -1621,6 +1602,7 @@ dependencies = [
  "ihb-sender",
  "ihb-telemetry",
  "ihb-tls",
+ "rest-sender",
  "serde_json",
  "soap-sender",
  "tokio",
@@ -2909,6 +2891,31 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams",
  "web-sys",
+]
+
+[[package]]
+name = "rest-sender"
+version = "0.2.2"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ihb-bus",
+ "ihb-config",
+ "ihb-health",
+ "ihb-runtime",
+ "ihb-sender",
+ "ihb-telemetry",
+ "ihb-tls",
+ "rustls-pki-types",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
