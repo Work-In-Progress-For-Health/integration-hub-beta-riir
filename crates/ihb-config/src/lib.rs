@@ -192,6 +192,30 @@ pub fn yes_or_no(reader: &mut Reader, name: &str, default: bool) -> bool {
     }
 }
 
+/// Record that the URL in the variable `name` is not `wanted`.
+///
+/// The URL is shown only when nothing in it can be a secret. `https://user:password@host`
+/// is the commonest reason to refuse one, and a whole connection string pasted
+/// by mistake has `;AccountKey=` in it (`spec/02-configuration.md` §1.11).
+pub fn invalid_url(reader: &mut Reader, name: &str, wanted: &str, url: &str) {
+    let shown = if url.contains(['@', ';', '?']) {
+        "(not shown)"
+    } else {
+        url
+    };
+    reader.invalid(name, wanted, shown.to_owned());
+}
+
+/// Whether `url` has a user name or a password before its host.
+#[must_use]
+pub fn has_credentials(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(_, rest)| {
+        rest.split(['/', '?', '#'])
+            .next()
+            .is_some_and(|authority| authority.contains('@'))
+    })
+}
+
 /// The address to listen on: the host in the variable `name`, and `port`.
 ///
 /// The host is an IP address or `localhost`. Anything else is recorded as a
@@ -339,6 +363,25 @@ mod tests {
 
         assert!(printed.contains("local-inthub"));
         assert!(!printed.contains("hunter2"));
+    }
+
+    #[test]
+    fn a_refused_url_is_shown_only_when_it_can_have_no_secret() {
+        // `spec/02-configuration.md` §1.11.
+        for (url, shown) in [
+            ("ftp://h/x", true),
+            ("https://bob:hunter2@h/x", false),
+            ("AccountEndpoint=https://h/;AccountKey=hunter2", false),
+            ("h/x?code=hunter2", false),
+        ] {
+            let mut reader = Reader::from_pairs([("U", url)]);
+            invalid_url(&mut reader, "U", "a URL", url);
+            let error = reader.finish().unwrap_err().to_string();
+            assert!(error.contains('U') && !error.contains("hunter2"), "{error}");
+            assert_eq!(error.contains(url), shown, "{error}");
+        }
+        assert!(has_credentials("https://bob:hunter2@h/x"));
+        assert!(!has_credentials("https://h/a@b"));
     }
 
     #[test]

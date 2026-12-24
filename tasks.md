@@ -1444,6 +1444,10 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       has: it listened on the container's own loopback (spec/18 §2.8.1). And a
       transformer accepted a batch size of zero (spec/02 §5.1). Found by comparing the
       values both implementations read (§1.10.1). **Done 2026-12-24.**
+- [x] **W22** A database server named as Azure names one, `tcp:host,1433`, could not
+      have been reached (spec/12 §5.11), and four settings printed a password that was
+      in a URL (spec/02 §1.11). Found by comparing the credentials and the SOAP and
+      OAuth settings. **Done 2026-12-24.**
 - [ ] **W20a** Hub team: read each live container's settings and added certificates
       before its cutover (runbook §1.5).
 - [ ] **W19a** Hub team: pin each Python revision by digest before its cutover

@@ -527,7 +527,7 @@ name has no separator and is not an `MSH` (no `|` is assumed).
 | --- | --- | --- |
 | `INGRESS_TOPIC_NAME`, `INGRESS_SUBSCRIPTION_NAME` | — | **Required** |
 | `INGRESS_SESSION_ID` | *(unset)* | Session; unset is a plain subscription receiver |
-| `DB_SERVER`, `DB_PORT`, `DB_NAME` | `localhost`, `1433`, `DRS` (`Clinical_Results` for `trrr`) | |
+| `DB_SERVER`, `DB_PORT`, `DB_NAME` | `localhost`, `1433`, `DRS` (`Clinical_Results` for `trrr`) | The server as ODBC names one ([`12-message-store.md`](12-message-store.md) §5.11) |
 | `DB_STORED_PROCEDURE` | `dbo.prQueueMessage`; `dbo.prQueueIdUpdate` for `queue_id_update`; `dbo.spUpdateIdentifier` for `update_identifier`; `dbo.spProcessIdUpdate` for `trrr` (both request types) | One to three `.`-separated identifiers (`[A-Za-z0-9_@#$]`). Anything else is a startup failure: the name is spliced into `EXEC` |
 | `DB_USERNAME`, `DB_PASSWORD` | `sa`/`MSSQL_SA_PASSWORD` fallback | Both or neither |
 | `DB_ENCRYPT`, `DB_TRUST_SERVER_CERTIFICATE` | `Yes`, `No` | `Yes`/`No` only |
@@ -848,6 +848,8 @@ output.
 
 §8.4 **Safeguards.** (a) The endpoint and the token URL MUST be `https`; plain
 `http` only with `REST_ALLOW_INSECURE_HTTP=true` (exactly that word), for local mocks.
+Neither may have a user name or password before the host: it was never sent, and until
+2026-12-24 the endpoint's was written to the log at every start.
 (b) Redirects are **never followed**: a `3xx` is a `Permanent` rejection.
 (c) The status URL (`Content-Location`, absolute, scheme-relative,
 path-absolute or relative) MUST have the endpoint's scheme and host and

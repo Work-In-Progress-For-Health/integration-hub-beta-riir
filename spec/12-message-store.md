@@ -264,6 +264,29 @@ range of ports to allow: a firewall that knows only 1433 is the usual cause.
 and `a_redirect_reaches_the_database_behind_it` through it to SQL Edge. The real
 gateway has not been tried ([cutover runbook](../docs/cutover-runbook.md) §1.4).
 
+### §5.11 The server's name
+
+`SQL_SERVER` and `DB_SERVER` MUST be read as ODBC reads them,
+`[tcp:]host[\instance][,port]`, because the Python hands them to the driver as they
+are. [Microsoft's own example](https://learn.microsoft.com/sql/connect/odbc/configure-connections)
+is `tcp:<server>,1433`, and the Python has no setting for another port, so a comma is
+the only way its message store can be given one. Until 2026-12-24 the whole value was
+taken for a host name: with that form, the message store, the replay job and
+`db-sender` would each have started, and then failed at every connection.
+
+- A port in the name and a different one in `SQL_PORT` or `DB_PORT` is a startup failure.
+- An instance needs a port in `SQL_SERVER`. ODBC would ask the SQL Browser service for
+  one, which is not done here. `DB_SERVER` needs none, because the Python always adds
+  `DB_PORT`, or 1433, itself, and a port makes the instance irrelevant.
+- `np:`, `lpc:`, `.` and `(local)` are startup failures: none can mean another machine
+  over TCP.
+- The message names the variable and never shows the value, since a whole connection
+  string pasted there has a password in it.
+
+Tests: `a_server_is_named_as_odbc_names_one`,
+`a_server_that_cannot_be_reached_as_named_is_refused_and_not_shown` and, against SQL
+Edge, `a_server_named_as_azure_names_it_is_reached`.
+
 ---
 
 ## §6 Tests

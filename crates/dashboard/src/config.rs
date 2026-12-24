@@ -509,12 +509,14 @@ impl Config {
         // certificate for a service holding alarm configuration.
         if cosmos_disable_ssl_verify {
             match cosmos.endpoint() {
+                // The endpoint is not shown: a connection string pasted here
+                // has the account key in it (`spec/02-configuration.md` §1.11).
                 Some(endpoint) if !is_local(endpoint) => {
-                    reader.conflict(format!(
-                        "COSMOS_DISABLE_SSL_VERIFY is set with a non-local COSMOS_ENDPOINT \
-                         ({endpoint}); certificate verification may only be disabled for the \
-                         local emulator (spec/15-dashboard.md §5.6.1)"
-                    ));
+                    reader.conflict(
+                        "COSMOS_DISABLE_SSL_VERIFY is set with a non-local COSMOS_ENDPOINT; \
+                         certificate verification may only be disabled for the local \
+                         emulator (spec/15-dashboard.md §5.6.1)",
+                    );
                 }
                 // No endpoint at all: nothing is reached, so nothing is
                 // exposed. Not worth refusing a start over.

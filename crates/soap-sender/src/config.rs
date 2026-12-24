@@ -65,10 +65,11 @@ fn read_client(read_envelope_format: bool, mut reader: Reader) -> Result<SoapCli
 
     let url = reader.required_string("SOAP_ENDPOINT_URL");
     if !url.is_empty() && crate::client::validate_endpoint_url(&url).is_err() {
-        reader.invalid(
+        ihb_config::invalid_url(
+            &mut reader,
             "SOAP_ENDPOINT_URL",
             "an http:// or https:// URL without embedded credentials",
-            url.clone(),
+            &url,
         );
     }
     let timeout = reader
@@ -167,6 +168,7 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("SOAP_ENDPOINT_URL"), "{bad_url}: {err}");
+            assert!(!err.contains("user:pass"), "{err}");
         }
     }
 

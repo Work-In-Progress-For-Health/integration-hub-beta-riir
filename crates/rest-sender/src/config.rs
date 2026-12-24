@@ -223,6 +223,17 @@ impl AppConfig {
         }
         let endpoint_url =
             reader.required_string(either(&reader, "REST_ENDPOINT_URL", "FHIR_ENDPOINT_URL"));
+        // The client has never sent them, and the start-up line showed them.
+        for (name, url) in [
+            ("REST_ENDPOINT_URL", endpoint_url.as_str()),
+            ("REST_OAUTH_TOKEN_URL", auth.token_url().unwrap_or_default()),
+        ] {
+            if ihb_config::has_credentials(url) {
+                reader.conflict(format!(
+                    "{name} must not have a user name or password in it"
+                ));
+            }
+        }
         if !endpoint_url.is_empty() && !allowed(&endpoint_url) {
             reader.conflict(
                 "REST_ENDPOINT_URL must use HTTPS (plain HTTP only with REST_ALLOW_INSECURE_HTTP=true)",
@@ -495,6 +506,16 @@ mod tests {
         ]);
         let config = AppConfig::from_pairs(oauth).unwrap();
         assert!(config.build_auth().is_ok());
+    }
+
+    #[test]
+    fn a_url_with_a_password_in_it_is_refused_and_not_shown() {
+        // `spec/10-senders.md` §8.4 (a).
+        let error = with(&[("REST_ENDPOINT_URL", "https://bob:hunter2@h/x")])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("REST_ENDPOINT_URL"), "{error}");
+        assert!(!error.contains("hunter2"), "{error}");
     }
 
     #[test]

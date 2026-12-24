@@ -284,9 +284,13 @@ impl AppConfig {
         };
 
         let encrypt = yes_or_no(&mut reader, "DB_ENCRYPT", true);
+        // The Python adds `DB_PORT`, or 1433, to whatever this is.
+        let server = reader.string_or("DB_SERVER", "localhost");
+        let (server, port) =
+            ihb_sql::config::server_address(&mut reader, ("DB_SERVER", &server), "DB_PORT", true);
         let db = DbConfig {
-            server: reader.string_or("DB_SERVER", "localhost"),
-            port: reader.optional_positive_integer("DB_PORT").unwrap_or(1433),
+            server,
+            port,
             database: reader.string_or("DB_NAME", procedure_type.default_database()),
             stored_procedure,
             auth,
@@ -512,6 +516,21 @@ mod tests {
             with(&[("DB_PROCEDURE_TYPE", "  ")]).unwrap().procedure_type,
             ProcedureType::QueueMessage
         );
+    }
+
+    #[test]
+    fn the_server_is_named_as_odbc_names_one() {
+        // `spec/12-message-store.md` §5.11. An instance is allowed, because
+        // the Python always names a port with it.
+        for (server, host) in [
+            ("tcp:x.example,1433", "x.example"),
+            ("TES06\\TRRR", "TES06"),
+        ] {
+            let config = with(&[("DB_SERVER", server)]).unwrap();
+            assert_eq!((config.db.server.as_str(), config.db.port), (host, 1433));
+        }
+        let error = with(&[("DB_SERVER", "x,1434")]).unwrap_err().to_string();
+        assert!(error.contains("different ports"), "{error}");
     }
 
     #[test]

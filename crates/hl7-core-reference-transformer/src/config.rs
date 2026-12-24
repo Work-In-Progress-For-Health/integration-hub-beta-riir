@@ -176,10 +176,11 @@ impl WrdsConfig {
     pub fn read_into(reader: &mut Reader) -> Self {
         let endpoint_url = reader.required_string("WRDS_ENDPOINT_URL");
         if !endpoint_url.is_empty() && !valid_http_url(&endpoint_url) {
-            reader.invalid(
+            ihb_config::invalid_url(
+                reader,
                 "WRDS_ENDPOINT_URL",
-                "an http:// or https:// URL",
-                endpoint_url.clone(),
+                "an http:// or https:// URL without embedded credentials",
+                &endpoint_url,
             );
         }
 
@@ -472,6 +473,7 @@ mod tests {
         ] {
             let err = WrdsConfig::from_pairs([("WRDS_ENDPOINT_URL", bad)]).unwrap_err();
             assert!(err.to_string().contains("WRDS_ENDPOINT_URL"), "{err}");
+            assert!(!err.to_string().contains("user:pass"), "{err}");
         }
         assert!(
             WrdsConfig::from_pairs([("WRDS_ENDPOINT_URL", "HTTPS://wrds.example/svc")]).is_ok()

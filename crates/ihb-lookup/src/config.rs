@@ -198,13 +198,7 @@ fn read_base_url(reader: &mut Reader, name: &'static str, with_token: bool) -> O
         }
         Ok(_) => return Some(url),
     };
-    // What comes before an `@` can be a password.
-    let shown = if url.contains('@') {
-        "(not shown)".to_owned()
-    } else {
-        url
-    };
-    reader.invalid(name, wanted, shown);
+    ihb_config::invalid_url(reader, name, wanted, &url);
     None
 }
 

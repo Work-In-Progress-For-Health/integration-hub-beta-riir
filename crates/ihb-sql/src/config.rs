@@ -139,6 +139,7 @@ impl SqlConfig {
     /// [`Reader::finish`] because it decides the shape of [`Auth`].
     pub fn read(reader: &mut Reader) -> Result<Self, ConfigErrors> {
         let server = reader.required_string("SQL_SERVER");
+        let (server, port) = server_address(reader, ("SQL_SERVER", &server), "SQL_PORT", false);
         let database = reader.required_string("SQL_DATABASE");
 
         let username = reader.optional_string("SQL_USERNAME");
@@ -169,7 +170,7 @@ impl SqlConfig {
 
         Ok(Self {
             server,
-            port: reader.optional_positive_integer("SQL_PORT").unwrap_or(1433),
+            port,
             database,
             auth,
             // §5.5 — `Yes`/`No`, case-insensitive. Encryption defaults on
@@ -179,6 +180,90 @@ impl SqlConfig {
             trust_server_certificate: yes_or_no(reader, "SQL_TRUST_SERVER_CERTIFICATE", false),
         })
     }
+}
+
+/// The port of a SQL Server that is given none.
+const DEFAULT_PORT: u16 = 1433;
+
+/// The host and port of a server named as ODBC names one,
+/// `[tcp:]host[\instance][,port]` (`spec/12-message-store.md` §5.11).
+///
+/// `server` is the variable and its value. The Python hands that value to the
+/// driver as it is, and `tcp:name.database.windows.net,1433` is the form Azure's
+/// own pages give, so a live container may well have it. Read as a host name it
+/// would start the service and then fail every connection.
+///
+/// With `port_is_given`, the Python always adds a port of its own, and an
+/// instance needs no other. Without, an instance and no port has to be looked up
+/// with the SQL Browser service, which is not done here.
+///
+/// Anything unusable is recorded on `reader`, for `finish` to report.
+pub fn server_address(
+    reader: &mut Reader,
+    server: (&str, &str),
+    port_variable: &str,
+    port_is_given: bool,
+) -> (String, u16) {
+    let (variable, text) = server;
+    let separate: Option<u16> = reader.optional_positive_integer(port_variable);
+    let or_default = separate.unwrap_or(DEFAULT_PORT);
+    if text.is_empty() {
+        // Already reported as missing.
+        return (String::new(), or_default);
+    }
+
+    let rest = match text.split_once(':') {
+        Some((protocol, rest)) if protocol.eq_ignore_ascii_case("tcp") => rest.trim_start(),
+        _ => text,
+    };
+    let (name, inline) = match rest.split_once(',') {
+        Some((name, port)) => (name.trim_end(), Some(port.trim())),
+        None => (rest, None),
+    };
+    let (host, instance) = match name.split_once('\\') {
+        Some((host, instance)) => (host, Some(instance)),
+        None => (name, None),
+    };
+
+    // The value is not shown: a whole connection string pasted here has a
+    // password in it.
+    if !is_host(host) {
+        reader.conflict(format!(
+            "{variable} must be a host name or address, as host, host,port or tcp:host,port"
+        ));
+        return (host.to_string(), or_default);
+    }
+    let port = match inline.map(str::parse::<u16>) {
+        None => None,
+        Some(Ok(port)) if port > 0 => Some(port),
+        Some(_) => {
+            reader.conflict(format!(
+                "the port after the comma in {variable} must be a number from 1 to 65535"
+            ));
+            return (host.to_string(), or_default);
+        }
+    };
+    if port.is_some() && separate.is_some() && port != separate {
+        reader.conflict(format!(
+            "{variable} and {port_variable} name different ports; set one of them"
+        ));
+    }
+    if instance.is_some() && !port_is_given && port.is_none() && separate.is_none() {
+        reader.conflict(format!(
+            "{variable} names an instance; give its port as well, as host,port"
+        ));
+    }
+    (host.to_string(), port.unwrap_or(or_default))
+}
+
+/// Whether `host` can be a host name or an address. Not `.` or `(local)`,
+/// which mean this machine to ODBC and in a container are a mistake.
+fn is_host(host: &str) -> bool {
+    host.parse::<std::net::Ipv6Addr>().is_ok()
+        || (host.contains(|c: char| c.is_ascii_alphanumeric())
+            && host
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.' | '_')))
 }
 
 #[cfg(test)]
@@ -301,6 +386,60 @@ mod tests {
         let rendered = format!("{config:?}");
         assert!(!rendered.contains("hunter2"), "{rendered}");
         assert!(rendered.contains("sa"), "the username is not a secret");
+    }
+
+    #[test]
+    fn a_server_is_named_as_odbc_names_one() {
+        // `spec/12-message-store.md` §5.11.
+        for (server, port, host, wanted) in [
+            ("x.database.windows.net", "", "x.database.windows.net", 1433),
+            (
+                "tcp:x.database.windows.net,1433",
+                "",
+                "x.database.windows.net",
+                1433,
+            ),
+            ("TCP: x , 1444", "", "x", 1444),
+            ("x,1444", "1444", "x", 1444),
+            ("tcp:x", "1444", "x", 1444),
+            ("X\\INST,1444", "", "X", 1444),
+            ("X\\INST", "1444", "X", 1444),
+            ("10.0.0.4,1444", "", "10.0.0.4", 1444),
+            ("::1", "", "::1", 1433),
+            ("mock_db", "", "mock_db", 1433),
+        ] {
+            let config = with(&[("SQL_SERVER", server), ("SQL_PORT", port)]).unwrap();
+            assert_eq!(
+                (config.server.as_str(), config.port),
+                (host, wanted),
+                "{server}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_server_that_cannot_be_reached_as_named_is_refused_and_not_shown() {
+        // `spec/12-message-store.md` §5.11.
+        for (server, port) in [
+            ("np:\\\\.\\pipe\\sql", ""),
+            ("x,0", ""),
+            ("x,70000", ""),
+            ("x,", ""),
+            ("x,1,2", ""),
+            ("x:1433", ""),
+            (",1433", ""),
+            (".", ""),
+            ("(local)", ""),
+            ("X\\INST", ""),
+            ("x,1444", "1445"),
+            ("x;PWD=hunter2", ""),
+        ] {
+            let error = with(&[("SQL_SERVER", server), ("SQL_PORT", port)])
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("SQL_SERVER"), "{server}: {error}");
+            assert!(!error.contains("hunter2"), "{error}");
+        }
     }
 
     #[test]

@@ -97,8 +97,24 @@ compared. Every environment file as it stands is read alike. Changed, these are 
 
 It found a transformer that accepted a batch size of `0` (§5.1), and a dashboard that
 listened where nothing could reach it ([`18-deployment.md`](18-deployment.md) §2.8.1).
-The credentials, and the settings of the SOAP senders and of `REST_AUTH_MODE=oauth`,
-were not compared.
+
+The credentials, the settings of the SOAP senders and the three `REST_AUTH_MODE`s were
+compared next, in 1,179 cases. They are read alike, but for these:
+
+| Setting | Python | Here |
+| --- | --- | --- |
+| `DB_USERNAME` or `DB_PASSWORD` without the other | managed identity | refused |
+| `MSSQL_SA_PASSWORD` alone, `db-sender-trrr` | managed identity | signs in as `sa`, as `db-sender` does in both |
+| `WS_SECURITY_ENABLED` meaning yes | ignored | refused ([`10-senders.md`](10-senders.md) §4.5) |
+| `SOAP_TIMEOUT_SECONDS`, `0` | 30 | refused |
+| a URL with a user name or password in it | used | refused (§1.11) |
+
+§1.11 **A value that can have a secret in it is never shown**, in a log or in the message
+that refuses it. A refused URL is shown only when it has no `@`, `;` or `?`. Until
+2026-12-24 a refused `SOAP_ENDPOINT_URL` and `WRDS_ENDPOINT_URL` were printed with the
+password in them, as was a `COSMOS_ENDPOINT` refused with
+`COSMOS_DISABLE_SSL_VERIFY`. Test:
+`a_refused_url_is_shown_only_when_it_can_have_no_secret`.
 
 ---
 
@@ -368,7 +384,7 @@ between the two.
 | --- | --- | --- | --- |
 | `INGRESS_QUEUE_NAME` | string | — | **Required.** The message-store queue. |
 | `MAX_BATCH_SIZE` | usize | `100` | |
-| `SQL_SERVER` | string | — | **Required.** |
+| `SQL_SERVER` | string | — | **Required.** As ODBC names a server: `host`, `host,port` or `tcp:host,port` ([`12-message-store.md`](12-message-store.md) §5.11). |
 | `SQL_PORT` | u16 | `1433` | Positive TCP port; mirrors `DB_PORT` (`10-senders.md` §7.6) so local and test runs can target a non-default port when 1433 is occupied. |
 | `SQL_DATABASE` | string | — | **Required.** |
 | `SQL_USERNAME` | string | *(unset)* | |

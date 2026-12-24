@@ -116,14 +116,17 @@ fn bootstrap_connection() -> SqlConnection {
 /// certificate is self-signed, and this proves the TLS path
 /// (`spec/12-message-store.md` §5.8).
 fn connection() -> SqlConnection {
+    connection_to(&test_host(), &test_port().to_string())
+}
+
+/// [`connection`], with the server named as given and `SQL_PORT` as given.
+fn connection_to(server: &str, port: &str) -> SqlConnection {
     let password = std::env::var("MSSQL_SA_PASSWORD")
         .expect("MSSQL_SA_PASSWORD; see this file's documentation");
-    let host = test_host();
-    let port = test_port().to_string();
 
     let config = SqlConfig::from_pairs([
-        ("SQL_SERVER", host.as_str()),
-        ("SQL_PORT", port.as_str()),
+        ("SQL_SERVER", server),
+        ("SQL_PORT", port),
         ("SQL_DATABASE", DATABASE),
         ("SQL_USERNAME", "sa"),
         ("MSSQL_SA_PASSWORD", password.as_str()),
@@ -148,6 +151,16 @@ static SCHEMA_APPLIED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_
 async fn prepared() -> SqlConnection {
     SCHEMA_APPLIED.get_or_init(apply_schema).await;
     connection()
+}
+
+/// `spec/12-message-store.md` §5.11: `tcp:host,port`, and no `SQL_PORT`.
+#[tokio::test]
+async fn a_server_named_as_azure_names_it_is_reached() {
+    SCHEMA_APPLIED.get_or_init(apply_schema).await;
+    let server = format!("tcp:{},{}", test_host(), test_port());
+
+    let mut sql = connection_to(&server, "");
+    assert_eq!(count(&mut sql, "no such message").await, 0);
 }
 
 /// Run every statement in `schema.sql`.
