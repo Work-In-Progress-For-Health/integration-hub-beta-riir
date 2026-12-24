@@ -87,6 +87,16 @@ when `MSH-3.1` cannot be read.
 | Transform error | `Failed to transform {name} message: {e}` at error | `{name} transformation failed` | not handled |
 | Anything else | `Unexpected error during message processing: {e}` at error | `Unexpected processing error` | not handled |
 
+§1.6a **A refusal that depends on the message alone is dead-lettered at once.**
+No redelivery can change it, and abandoning it holds back every message behind it
+until its deliveries run out. The transformer says so with
+`TransformError::DeadLetter`, which carries a reason and a description. The
+runtime logs `Dead-lettering {name} message (reason={reason}): {description}`,
+records `MESSAGE_FAILED` with `{name} transformation failed`, dead-letters the
+message, and goes on to the next (`03-message-bus.md` §5.2.2 is about abandoned
+messages). From upstream `#500`; as there, only WDS uses it (§7.3), and other
+transform errors are still row 1.
+
 §1.7 "Not handled" abandons the message and every message behind it in the
 batch, per [`03-message-bus.md`](03-message-bus.md) §5.2.2.
 
@@ -848,20 +858,20 @@ and wraps it; converting here too would do the conversion twice.
 text is, byte for byte,
 
 ```
-WDS transformer: unsupported trigger event '{trigger}'. Allowed: A28, A31. Message will be dead-lettered.
+WDS transformer: unsupported trigger event '{trigger}'. Allowed: A28, A31.
 ```
 
-The message is abandoned under §1.6 and §1.7. The Python's wording says
-"dead-lettered"; here the runtime abandons and the bus's delivery count does
-the dead-lettering (`03-message-bus.md` §5.2.2). The text is kept because
-operators grep for it. The trigger is a code, not patient data, and is the
-one value this transformer ever puts in a message.
+The message is dead-lettered under §1.6a, reason **`UnsupportedTriggerEvent`**.
+Until upstream `#500` (2026-12-08) both versions abandoned it, so it was tried
+until its deliveries ran out while the session waited, and the text ended
+"Message will be dead-lettered." The trigger is a code, not patient data, and is
+the one value this transformer ever puts in a message.
 
 §7.4 Name `WDS` (audit text, §1.4 and §1.5). Configuration is
 [`02-configuration.md`](02-configuration.md) §5 and nothing else.
 
-§7.5 Tests: the Python's three cases (A28 and A31 pass, A08 fails with the
-trigger and `dead-lettered` in the text) plus the empty trigger, a lower-case
+§7.5 Tests: the Python's three cases (A28 and A31 pass, A08 is dead-lettered
+with the trigger in the text) plus the empty trigger, a lower-case
 `a28` (rejected: §7.1 is case-sensitive), and output equal to the re-parsed
 input.
 
@@ -924,6 +934,22 @@ meant to be translated and were not. The error text names the failure class
 | `WRDS_CLIENT_CERT_PATH` | path | *(unset)* | One PEM file holding the client certificate chain and its private key, for mTLS. |
 | `WRDS_LOOKUP_TABLE_NAME` | string | `FioranoCodeTranslation` | |
 | `WRDS_LOCAL_FIXTURE_PATH` | path | *(unset)* | §9.6. Local testing only. |
+
+§8.7a **One transformer, several flows.** These change the mapping for one
+deployment. Unset, or blank, each leaves RISP → MPI as §8.1 to §8.5 describe it:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SUPPORTED_TRIGGER_EVENTS` | `A28,A31,A40` | The triggers of §8.1 |
+| `SUPPORTED_REFERENCE_TYPES` | all six | The rows of §8.2 to translate, by type string, in any case. The others keep the values they came with. An unknown name is a startup failure |
+| `WRDS_FROM_SYSTEM` | `MSH-3.1` | `FromSystem` of §8.5 |
+| `WRDS_TO_SYSTEM` | `MSH-5.1` | `ToSystem` of §8.5 |
+| `TARGET_RECEIVING_APP` | *(unchanged)* | Written to `MSH-5.1` |
+| `TARGET_RECEIVING_FACILITY` | *(unchanged)* | Written to `MSH-6.1` |
+
+The two targets are written after the lookup, which reads `MSH-5.1`, and to every
+message in scope, including one with no `PID` or nothing to translate. WDS → CDR
+sets `A28,A31`; `Sex,Title`; systems `129` and `100`; and `370` for both targets. Upstream `#523` and the flow settings before it.
 
 §8.8 Name `CoreReference`. Tests: the Python's mapper and transformer cases
 (all six translated; unrelated fields untouched; one lookup with the right

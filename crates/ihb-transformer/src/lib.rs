@@ -110,7 +110,8 @@ pub trait Transformer: Send {
     ///
     /// [`TransformError`] when the message cannot be mapped. The runtime
     /// turns that into §1.6's first row: logged, a `MESSAGE_FAILED` event,
-    /// and the message abandoned rather than completed.
+    /// and the message abandoned rather than completed. For
+    /// [`TransformError::DeadLetter`] it is dead-lettered instead (§1.6a).
     fn transform(&mut self, message: &Message) -> Result<Message, TransformError>;
 
     /// The application properties to send with the transformed message.

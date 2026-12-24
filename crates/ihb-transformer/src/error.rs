@@ -39,6 +39,20 @@ pub enum TransformError {
     #[error("{0}")]
     Rejected(String),
 
+    /// The transformer refused the message, and no redelivery can change that.
+    ///
+    /// `spec/09-transformers.md` §1.6a: dead-lettered at once under `reason`,
+    /// so it neither uses up its deliveries nor holds up the messages behind it.
+    /// Only for a decision that depends on the message alone. The description
+    /// reaches the dead-letter queue, so it carries codes, never patient data.
+    #[error("{description}")]
+    DeadLetter {
+        /// The dead-letter reason, e.g. `UnsupportedTriggerEvent`.
+        reason: &'static str,
+        /// Why, for whoever triages the dead-letter queue.
+        description: String,
+    },
+
     /// The message could not be re-parsed.
     ///
     /// PIMS re-parses flat before mapping

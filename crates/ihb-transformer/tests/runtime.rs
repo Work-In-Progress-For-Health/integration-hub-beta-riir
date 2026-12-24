@@ -223,6 +223,77 @@ async fn a_good_batch_is_processed_in_order() {
     assert_eq!(ids, ["A", "B", "C"], "order is preserved");
 }
 
+/// A transformer that refuses `A08` for good, as WDS does.
+struct Refuser;
+
+impl Transformer for Refuser {
+    fn name(&self) -> &'static str {
+        "Test"
+    }
+
+    fn transform(&mut self, message: &Message) -> Result<Message, TransformError> {
+        if ihb_fields::read(message, "MSH-9.2") == "A08" {
+            return Err(TransformError::DeadLetter {
+                reason: "UnsupportedTriggerEvent",
+                description: "unsupported trigger event 'A08'".into(),
+            });
+        }
+        Ok(message.clone())
+    }
+}
+
+#[tokio::test]
+async fn a_message_refused_for_good_is_dead_lettered_and_the_next_one_goes_on() {
+    // spec/09-transformers.md §1.6a.
+    use ihb_bus::worker::{Handler, Settlement};
+
+    let bus = FakeBus::new();
+    let mut runtime = Runtime::new(config(), Refuser, bus.sender(EGRESS));
+    let refused = received(&MESSAGE.replace("^A31", "^A08"), tracking()).await;
+    let good = received(MESSAGE, tracking()).await;
+
+    let outcomes = runtime.process_batch(&[refused.clone(), good]).await;
+    assert_eq!(
+        outcomes,
+        [
+            Outcome::DeadLetter {
+                reason: "UnsupportedTriggerEvent".into(),
+                description: "unsupported trigger event 'A08'".into(),
+            },
+            Outcome::Handled
+        ]
+    );
+    assert_eq!(
+        bus.all_sent(EGRESS).len(),
+        1,
+        "the refused one was not sent"
+    );
+
+    let decision = runtime.handle(&[refused]).await;
+    assert_eq!(
+        decision,
+        ihb_bus::worker::Decision::one(Settlement::DeadLetter {
+            reason: "UnsupportedTriggerEvent".into(),
+            description: "unsupported trigger event 'A08'".into(),
+        })
+    );
+    assert!(!decision.stops_the_batch());
+}
+
+#[test]
+fn a_refusal_records_a_failure_event() {
+    // spec/09-transformers.md §1.6a.
+    let (_, events) = capture_batch(Refuser, &MESSAGE.replace("^A31", "^A08"));
+    let expected = "Dead-lettering Test message (reason=UnsupportedTriggerEvent): \
+                    unsupported trigger event 'A08'";
+    assert!(
+        events
+            .iter()
+            .any(|event| event.fields.values().any(|value| value.contains(expected))),
+        "{events:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_message_with_no_properties_is_still_processed() {
     // spec/09-transformers.md §1.3 step 3 — the absent case is a warn, not

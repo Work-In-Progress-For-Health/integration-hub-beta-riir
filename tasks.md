@@ -1457,8 +1457,10 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       and did not read Promptly's own `statusUrl`, so every one would have been
       resent. Fixed (spec/10 §8.1a, §8.2a). `DateDeath` no longer reports a null
       or `RESURREC` as a death (spec/03 §4.1a). Not run against Promptly.
-- [ ] **W13** Port upstream `#489` to `#535`. The list and the order are in
-      [`docs/upstream-sync-2026-10.md`](docs/upstream-sync-2026-10.md); read
-      `#498` and `#500` first, because they are about losing messages.
+- [ ] **W13** Port upstream `#489` to `#535`. The list is in
+      [`docs/upstream-sync-2026-10.md`](docs/upstream-sync-2026-10.md). Done:
+      the reliability fixes (`#498` to `#508`) and the per-flow core reference
+      settings (`#523`). Next: the PROMs bundles (`#512`, `#514` to `#517`,
+      `#532` to `#534`), then WDS to CDR (`#503`, `#518`, `#530`, `#531`).
 - [ ] **W11** Hub team or PHW: do live PHW control ids end with the patient's NHS
       number, as the test messages do? Not confirmed (spec/04 §2.13).

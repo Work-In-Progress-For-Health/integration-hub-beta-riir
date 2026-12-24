@@ -130,6 +130,14 @@ impl<T: PayloadTransformer, E: MessageSink> Handler for Runtime<T, E> {
         Decision::one(match self.process(message).await {
             Outcome::Handled => Settlement::Complete,
             Outcome::NotHandled { .. } => Settlement::Abandon,
+            // §1.6a — nothing behind it has to wait for it.
+            Outcome::DeadLetter {
+                reason,
+                description,
+            } => Settlement::DeadLetter {
+                reason,
+                description,
+            },
         })
     }
 }

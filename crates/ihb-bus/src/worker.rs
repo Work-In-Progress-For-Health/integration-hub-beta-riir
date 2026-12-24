@@ -43,7 +43,7 @@ use ihb_runtime::shutdown::Watcher;
 use ihb_telemetry::metrics::Metrics;
 
 use crate::error::{BusError, PermanentFailures};
-use crate::live::{LiveBus, LiveReceiver, renewal_was_clean};
+use crate::live::{DRAINED_SESSION_WAIT, LiveBus, LiveReceiver, renewal_was_clean};
 use crate::message::{Incoming, Outcome};
 use crate::renew::LockRenewer;
 
@@ -152,6 +152,13 @@ pub trait Receiver {
 
     /// Receive up to `limit` messages; empty when none came in time.
     fn receive(&self, limit: u32) -> impl Future<Output = Result<Vec<Incoming>, BusError>>;
+
+    /// As [`Receiver::receive`], from a session that has already been read and
+    /// is given up once it is empty: a short wait, because the other sessions
+    /// are waiting too (`spec/03-message-bus.md` §5.1.5d).
+    fn receive_more(&self, limit: u32) -> impl Future<Output = Result<Vec<Incoming>, BusError>> {
+        self.receive(limit)
+    }
 
     /// Complete, abandon or dead-letter one message.
     fn settle(
@@ -326,6 +333,10 @@ impl Receiver for LiveReceiver {
 
     async fn receive(&self, limit: u32) -> Result<Vec<Incoming>, BusError> {
         Self::receive(self, limit).await
+    }
+
+    async fn receive_more(&self, limit: u32) -> Result<Vec<Incoming>, BusError> {
+        Self::receive_first_within(self, limit, DRAINED_SESSION_WAIT).await
     }
 
     async fn settle(&self, message: &Incoming, settlement: &Settlement) -> Result<(), BusError> {
@@ -603,7 +614,12 @@ async fn serve<R: Receiver, H: Handler>(
     let mut proven = false;
 
     while watcher.is_running() {
-        let batch = match receiver.receive(limit).await {
+        let outcome = if any_session && proven {
+            receiver.receive_more(limit).await
+        } else {
+            receiver.receive(limit).await
+        };
+        let batch = match outcome {
             Ok(batch) => batch,
             Err(error) => {
                 if retry.permanent.failed(&error) {
@@ -915,6 +931,15 @@ mod tests {
     impl Receiver for Link<'_> {
         fn entity(&self) -> &'static str {
             "in"
+        }
+
+        async fn receive_more(&self, limit: u32) -> Result<Vec<Incoming>, BusError> {
+            if self.broker.state.borrow().waiting.is_empty() {
+                // pause-ok: the clock is paused; this is virtual time.
+                tokio::time::sleep(DRAINED_SESSION_WAIT).await;
+                return Ok(Vec::new());
+            }
+            self.receive(limit).await
         }
 
         async fn receive(&self, limit: u32) -> Result<Vec<Incoming>, BusError> {
@@ -1333,8 +1358,9 @@ mod tests {
     async fn a_drained_session_is_let_go_when_any_will_do() {
         // spec/03-message-bus.md §5.1.5d — holding it would keep every other
         // session waiting for ever. A configured session is the only one there
-        // is, so that receiver stays.
-        for (any_session, opened) in [(true, 4), (false, 1)] {
+        // is, so that receiver stays. The first is given up after one second
+        // (0, 1, 16, 31 and 46 s), not after a whole receive.
+        for (any_session, opened) in [(true, 5), (false, 1)] {
             let mut broker = Broker::with(&["M1"]);
             broker.any_session = any_session;
             broker.stop_after(Duration::from_secs(50));

@@ -27,10 +27,17 @@ pub enum Outcome {
         /// Why, for the log line and the event.
         reason: String,
     },
+    /// Refused for good (§1.6a). Dead-letter it and carry on with the next.
+    DeadLetter {
+        /// The dead-letter reason.
+        reason: String,
+        /// The dead-letter description: codes, never payload.
+        description: String,
+    },
 }
 
 impl Outcome {
-    /// Whether the message may be completed.
+    /// Whether the message was forwarded and may be completed.
     #[must_use]
     pub const fn is_handled(&self) -> bool {
         matches!(self, Self::Handled)
@@ -126,26 +133,46 @@ where
     // (`spec/16-proms-transformer.md` §1.1). For an ER7 transformer the
     // blanket implementation does the parse, and reports a failure as
     // `Unexpected` so §1.6's second row keeps its own wording.
-    let (mapped, egress_properties, processed_audit) =
-        match transformer.transform_for_runtime(body, &message.properties) {
-            Ok(mapped) => mapped,
-            Err(TransformError::Unexpected(reason)) => {
-                // §1.6's second row.
-                let reason = format!("Unexpected error during message processing: {reason}");
-                tracing::error!(%reason, "Unexpected error during message processing");
-                events.log_message_failed(
-                    body,
-                    &reason,
-                    Some("Unexpected processing error"),
-                    correlation_id,
-                );
-                return Outcome::not_handled(reason);
-            }
-            Err(error) => {
-                // §1.6's first row.
-                return failed_to_transform(transformer, body, &error, events, correlation_id);
-            }
-        };
+    let (mapped, egress_properties, processed_audit) = match transformer
+        .transform_for_runtime(body, &message.properties)
+    {
+        Ok(mapped) => mapped,
+        Err(TransformError::Unexpected(reason)) => {
+            // §1.6's second row.
+            let reason = format!("Unexpected error during message processing: {reason}");
+            tracing::error!(%reason, "Unexpected error during message processing");
+            events.log_message_failed(
+                body,
+                &reason,
+                Some("Unexpected processing error"),
+                correlation_id,
+            );
+            return Outcome::not_handled(reason);
+        }
+        Err(TransformError::DeadLetter {
+            reason,
+            description,
+        }) => {
+            // §1.6a.
+            let name = transformer.name();
+            let error = format!("Dead-lettering {name} message (reason={reason}): {description}");
+            tracing::error!(transformer = name, "{error}");
+            events.log_message_failed(
+                body,
+                &error,
+                Some(&format!("{name} transformation failed")),
+                correlation_id,
+            );
+            return Outcome::DeadLetter {
+                reason: reason.to_string(),
+                description,
+            };
+        }
+        Err(error) => {
+            // §1.6's first row.
+            return failed_to_transform(transformer, body, &error, events, correlation_id);
+        }
+    };
 
     // ---- Step 7: forward, with the properties as received. ---------
     let outgoing = Outgoing::new(mapped)
@@ -253,7 +280,7 @@ impl<T: PayloadTransformer, E: MessageSink> Runtime<T, E> {
         outcome
     }
 
-    /// Process one batch, stopping at the first failure.
+    /// Process one batch, stopping at the first message to be abandoned.
     ///
     /// Implements `spec/03-message-bus.md` §5.2.1 and §5.2.2 over
     /// `spec/09-transformers.md` §1.7. Returns the outcome per message, in
@@ -264,10 +291,10 @@ impl<T: PayloadTransformer, E: MessageSink> Runtime<T, E> {
 
         for message in batch {
             let outcome = self.process(message).await;
-            let handled = outcome.is_handled();
+            let abandoned = matches!(outcome, Outcome::NotHandled { .. });
             outcomes.push(outcome);
 
-            if !handled {
+            if abandoned {
                 // §1.7 — not "continue with the next". Within a session,
                 // order is the contract, and a message that jumped ahead of
                 // one that failed would reach MPI out of sequence.

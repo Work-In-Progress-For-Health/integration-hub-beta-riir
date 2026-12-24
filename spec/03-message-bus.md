@@ -120,7 +120,7 @@ an empty map.
 
 | Failure | Behaviour |
 | --- | --- |
-| Operation timeout | Retry, without recording an error |
+| Operation timeout | Retry, remembering the error |
 | Message too large | **Fail immediately.** Never retried; it cannot succeed |
 | Other Service Bus error | Retry, remembering the error |
 | Stale AMQP link | Recreate the sender, then retry |
@@ -141,6 +141,12 @@ Tests: `a_dead_link_as_the_amqp_library_words_it_is_rebuilt`,
 (`crates/ihb-bus/src/retry.rs`).
 
 §3.2.3 If all attempts are exhausted, the last remembered error is returned.
+**A send that never succeeded MUST NOT return without one.** The Python forgot
+timeouts, so three in a row returned normally: the caller acknowledged the
+message, and it was lost (upstream `#498`, 2026-12-08). `LiveSender::send` never
+did that, since its only `Ok` is a confirmed send; this section used to describe
+the Python's behaviour as if it were wanted. The wait between attempts that
+`#498` also adds is already in the SDK's own retry (0.8 s, growing).
 
 ### §3.3 Batch sending
 
@@ -378,7 +384,9 @@ reopening it at once is a hot loop.
 gives a session up at the first receive that finds it empty, and accepts the
 next one with work. The Python does this at every receive. §5.1.3 holds an idle
 session for as long as the receiver is open, which is right for a configured
-session and would leave every other session waiting for ever here. Test:
+session and would leave every other session waiting for ever here. Once a session has been read, the wait for more from it is **1 second**
+(`DRAINED_SESSION_WAIT`, upstream `#505`), not §5.1.2's 15, because every other
+session is waiting too. Test:
 `a_drained_session_is_let_go_when_any_will_do` (`crates/ihb-bus/src/worker.rs`).
 
 §5.1.5b Matching on the broker's message text is unpleasant and is done
@@ -413,6 +421,10 @@ already decided are still sent while the link works: one failed completion in a
 stored batch of a hundred does not make the other ninety-nine untrue. Before
 2026-12-22 the failure was logged and the loop carried on under a lock it might
 no longer hold, so every later message in the batch was delivered twice.
+
+§5.2.5 A dead-letter reason and description are cut to **4,096 characters** each,
+the most Service Bus takes. A longer one would be refused, and the message
+redelivered instead.
 
 ### §5.4a Peeking
 

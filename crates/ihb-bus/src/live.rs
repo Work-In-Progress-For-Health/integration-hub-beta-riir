@@ -91,6 +91,16 @@ pub const MAX_WAIT: Duration = Duration::from_secs(60);
 /// can acquire the mutex well before a 60-second session lock expires.
 pub const SESSION_RECEIVE_WAIT: Duration = Duration::from_secs(15);
 
+/// How long a receiver that takes any session waits for more from one it has
+/// already read, before giving it up (`spec/03-message-bus.md` §5.1.5d).
+///
+/// From `message_receiver_client.py :: NEXT_AVAILABLE_IDLE_WAIT_TIME_SECONDS`.
+pub const DRAINED_SESSION_WAIT: Duration = Duration::from_secs(1);
+
+/// The most characters Service Bus takes in a dead-letter reason or
+/// description. More is refused, and the message would then be redelivered.
+const MAX_DEAD_LETTER_TEXT: usize = 4096;
+
 /// How long [`LiveReceiver::receive`] goes on collecting once a first message
 /// has arrived (`spec/03-message-bus.md` §5.1.2c).
 ///
@@ -961,6 +971,11 @@ fn counted(count: usize, more: usize, destination: &str) -> Result<usize, BusErr
     })
 }
 
+/// `text` cut to what Service Bus takes ([`MAX_DEAD_LETTER_TEXT`]).
+fn dead_letter_text(text: &str) -> String {
+    text.chars().take(MAX_DEAD_LETTER_TEXT).collect()
+}
+
 /// Send one assembled batch.
 async fn send_batch_inner(
     sender: &mut ServiceBusSender,
@@ -1065,6 +1080,15 @@ impl LiveReceiver {
         } else {
             MAX_WAIT
         };
+        self.receive_first_within(limit, wait).await
+    }
+
+    /// [`LiveReceiver::receive`], waiting at most `wait` for the first message.
+    pub(crate) async fn receive_first_within(
+        &self,
+        limit: u32,
+        wait: Duration,
+    ) -> Result<Vec<Incoming>, BusError> {
         let Some(rest) = limit.checked_sub(1).filter(|rest| *rest > 0) else {
             return self.receive_within(limit, wait).await;
         };
@@ -1268,8 +1292,8 @@ impl LiveReceiver {
         let (_, held) = state.in_flight.remove(index);
 
         let options = || DeadLetterOptions {
-            dead_letter_reason: Some(reason.to_string()),
-            dead_letter_error_description: Some(description.to_string()),
+            dead_letter_reason: Some(dead_letter_text(reason)),
+            dead_letter_error_description: Some(dead_letter_text(description)),
             properties_to_modify: None,
         };
 
@@ -1596,10 +1620,18 @@ mod tests {
     }
 
     #[test]
+    fn a_dead_letter_text_is_cut_to_what_the_broker_takes() {
+        // spec/03-message-bus.md §5.2.5: characters, not bytes.
+        assert_eq!(dead_letter_text("MappingFailed"), "MappingFailed");
+        assert_eq!(dead_letter_text(&"ŵ".repeat(5000)), "ŵ".repeat(4096));
+    }
+
+    #[test]
     fn the_receive_wait_matches_the_specification() {
-        // spec/03-message-bus.md §5.1.2
+        // spec/03-message-bus.md §5.1.2, §5.1.5d
         assert_eq!(MAX_WAIT, Duration::from_secs(60));
         assert_eq!(SESSION_RECEIVE_WAIT, Duration::from_secs(15));
+        assert_eq!(DRAINED_SESSION_WAIT, Duration::from_secs(1));
     }
 
     #[test]

@@ -29,7 +29,7 @@
 //! publishes to the WIS egress queue; [`ihb_transformer::main_loop::run`]
 //! owns the receive/lock/forward/acknowledge cycle (`spec/09-transformers.md`
 //! §1), so this crate supplies only the accept-or-refuse decision. A refused
-//! message is abandoned and the bus's delivery count dead-letters it (§7.3).
+//! message is dead-lettered at once (§7.3).
 //!
 //! Upstream: `transformers/hl7_wds_transformer/hl7_wds_transformer/wds_transformer.py`
 //! in the Python repository.
@@ -41,6 +41,9 @@ use ihb_transformer::{TransformError, Transformer};
 ///
 /// Compared exactly, after trimming; see [`is_allowed`].
 pub const ALLOWED_TRIGGER_EVENTS: [&str; 2] = ["A28", "A31"];
+
+/// The dead-letter reason for any other trigger (`spec/09-transformers.md` §7.3).
+pub const UNSUPPORTED_TRIGGER_REASON: &str = "UnsupportedTriggerEvent";
 
 /// The WDS filter: a stateless [`Transformer`] that forwards `A28`/`A31`
 /// and refuses everything else (`spec/09-transformers.md` §7).
@@ -84,9 +87,8 @@ impl Transformer for Wds {
     /// # Errors
     ///
     /// [`TransformError::Parse`] if the re-parse fails, and
-    /// [`TransformError::Rejected`] (the normative §7.3 text) for any other
-    /// trigger, including an empty one. The runtime abandons the message in
-    /// both cases rather than acknowledging it.
+    /// [`TransformError::DeadLetter`] (the normative §7.3 text) for any other
+    /// trigger, including an empty one.
     fn transform(&mut self, message: &Message) -> Result<Message, TransformError> {
         // §7.1 — re-parse flat so `MSH-9.2` is read the same way for every
         // structure: group detection for some structures
@@ -98,10 +100,12 @@ impl Transformer for Wds {
 
         if !is_allowed(trigger) {
             // §7.3 — normative text. The trigger is a code, not patient data.
-            return Err(TransformError::Rejected(format!(
-                "WDS transformer: unsupported trigger event '{trigger}'. \
-                 Allowed: A28, A31. Message will be dead-lettered."
-            )));
+            return Err(TransformError::DeadLetter {
+                reason: UNSUPPORTED_TRIGGER_REASON,
+                description: format!(
+                    "WDS transformer: unsupported trigger event '{trigger}'. Allowed: A28, A31."
+                ),
+            });
         }
 
         tracing::info!(
@@ -154,9 +158,15 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "WDS transformer: unsupported trigger event 'A08'. \
-             Allowed: A28, A31. Message will be dead-lettered."
+             Allowed: A28, A31."
         );
-        assert!(matches!(error, TransformError::Rejected(_)));
+        assert!(matches!(
+            error,
+            TransformError::DeadLetter {
+                reason: "UnsupportedTriggerEvent",
+                ..
+            }
+        ));
     }
 
     #[test]
