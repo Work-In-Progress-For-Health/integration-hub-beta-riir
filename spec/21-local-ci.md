@@ -170,6 +170,12 @@ emulator tests that flaked on the hosted runner). **Not verified:** the
 `podman-compose` fallback, because `podman compose` works here (the helper
 and its choice are unit-tested; the machine of §6.2 is not this one).
 
+§6.4a **A broker that answers has not finished starting.** The emulator speaks AMQP
+first and then makes its queues and topics, in the order of its configuration. *Seen
+2026-12-24:* a test run straight after `up` was told that a topic near the end of
+the file "could not be found". So `up` also waits for the emulator's own line,
+`Emulator Service is Successfully Up`.
+
 ## §7 Hooks
 
 §7.1 `cargo xtask install-hooks` MUST set `core.hooksPath` to a committed

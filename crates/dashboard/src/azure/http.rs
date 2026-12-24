@@ -610,4 +610,163 @@ mod tests {
             Err(HttpError::Url(m)) if m.contains("must be https")
         ));
     }
+
+    /// A client that trusts the test authority, and an address that answers each
+    /// connection with the next of `answers` and passes on what it was sent.
+    ///
+    /// The certificate is `ihb-tls`'s, for `localhost`, and for tests only.
+    async fn azure(
+        answers: Vec<&'static str>,
+    ) -> (HttpsClient, String, tokio::sync::mpsc::Receiver<String>) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio_rustls::rustls::RootCertStore;
+        use tokio_rustls::rustls::pki_types::pem::PemObject as _;
+        use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+        let pem = |text: &'static str| CertificateDer::from_pem_slice(text.as_bytes()).unwrap();
+        let config = ihb_tls::server_builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![pem(include_str!("../../../ihb-tls/tests/pki/server.pem"))],
+                PrivateKeyDer::from_pem_slice(include_bytes!(
+                    "../../../ihb-tls/tests/pki/server.key"
+                ))
+                .unwrap(),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "https://localhost:{}",
+            listener.local_addr().unwrap().port()
+        );
+
+        let (heard, hearing) = tokio::sync::mpsc::channel(answers.len());
+        tokio::spawn(async move {
+            for answer in answers {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut stream = acceptor.accept(socket).await.unwrap();
+                let mut request = Vec::new();
+                // The headers, and then the body when the test sends one: it
+                // always ends in a brace.
+                loop {
+                    let mut buffer = [0; 4096];
+                    let read = stream.read(&mut buffer).await.unwrap();
+                    request.extend_from_slice(&buffer[..read]);
+                    let text = String::from_utf8_lossy(&request);
+                    let has_body = text.starts_with("POST") || text.starts_with("PUT");
+                    if text.ends_with(if has_body { "}" } else { "\r\n\r\n" }) {
+                        break;
+                    }
+                }
+                stream.write_all(answer.as_bytes()).await.unwrap();
+                let _ = stream.shutdown().await;
+                heard
+                    .send(String::from_utf8(request).unwrap())
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(pem(include_str!("../../../ihb-tls/tests/pki/ca.pem")))
+            .unwrap();
+        let tls = ihb_tls::client_builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        (HttpsClient { tls: Arc::new(tls) }, url, hearing)
+    }
+
+    #[tokio::test]
+    async fn a_request_over_tls_carries_what_azure_reads_and_returns_what_it_says() {
+        // spec/15-dashboard.md §4.7. Every page's data comes through here.
+        const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"value\":1}";
+        let (client, url, mut heard) = azure(vec![
+            OK,
+            OK,
+            "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+        ])
+        .await;
+
+        let body = client
+            .post_json(&format!("{url}/v1/q?a=1&b=2"), Some("tok"), "{}".into())
+            .await
+            .unwrap();
+        assert_eq!(body["value"], 1);
+        let request = heard.recv().await.unwrap();
+        assert!(
+            request.starts_with("POST /v1/q?a=1&b=2 HTTP/1.1\r\n"),
+            "{request}"
+        );
+        let host = url.trim_start_matches("https://");
+        for line in [
+            format!("host: {host}\r\n"),
+            "authorization: Bearer tok\r\n".to_string(),
+            "content-type: application/json\r\n".to_string(),
+            "content-length: 2\r\n".to_string(),
+        ] {
+            assert!(request.contains(&line), "{line} in {request}");
+        }
+
+        client
+            .post_query_with(&url, &[("x-ms-version", "2018-12-31")], "{}".into())
+            .await
+            .unwrap();
+        let request = heard.recv().await.unwrap();
+        assert!(
+            request.contains("x-ms-version: 2018-12-31\r\n"),
+            "{request}"
+        );
+        assert!(
+            request.contains("content-type: application/query+json\r\n"),
+            "{request}"
+        );
+        assert!(!request.contains("authorization"), "{request}");
+
+        // Cosmos answers a delete with no body, which is not an error.
+        let nothing = client.delete_with(&format!("{url}/d"), &[]).await.unwrap();
+        assert!(nothing.is_null());
+        assert!(
+            heard
+                .recv()
+                .await
+                .unwrap()
+                .starts_with("DELETE /d HTTP/1.1")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_and_a_page_that_is_not_json_are_told_apart() {
+        let (client, url, _heard) = azure(vec![
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\nContent-Length: 4\r\n\r\nslow",
+            "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n<html>",
+        ])
+        .await;
+
+        match client.get_json(&url, None).await.unwrap_err() {
+            HttpError::Status {
+                code,
+                body,
+                retry_after,
+            } => {
+                assert_eq!((code, body.as_str()), (429, "slow"));
+                assert_eq!(retry_after, Some(Duration::from_secs(7)));
+            }
+            other => panic!("{other:?}"),
+        }
+        let error = client.get_json(&url, None).await.unwrap_err();
+        assert!(matches!(error, HttpError::Body(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_certificate_from_nobody_we_trust_is_refused() {
+        // §4.7: verification cannot be turned off, so the token is not sent.
+        let (_, url, mut heard) = azure(vec![""]).await;
+        let client = HttpsClient::new().expect("no CA bundle is configured in tests");
+
+        let error = client.get_json(&url, Some("tok")).await.unwrap_err();
+        assert!(matches!(error, HttpError::Connect(_)), "{error:?}");
+        assert_eq!(heard.recv().await, None);
+    }
 }

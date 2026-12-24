@@ -664,3 +664,129 @@ async fn a_non_session_receiver_on_a_session_queue_is_refused() {
         "the reason should name the cause: {error}"
     );
 }
+
+#[tokio::test]
+async fn a_batch_too_big_for_one_frame_is_sent_in_several_and_in_order() {
+    // spec/03-message-bus.md §3.3. Replay and the message store send pages this
+    // way, and a page of real messages does not fit in one.
+    let bus = bus().await;
+    let session = session("split");
+    let run = message_id("SPLIT");
+    let sender = bus.sender(SESSION_QUEUE).await.unwrap();
+
+    let ids: Vec<String> = (0..7).map(|n| format!("{run}-{n}")).collect();
+    let page = ids
+        .iter()
+        .map(|id| {
+            Outgoing::new("x".repeat(100_000))
+                .with_message_id(id)
+                .with_session(&session)
+        })
+        .collect();
+    assert_eq!(sender.send_batch(page).await.unwrap(), 7);
+
+    let receiver = accept_session(&bus, SESSION_QUEUE, &session).await;
+    let mut seen = Vec::new();
+    while seen.len() < 7 {
+        let delivered = receiver.receive(10).await.unwrap();
+        assert_ne!(delivered.len(), 0, "only {seen:?} arrived");
+        for message in &delivered {
+            seen.extend(message.message_id.clone().filter(|id| id.starts_with(&run)));
+            receiver.settle(message, Outcome::Accepted).await.unwrap();
+        }
+    }
+    assert_eq!(seen, ids);
+
+    // One that can never be sent, behind two that can: the caller is told how
+    // many went, so that it does not send those again.
+    let page = [10, 10, 3_000_000]
+        .map(|size| Outgoing::new("x".repeat(size)).with_session(&session))
+        .to_vec();
+    let error = sender.send_batch_tracked(page).await.unwrap_err();
+    assert_eq!(error.confirmed, 2);
+    assert!(!error.error.is_retryable(), "{}", error.error);
+
+    drain(&receiver).await;
+    receiver.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn whichever_session_is_waiting_on_a_subscription_is_accepted_and_a_message_dead_lettered() {
+    // spec/03-message-bus.md §2.2 and §5.2: how a sender with
+    // INGRESS_ACCEPT_ANY_SESSION reads a topic, and where it puts what it
+    // will never deliver.
+    const ANY_TOPIC: &str = "local-inthub-hl7-topic-mock-receiver";
+    const ANY_SUBSCRIPTION: &str = "local-inthub-hl7-topic-mock-receiver-verifier";
+    let bus = bus().await;
+    let id = message_id("DEAD");
+    // Kept to the end: a sender dropped without being closed stops the
+    // emulator answering anything more on this connection (§1.4c).
+    let sender = bus.sender(ANY_TOPIC).await.unwrap();
+    sender
+        .send(
+            Outgoing::new("refused")
+                .with_message_id(&id)
+                .with_session(session("any")),
+        )
+        .await
+        .unwrap();
+
+    // Another run may have left a session behind, and any will do.
+    let (receiver, message) = loop {
+        let receiver = bus
+            .next_subscription_session_receiver(ANY_TOPIC, ANY_SUBSCRIPTION)
+            .await
+            .unwrap();
+        assert_eq!(receiver.entity(), format!("{ANY_TOPIC}/{ANY_SUBSCRIPTION}"));
+        let mut ours = None;
+        for message in receiver.receive(50).await.unwrap() {
+            if message.message_id.as_ref() == Some(&id) {
+                ours = Some(message);
+            } else {
+                receiver.settle(&message, Outcome::Accepted).await.unwrap();
+            }
+        }
+        if let Some(message) = ours {
+            break (receiver, message);
+        }
+        receiver.close().await.unwrap();
+    };
+    receiver
+        .dead_letter(&message, "AR", "the receiver rejected it")
+        .await
+        .unwrap();
+    let twice = receiver.dead_letter(&message, "AR", "again").await;
+    assert!(twice.is_err(), "a settled message is no longer in flight");
+    receiver.close().await.unwrap();
+
+    // The dead-letter queue has no sessions, whatever its parent has.
+    // Now and then the emulator drops this link as it opens (once in about
+    // twelve runs). It is opened again, as the receive loop would (§5.1.5c).
+    let path = format!("{ANY_SUBSCRIPTION}/$deadletterqueue");
+    let mut attempt = 0;
+    let (dead, found) = loop {
+        attempt += 1;
+        let dead = bus
+            .plain_subscription_receiver(ANY_TOPIC, &path)
+            .await
+            .unwrap();
+        match dead.receive(50).await {
+            Ok(found) => break (dead, found),
+            Err(error) => assert!(error.is_session_lost() && attempt < 3, "{error}"),
+        }
+    };
+    let message = found
+        .iter()
+        .find(|m| m.message_id.as_ref() == Some(&id))
+        .expect("it is in the dead-letter queue");
+    assert_eq!(message.properties["DeadLetterReason"], "AR");
+    assert_eq!(
+        message.properties["DeadLetterErrorDescription"],
+        "the receiver rejected it"
+    );
+    for message in &found {
+        dead.settle(message, Outcome::Accepted).await.unwrap();
+    }
+    dead.close().await.unwrap();
+    drop(sender);
+}

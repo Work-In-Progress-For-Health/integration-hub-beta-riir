@@ -12,7 +12,8 @@
 //!   distroless image cannot run (§6.3). So readiness here is a protocol
 //!   answer, never an open port or a container's health state: the AMQP
 //!   header echoed back by the broker, and a TDS pre-login reply from the
-//!   database.
+//!   database. The broker answers before it has made its topics, so its log is
+//!   read for that last part (§6.4a).
 //! - **Only the broker and the database** (`up -d sb-emulator sqledge`). A
 //!   bare `up -d` also starts `message-store-service`, which consumes the
 //!   queue the in-process chain waits on (the hosted run that did this timed
@@ -40,6 +41,9 @@ const AMQP_PORT: u16 = 5672;
 
 /// SQL Edge's TDS port on the host.
 const TDS_PORT: u16 = 1433;
+
+/// The emulator's container name in the Compose file.
+const EMULATOR_CONTAINER: &str = "ihb-rs-sb-emulator";
 
 /// How long one probe may wait for an answer.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -200,6 +204,14 @@ pub(crate) fn both_ready() -> (bool, bool) {
     (amqp_ready(amqp), tds_ready(tds))
 }
 
+/// Has the emulator made every queue and topic in its configuration?
+///
+/// It answers AMQP first and creates them after, in the order of the file, so a
+/// broker that answers can still say that a topic does not exist (§6.4a).
+fn entities_exist(log: &[u8]) -> bool {
+    String::from_utf8_lossy(log).contains("Emulator Service is Successfully Up")
+}
+
 /// Wait until `ready` is true, polling every few seconds, or time out.
 fn wait_for(what: &str, ready: impl Fn() -> bool) -> Result<()> {
     let started = Instant::now();
@@ -238,7 +250,13 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             let (amqp, tds) = addresses();
             // The database first: the emulator waits on it (CLAUDE.md).
             wait_for("SQL Edge (TDS pre-login)", || tds_ready(tds))?;
-            wait_for("Service Bus emulator (AMQP header)", || amqp_ready(amqp))
+            wait_for("Service Bus emulator (AMQP header)", || amqp_ready(amqp))?;
+            wait_for("Service Bus emulator (queues and topics)", || {
+                Command::new("podman")
+                    .args(["logs", EMULATOR_CONTAINER])
+                    .output()
+                    .is_ok_and(|log| entities_exist(&log.stdout) || entities_exist(&log.stderr))
+            })
         }
         Some("down") => {
             let compose = detect()?;
@@ -289,6 +307,15 @@ mod tests {
     fn the_standalone_is_invoked_without_the_compose_subcommand() {
         assert_eq!(Compose::Plugin.prefix(), ("podman", &["compose"][..]));
         assert_eq!(Compose::Standalone.prefix(), ("podman-compose", &[][..]));
+    }
+
+    #[test]
+    fn a_broker_still_making_its_topics_is_not_ready() {
+        // spec/21-local-ci.md §6.4a.
+        let starting = b"info: Now listening on: http://[::]:5300\n";
+        assert!(!entities_exist(starting));
+        let up = b"Emulator Service is Successfully Up! ; Use connection string: ...\n";
+        assert!(entities_exist(up));
     }
 
     #[test]

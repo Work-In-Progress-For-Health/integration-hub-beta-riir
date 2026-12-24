@@ -1360,9 +1360,15 @@ the fix unblocks.
   (the gate runs the tools it wraps). The emulator, sqlserver and compose tiers
   exercise these but need Podman; re-measure with `--features emulator,sqlserver`
   once the stack is up.
-- [ ] Re-run the measurement with the stack up, then look at the remaining
-      uncovered lines in `dashboard` (999) and `lookup-service` (396), the two
-      largest crates that need no services.
+- [x] Re-run the measurement with the stack up. **88.6 % of lines** (53,529 of
+      60,405) on 2026-12-24, with every live test and the in-process chain. Two
+      kinds of production path had never run in a test, and have one now: every
+      request the dashboard makes to Azure (its HTTPS client), and on a real broker,
+      a batch too big for one frame, a dead-letter, and a subscription read by any
+      session. No defect in them. What is left is nearly all `main.rs` and
+      `main_loop.rs`, which the `flows` tier runs in containers and this does not
+      count. **A connection over TLS to Service Bus** was the gap that mattered (W17):
+      the emulator cannot show it, and no figure did.
 - [x] Local CI and test optimizations (`spec/tests/optimizations/index.md`):
       added `cargo xtask gate --tier smoke` (fmt-check, checked-arithmetic,
       check-pauses, clippy, `--lib` tests via `nextest --profile smoke` with
