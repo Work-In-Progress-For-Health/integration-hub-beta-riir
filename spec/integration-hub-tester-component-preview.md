@@ -126,11 +126,12 @@ Rust implements `Rows` directly).
 
 `Proms::transform_payload`, pretty-printed (two-space indent, UTF-8 not
 escaped). Summary: `ok: N entries: Type, Type, ...` from each entry's
-`resourceType`. The four `TEMP` samples are ported (`SURGERY-PERF`, `SURGERY-DN`,
-`PREOP-VIS`, `PREOP-AR`; upstream `8a7f6f3`), named as upstream names them,
-with a `TEMP` suffix. Like upstream's, their field values are placeholders
+`resourceType`. The table has nine samples, one per event code WPAS sends or is
+expected to (`16` §10.7), named as upstream names them. `PREOP-VIS` and
+`PREOP-AR` carry a `TEMP` suffix: those codes are placeholders. Like
+upstream's, the field values of those two and of `DISCHARGE` are placeholders
 pending real WPAS payloads; the NHS numbers are replaced from the test range
-(§5.1). The table has ten samples.
+(§5.1).
 
 ### §4.6 `hl7-server`
 

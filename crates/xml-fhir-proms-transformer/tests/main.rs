@@ -8,6 +8,7 @@
 //! declared below.
 
 mod constants;
+mod edge_cases;
 mod fixtures;
 mod golden;
 mod payload_path;

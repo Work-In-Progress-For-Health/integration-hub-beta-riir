@@ -17,6 +17,7 @@
     clippy::assert_is_empty,
     clippy::unused_async_trait_impl,
     clippy::missing_docs_in_private_items,
+    clippy::too_many_lines,
     clippy::needless_pass_by_value,
     clippy::needless_collect
 )]
@@ -35,14 +36,13 @@ fn python_constants() -> BTreeMap<String, String> {
 fn every_ported_constant_matches_the_python() {
     let python = python_constants();
 
-    let ours: [(&str, &str); 39] = [
+    let ours: [(&str, &str); 46] = [
         ("MESSAGE_HEADER_PROFILE", fhir::MESSAGE_HEADER_PROFILE),
         ("PATIENT_PROFILE", fhir::PATIENT_PROFILE),
         ("PRACTITIONER_PROFILE", fhir::PRACTITIONER_PROFILE),
         ("ORGANIZATION_PROFILE", fhir::ORGANIZATION_PROFILE),
         ("LOCATION_PROFILE", fhir::LOCATION_PROFILE),
         ("ENCOUNTER_PROFILE", fhir::ENCOUNTER_PROFILE),
-        ("PROCEDURE_PROFILE", fhir::PROCEDURE_PROFILE),
         ("APPOINTMENT_PROFILE", fhir::APPOINTMENT_PROFILE),
         (
             "PROMPTLY_COLLECT_DESTINATION_NAME",
@@ -111,6 +111,23 @@ fn every_ported_constant_matches_the_python() {
             "WPAS_IG_ORGANIZATION_PROFILE",
             fhir::WPAS_IG_ORGANIZATION_PROFILE,
         ),
+        ("WPAS_IG_PROCEDURE_PROFILE", fhir::WPAS_IG_PROCEDURE_PROFILE),
+        ("WPAS_IG_ENCOUNTER_PROFILE", fhir::WPAS_IG_ENCOUNTER_PROFILE),
+        (
+            "WPAS_IG_APPOINTMENT_PROFILE",
+            fhir::WPAS_IG_APPOINTMENT_PROFILE,
+        ),
+        (
+            "WPAS_IG_PROCEDURE_IDENTIFIER_SYSTEM",
+            fhir::WPAS_IG_PROCEDURE_IDENTIFIER_SYSTEM,
+        ),
+        ("GMP_NUMBER_SYSTEM", fhir::GMP_NUMBER_SYSTEM),
+        ("APPOINTMENT_TYPE_SYSTEM", fhir::APPOINTMENT_TYPE_SYSTEM),
+        ("APPOINTMENT_TYPE_ROUTINE_CODE", fhir::APPOINTMENT_TYPE_CODE),
+        (
+            "APPOINTMENT_TYPE_ROUTINE_DISPLAY",
+            fhir::APPOINTMENT_TYPE_DISPLAY,
+        ),
         ("WPAS_IG_EVENT_SYSTEM", fhir::WPAS_IG_EVENT_SYSTEM),
         ("WPAS_IG_PATHWAY_SYSTEM", fhir::WPAS_IG_PATHWAY_SYSTEM),
         (
@@ -168,10 +185,9 @@ fn the_verification_system_and_its_extension_differ_by_more_than_a_path() {
 }
 
 #[test]
-fn the_referral_ig_constants_are_all_under_the_published_ig_base() {
-    // spec/16 §10.5 — upstream #435 moved a Referral's profiles and its code
-    // and identifier systems under the WPAS Integration IG. The Encounter and
-    // Appointment identifier systems were already there (§9.11).
+fn the_ig_constants_are_all_under_the_published_ig_base() {
+    // spec/16 §10.6 and §10.7 — upstream moved the profiles, code systems and
+    // identifier systems under the WPAS Integration IG.
     for url in [
         fhir::WPAS_IG_MESSAGE_BUNDLE_PROFILE,
         fhir::WPAS_IG_MESSAGE_HEADER_PROFILE,
@@ -180,6 +196,10 @@ fn the_referral_ig_constants_are_all_under_the_published_ig_base() {
         fhir::WPAS_IG_PRACTITIONER_ROLE_PROFILE,
         fhir::WPAS_IG_PRACTITIONER_PROFILE,
         fhir::WPAS_IG_ORGANIZATION_PROFILE,
+        fhir::WPAS_IG_PROCEDURE_PROFILE,
+        fhir::WPAS_IG_ENCOUNTER_PROFILE,
+        fhir::WPAS_IG_APPOINTMENT_PROFILE,
+        fhir::WPAS_IG_PROCEDURE_IDENTIFIER_SYSTEM,
         fhir::WPAS_IG_EVENT_SYSTEM,
         fhir::WPAS_IG_PATHWAY_SYSTEM,
         fhir::WPAS_IG_SERVICE_REQUEST_IDENTIFIER_SYSTEM,
@@ -234,8 +254,10 @@ fn every_profile_is_a_profile_url() {
         fhir::WPAS_IG_PRACTITIONER_ROLE_PROFILE,
         fhir::WPAS_IG_PRACTITIONER_PROFILE,
         fhir::WPAS_IG_ORGANIZATION_PROFILE,
+        fhir::WPAS_IG_PROCEDURE_PROFILE,
+        fhir::WPAS_IG_ENCOUNTER_PROFILE,
+        fhir::WPAS_IG_APPOINTMENT_PROFILE,
         fhir::ENCOUNTER_PROFILE,
-        fhir::PROCEDURE_PROFILE,
         fhir::APPOINTMENT_PROFILE,
     ] {
         assert!(profile.starts_with("https://"), "{profile}");
@@ -260,14 +282,14 @@ fn the_encounter_classes_use_hl7s_lowercase_displays() {
         by_name["PREADMISSION"],
         ("PRENC", "pre-admission", "planned")
     );
-    // The two #346 rows carry fhir_constants.py's capitalised displays.
+    // The outpatient row carries fhir_constants.py's capitalised display.
     assert_eq!(
         by_name["OUTPATIENT_VISIT"],
         ("AMB", "Ambulatory", "finished")
     );
     assert_eq!(
         by_name["DISCHARGE"],
-        ("IMP", "Inpatient encounter", "finished")
+        ("IMP", "inpatient encounter", "finished")
     );
     assert_eq!(
         fhir::ENCOUNTER_CLASS_DEFAULT,

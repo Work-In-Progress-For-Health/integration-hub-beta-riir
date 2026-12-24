@@ -32,9 +32,10 @@ pub enum TransformError {
     /// The `eventCode` named no bundle (§2.3).
     #[error(transparent)]
     Routing(#[from] RoutingError),
-    /// A booked appointment's time could not be read (§6.6.1).
+    /// A field the clinical resource needs was missing or unreadable (§6.0.3,
+    /// §6.6.1).
     #[error(transparent)]
-    Appointment(#[from] resources::UnreadableAppointment),
+    Clinical(#[from] resources::ClinicalError),
 }
 
 /// Turn a WPAS payload into a FHIR R4B message Bundle (§1.2).
@@ -45,8 +46,8 @@ pub enum TransformError {
 ///
 /// # Errors
 ///
-/// [`TransformError`] for a payload that cannot be read or routed, or a booked
-/// appointment whose supplied time cannot be read.
+/// [`TransformError`] for a payload that cannot be read or routed, or that
+/// lacks a field its clinical resource needs.
 pub fn transform(
     payload: &str,
     uuids: &dyn UuidFactory,
@@ -57,101 +58,81 @@ pub fn transform(
     let message = parse(payload)?;
     let message_type = resolve(event_code(&message).as_deref(), &message.root_tag)?;
 
-    // The Referral shape is its own (upstream `#435`): a referrer Practitioner,
-    // the consultant's PractitionerRole and Practitioner, the Organization,
-    // and no Location. Every other shape keeps one Practitioner and a Location.
-    let is_referral = message_type.has_practitioner_role;
+    let uses_ig = message_type.shape.is_ig();
     let mut builder = Builder::new(message_type, uuids);
-    if is_referral {
+    if uses_ig {
         builder = builder.with_profile(fhir::WPAS_IG_MESSAGE_BUNDLE_PROFILE);
     }
     let identities = builder.identities().clone();
+    let slots = identities.slots();
+    let has = |slot: Slot| slots.contains(&slot);
 
     // The optional resources first, so the MessageHeader knows what exists.
-    let organization = resources::organization(&message, &identities, is_referral);
+    // Each is built only for a shape that has its slot (§3).
+    let referrer = has(Slot::Referrer)
+        .then(|| resources::referrer(&message, &identities))
+        .flatten();
+    let consultant = has(Slot::Consultant)
+        .then(|| resources::consultant(&message, &identities))
+        .flatten();
+    let practitioner = has(Slot::Practitioner)
+        .then(|| resources::practitioner(&message, &identities))
+        .flatten();
+    let organization = has(Slot::Organization)
+        .then(|| resources::organization(&message, &identities, uses_ig))
+        .flatten();
+    // §6.11 — always present where the shape has one (§9.13).
+    let location = has(Slot::Location).then(|| resources::location(&message, &identities));
+
     let mut present = vec![Slot::MessageHeader, Slot::Patient, Slot::Clinical];
-
-    if is_referral {
-        let referrer = resources::referrer(&message, &identities);
-        let consultant = resources::consultant(&message, &identities);
-
-        if referrer.is_some() {
-            present.push(Slot::Referrer);
-        }
+    for (slot, filled) in [
+        (Slot::Referrer, referrer.is_some()),
         // The role exists only to carry the consultant's code and specialty
         // to the consultant Practitioner, so it stands or falls with it.
-        if consultant.is_some() {
-            present.push(Slot::ConsultantRole);
-            present.push(Slot::Consultant);
+        (
+            Slot::ConsultantRole,
+            has(Slot::ConsultantRole) && consultant.is_some(),
+        ),
+        (Slot::Consultant, consultant.is_some()),
+        (Slot::Practitioner, practitioner.is_some()),
+        (Slot::Organization, organization.is_some()),
+        (Slot::Location, location.is_some()),
+    ] {
+        if filled {
+            present.push(slot);
         }
-        if organization.is_some() {
-            present.push(Slot::Organization);
-        }
-
-        builder.put(
-            Slot::MessageHeader,
-            resources::message_header(
-                &message,
-                message_type,
-                &identities,
-                &present,
-                endpoint_override,
-                destination_endpoint,
-            ),
-        );
-        builder.put(
-            Slot::Patient,
-            resources::patient(&message, &identities, resolver, true),
-        );
-        builder.put(
-            Slot::Clinical,
-            resources::clinical(&message, message_type, &identities, &present)?,
-        );
-        builder.put_maybe(Slot::Referrer, referrer);
-        if consultant.is_some() {
-            builder.put(
-                Slot::ConsultantRole,
-                resources::consultant_role(&message, &identities, &present),
-            );
-        }
-        builder.put_maybe(Slot::Consultant, consultant);
-        builder.put_maybe(Slot::Organization, organization);
-    } else {
-        let practitioner = resources::practitioner(&message, &identities);
-        // §6.11 — always present, unlike the two above (§9.13).
-        let location = resources::location(&message, &identities);
-
-        if practitioner.is_some() {
-            present.push(Slot::Practitioner);
-        }
-        if organization.is_some() {
-            present.push(Slot::Organization);
-        }
-        present.push(Slot::Location);
-
-        builder.put(
-            Slot::MessageHeader,
-            resources::message_header(
-                &message,
-                message_type,
-                &identities,
-                &present,
-                endpoint_override,
-                destination_endpoint,
-            ),
-        );
-        builder.put(
-            Slot::Patient,
-            resources::patient(&message, &identities, resolver, false),
-        );
-        builder.put(
-            Slot::Clinical,
-            resources::clinical(&message, message_type, &identities, &present)?,
-        );
-        builder.put_maybe(Slot::Practitioner, practitioner);
-        builder.put_maybe(Slot::Organization, organization);
-        builder.put(Slot::Location, location);
     }
+
+    builder.put(
+        Slot::MessageHeader,
+        resources::message_header(
+            &message,
+            message_type,
+            &identities,
+            &present,
+            endpoint_override,
+            destination_endpoint,
+        ),
+    );
+    builder.put(
+        Slot::Patient,
+        resources::patient(&message, &identities, resolver, uses_ig),
+    );
+    builder.put(
+        Slot::Clinical,
+        resources::clinical(&message, message_type, &identities, &present)?,
+    );
+    builder.put_maybe(Slot::Referrer, referrer);
+    if present.contains(&Slot::ConsultantRole) {
+        builder.put(
+            Slot::ConsultantRole,
+            resources::consultant_role(&message, &identities, &present),
+        );
+    }
+    builder.put_maybe(Slot::Consultant, consultant);
+    builder.put_maybe(Slot::Practitioner, practitioner);
+    builder.put_maybe(Slot::Organization, organization);
+    builder.put_maybe(Slot::Location, location);
 
     Ok(builder.finish())
 }
@@ -210,7 +191,7 @@ mod tests {
     fn appointment(code: &str, date: &str, time: &str) -> String {
         format!(
             "<PromsEventRequest><eventCode>{code}</eventCode><nhsNumber>9434765994</nhsNumber>\
-             <appointmentDate>{date}</appointmentDate><appointmentTime>{time}</appointmentTime>\
+             <activityNotekey>ANK-1</activityNotekey><appointmentDate>{date}</appointmentDate><appointmentTime>{time}</appointmentTime>\
              </PromsEventRequest>"
         )
     }
@@ -227,7 +208,7 @@ mod tests {
                 ("someday", ""),
             ] {
                 let error = run(&appointment(code, date, time)).unwrap_err();
-                assert!(matches!(error, TransformError::Appointment(_)), "{error}");
+                assert!(matches!(error, TransformError::Clinical(_)), "{error}");
                 let text = format!("{error} {error:?}");
                 assert!(text.contains("appointmentTime"), "{text}");
                 for value in ["half past 9", "October", "09:30", "someday"] {
@@ -245,29 +226,38 @@ mod tests {
             let resource = &bundle["entry"][2]["resource"];
             assert_eq!(resource["status"], "booked");
             assert_eq!(resource["start"], "2026-10-07T09:30:00Z", "{time}");
-            assert_eq!(resource["end"], resource["start"]);
+            assert_eq!(resource["end"], "2026-10-07T10:00:00Z", "{time}");
         }
     }
 
     #[test]
-    fn a_cancellation_a_procedure_and_an_unsupplied_time_are_still_sent() {
-        // §6.6.2.
-        for (code, date, time, element) in [
-            ("CANCELLED", "2026-10-07", "half past 9", "start"),
-            (
-                "SURGERY-PROC",
-                "2026-10-07",
-                "half past 9",
-                "performedDateTime",
-            ),
-            ("PREOP-AS", "", "", "start"),
+    fn a_cancellation_without_a_usable_time_fails() {
+        // §6.6.2 — the IG requires a start. A date alone would say midnight,
+        // and the last one's end is past the end of the calendar.
+        for (date, time) in [
+            ("2026-10-07", "half past 9"),
+            ("2026-10-07", ""),
+            ("", "09:30"),
+            ("", ""),
+            ("9999-12-31", "23:45"),
         ] {
-            let bundle = run(&appointment(code, date, time)).unwrap();
-            assert!(
-                bundle["entry"][2]["resource"].get(element).is_none(),
-                "{code}"
+            let error = run(&appointment("CANCELLED", date, time)).unwrap_err();
+            assert_eq!(
+                error,
+                TransformError::Clinical(resources::ClinicalError::NoAppointmentStart),
+                "{date} {time}"
             );
+            assert!(!error.to_string().contains("half past"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_booking_with_no_time_supplied_is_still_sent() {
+        // §6.6.1a.
+        let bundle = run(&appointment("PREOP-AS", "", "")).unwrap();
+        let resource = &bundle["entry"][2]["resource"];
+        assert!(resource.get("start").is_none());
+        assert!(resource.get("end").is_none());
     }
 
     #[test]
@@ -356,23 +346,19 @@ mod tests {
     }
 
     #[test]
-    fn every_other_bundle_keeps_one_practitioner_and_an_always_present_location() {
+    fn the_older_shape_always_has_a_location_and_claims_no_profile() {
         // §6.11.0 and §9.13: `map_location` has no guard, so an empty Location
-        // is emitted for every non-Referral bundle, carrying only its identity
-        // and the fixed `status` (upstream #423).
+        // is emitted, carrying only its identity and the fixed `status`.
         let bundle = run(r"<PromsEventRequest>
-            <eventCode>SURGERY-PROC</eventCode><nhsNumber>9434765994</nhsNumber>
+            <eventCode>PREOP-VIS</eventCode><nhsNumber>9434765994</nhsNumber>
           </PromsEventRequest>")
         .unwrap();
 
         assert_eq!(
             types_of(&bundle),
-            vec!["MessageHeader", "Patient", "Procedure", "Location"]
+            vec!["MessageHeader", "Patient", "Encounter", "Location"]
         );
-        assert!(
-            bundle.get("meta").is_none(),
-            "only a Referral claims a bundle profile"
-        );
+        assert!(bundle.get("meta").is_none(), "only an IG bundle claims one");
         let keys: Vec<&String> = bundle["entry"][3]["resource"]
             .as_object()
             .unwrap()

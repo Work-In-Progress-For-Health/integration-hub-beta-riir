@@ -11,7 +11,7 @@
 //! "confirm with the spec owner"; that confirmation does not appear to
 //! have happened.
 
-use time::{Date, Month, OffsetDateTime, Time, UtcOffset};
+use time::{Date, Duration, Month, OffsetDateTime, Time, UtcOffset};
 
 /// Title prefixes seen in the WPAS consultant name field (§6.1.3).
 const NAME_PREFIXES: [&str; 14] = [
@@ -211,6 +211,37 @@ fn read_offset(text: &str) -> Option<UtcOffset> {
 /// ```
 #[must_use]
 pub fn to_fhir_datetime(raw: &str) -> Option<String> {
+    read_utc(raw).map(render)
+}
+
+/// The start and end of something that begins at a WPAS date/time and lasts
+/// `length` (§6.6).
+///
+/// `None` when the value cannot be read, and when the end would fall past the
+/// last moment a FHIR `dateTime` can carry.
+///
+/// # Examples
+///
+/// ```
+/// use time::Duration;
+/// use xml_fhir_proms_transformer::mapping::to_fhir_period;
+///
+/// let half_an_hour = Duration::minutes(30);
+/// assert_eq!(
+///     to_fhir_period("2026-12-31 23:45", half_an_hour),
+///     Some(("2026-12-31T23:45:00Z".into(), "2027-01-01T00:15:00Z".into()))
+/// );
+/// assert_eq!(to_fhir_period("9999-12-31 23:45", half_an_hour), None);
+/// ```
+#[must_use]
+pub fn to_fhir_period(raw: &str, length: Duration) -> Option<(String, String)> {
+    let start = read_utc(raw)?;
+    let end = start.checked_add(length)?;
+    Some((render(start), render(end)))
+}
+
+/// Read a WPAS date/time as a moment in UTC (§6.1.2).
+fn read_utc(raw: &str) -> Option<OffsetDateTime> {
     let moment = Moment::read(raw)?;
     moment
         .date
@@ -220,7 +251,6 @@ pub fn to_fhir_datetime(raw: &str) -> Option<String> {
         // equivalent a FHIR `dateTime` can carry.
         .checked_to_offset(UtcOffset::UTC)
         .filter(|at| at.year() > 0)
-        .map(render)
 }
 
 /// Parse a WPAS date (§6.1.1).

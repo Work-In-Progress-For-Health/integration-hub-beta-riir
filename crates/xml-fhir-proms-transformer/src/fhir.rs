@@ -36,19 +36,19 @@ pub const LOCATION_PROFILE: &str =
     "https://fhir.nhs.wales/StructureDefinition/DataStandardsWales-Location";
 
 /// The Promptly WPAS Integration IG (upstream `#435`): the profiles and code
-/// systems the **Referral** bundle claims. Other bundles keep the Wales and UK
-/// Core profiles above.
+/// systems every bundle but the `PREOP` placeholders claims (§10.7). Those keep
+/// the Wales and UK Core profiles above.
 pub const WPAS_IG_BASE: &str = "https://wpas-integration-ig.tools.labs.promptly.health";
 
-/// `Bundle.meta.profile` of a Referral (§3.1).
+/// `Bundle.meta.profile` of an IG bundle (§3.1).
 pub const WPAS_IG_MESSAGE_BUNDLE_PROFILE: &str =
     "https://wpas-integration-ig.tools.labs.promptly.health/StructureDefinition/wpas-messagebundle";
 
-/// `MessageHeader.meta.profile` of a Referral (§6.2).
+/// `MessageHeader.meta.profile` of an IG bundle (§6.2).
 pub const WPAS_IG_MESSAGE_HEADER_PROFILE: &str =
     "https://wpas-integration-ig.tools.labs.promptly.health/StructureDefinition/wpas-messageheader";
 
-/// `Patient.meta.profile` of a Referral (§6.3); it omits the NHS-number
+/// `Patient.meta.profile` of an IG bundle (§6.3); it omits the NHS-number
 /// verification status (upstream `#440`, story 621936).
 pub const WPAS_IG_PATIENT_PROFILE: &str =
     "https://wpas-integration-ig.tools.labs.promptly.health/StructureDefinition/wpas-patient";
@@ -59,7 +59,7 @@ pub const WPAS_IG_SERVICE_REQUEST_PROFILE: &str = "https://wpas-integration-ig.t
 /// `PractitionerRole.meta.profile` (§6.8).
 pub const WPAS_IG_PRACTITIONER_ROLE_PROFILE: &str = "https://wpas-integration-ig.tools.labs.promptly.health/StructureDefinition/wpas-practitionerrole";
 
-/// `Practitioner.meta.profile` of a Referral's two practitioners (§6.9).
+/// `Practitioner.meta.profile` of the referrer and the consultant (§6.9).
 pub const WPAS_IG_PRACTITIONER_PROFILE: &str =
     "https://wpas-integration-ig.tools.labs.promptly.health/StructureDefinition/wpas-practitioner";
 
@@ -67,22 +67,39 @@ pub const WPAS_IG_PRACTITIONER_PROFILE: &str =
 pub const WPAS_IG_ORGANIZATION_PROFILE: &str =
     "https://wpas-integration-ig.tools.labs.promptly.health/StructureDefinition/wpas-organization";
 
-/// `MessageHeader.eventCoding.system` of a Referral (§6.2).
+/// `Procedure.meta.profile` (§6.5).
+pub const WPAS_IG_PROCEDURE_PROFILE: &str =
+    "https://wpas-integration-ig.tools.labs.promptly.health/StructureDefinition/wpas-procedure";
+
+/// `Encounter.meta.profile` of an IG bundle (§6.7).
+pub const WPAS_IG_ENCOUNTER_PROFILE: &str =
+    "https://wpas-integration-ig.tools.labs.promptly.health/StructureDefinition/wpas-encounter";
+
+/// `Appointment.meta.profile` of an IG bundle (§6.6).
+pub const WPAS_IG_APPOINTMENT_PROFILE: &str =
+    "https://wpas-integration-ig.tools.labs.promptly.health/StructureDefinition/wpas-appointment";
+
+/// `MessageHeader.eventCoding.system` of an IG bundle (§6.2).
 pub const WPAS_IG_EVENT_SYSTEM: &str =
     "https://wpas-integration-ig.tools.labs.promptly.health/CodeSystem/wpas-event-codes";
 
-/// `ServiceRequest.code.coding.system`: the pathway, a national map value such
+/// `ServiceRequest.code` and `Procedure.code` system: the pathway, a national map value such
 /// as `GENERIC` (§6.4; confirmed by Promptly, 28 Oct 2026).
 pub const WPAS_IG_PATHWAY_SYSTEM: &str =
     "https://wpas-integration-ig.tools.labs.promptly.health/CodeSystem/wpas-proms-pathway";
 
-/// `ServiceRequest.identifier.system` (§6.4).
+/// `ServiceRequest.identifier.system` (§6.4), and the system of the `basedOn`
+/// that later events use to point back at it (§6.4.1).
 pub const WPAS_IG_SERVICE_REQUEST_IDENTIFIER_SYSTEM: &str =
     "https://wpas-integration-ig.tools.labs.promptly.health/id/wpas-servicerequest";
 
 /// `PractitionerRole.identifier.system` (§6.8): the consultant's code.
 pub const WPAS_IG_PRACTITIONER_ROLE_IDENTIFIER_SYSTEM: &str =
     "https://wpas-integration-ig.tools.labs.promptly.health/id/wpas-practitionerrole";
+
+/// `Procedure.identifier.system` (§6.5).
+pub const WPAS_IG_PROCEDURE_IDENTIFIER_SYSTEM: &str =
+    "https://wpas-integration-ig.tools.labs.promptly.health/id/wpas-procedure";
 
 /// `PractitionerRole.specialty.coding.system` (§6.8).
 pub const PRACTICE_SETTING_SYSTEM: &str =
@@ -100,13 +117,10 @@ pub const PRACTICE_SETTING_CODES: &[&str] = &[
     "833", "834", "900", "901", "902", "903", "904", "950", "960",
 ];
 
-/// `Encounter.meta.profile` (§6.7); UK Core.
+/// `Encounter.meta.profile` of `PREOP-VIS` (§6.7); UK Core.
 pub const ENCOUNTER_PROFILE: &str = "https://fhir.hl7.org.uk/StructureDefinition/UKCore-Encounter";
 
-/// `Procedure.meta.profile` (§6.5); UK Core.
-pub const PROCEDURE_PROFILE: &str = "https://fhir.hl7.org.uk/StructureDefinition/UKCore-Procedure";
-
-/// `Appointment.meta.profile` (§6.6); UK Core.
+/// `Appointment.meta.profile` of `PREOP-AS` and `PREOP-AR` (§6.6); UK Core.
 pub const APPOINTMENT_PROFILE: &str =
     "https://fhir.hl7.org.uk/StructureDefinition/UKCore-Appointment";
 
@@ -154,6 +168,11 @@ pub const ODS_ORGANISATION_CODE_SYSTEM: &str = "https://fhir.nhs.uk/Id/ods-organ
 ///
 /// Used for values that are plainly not GMC numbers — see §9.6.
 pub const GMC_NUMBER_SYSTEM: &str = "https://fhir.hl7.org.uk/Id/gmc-number";
+
+/// The referrer's `Practitioner.identifier.system` when the code is a GP
+/// national code, `G` and seven digits (§6.9.3; confirmed by Promptly, 22 Dec
+/// 2026).
+pub const GMP_NUMBER_SYSTEM: &str = "https://fhir.hl7.org.uk/Id/gmp-number";
 
 /// `Practitioner.identifier[0].system` — the WPAS `consultant_code` (§6.9).
 ///
@@ -216,6 +235,20 @@ pub const SERVICE_REQUEST_INTENT: &str = "order";
 /// See §9.5.
 pub const PROCEDURE_STATUS: &str = "completed";
 
+/// `Appointment.appointmentType.coding` of an IG bundle (§6.6): system, code
+/// and display, fixed by the mapping spreadsheet.
+pub const APPOINTMENT_TYPE_SYSTEM: &str = "http://terminology.hl7.org/CodeSystem/v2-0276";
+/// See [`APPOINTMENT_TYPE_SYSTEM`].
+pub const APPOINTMENT_TYPE_CODE: &str = "ROUTINE";
+/// See [`APPOINTMENT_TYPE_SYSTEM`].
+pub const APPOINTMENT_TYPE_DISPLAY: &str = "Routine appointment - default if not valued";
+
+/// How long an appointment is said to last (§6.6).
+///
+/// WPAS sends no end and no duration. Upstream chose thirty minutes to match
+/// the IG's own examples (a DHCW decision of 23 December 2026).
+pub const APPOINTMENT_LENGTH: time::Duration = time::Duration::minutes(30);
+
 /// `Appointment.participant.status` (§6.6).
 ///
 /// Required 1..1 and unspecified by the spreadsheet. See §9.5.
@@ -223,12 +256,10 @@ pub const APPOINTMENT_PARTICIPANT_STATUS: &str = "accepted";
 
 /// One `Encounter.class` and the status that goes with it (§6.7).
 ///
-/// The first two displays are **lowercase**, which is what the Python's
-/// mapper literals emit and what HL7's own v3-ActCode spells. The last two
-/// (outpatient, discharge) are the **capitalised** `fhir_constants.py`
-/// copies, because upstream #346 wrote them that way (§6.7.1). The
-/// discharge row reuses the `IMP` code: v3 `ActCode` has no discharge class,
-/// so only `status` differs (a TEMP placeholder upstream).
+/// The displays are **lowercase**, as HL7's own v3-ActCode spells them, but
+/// for the outpatient row, which is the **capitalised** `fhir_constants.py`
+/// copy (§6.7.1). A discharge is the inpatient encounter reaching `finished`,
+/// so it reuses `IMP` and only `status` differs.
 pub const ENCOUNTER_CLASSES: [(&str, &str, &str, &str); 4] = [
     (
         "INPATIENT_ADMISSION",
@@ -238,7 +269,7 @@ pub const ENCOUNTER_CLASSES: [(&str, &str, &str, &str); 4] = [
     ),
     ("PREADMISSION", "PRENC", "pre-admission", "planned"),
     ("OUTPATIENT_VISIT", "AMB", "Ambulatory", "finished"),
-    ("DISCHARGE", "IMP", "Inpatient encounter", "finished"),
+    ("DISCHARGE", "IMP", "inpatient encounter", "finished"),
 ];
 
 /// The `(code, display, status)` for a message type §6.7 does not name:

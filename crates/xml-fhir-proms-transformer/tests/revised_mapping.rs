@@ -1,4 +1,4 @@
-//! The revised Referral mapping, one clause per test.
+//! The revised mapping, one clause per test.
 //!
 //! Implements `spec/16-proms-transformer.md` §5, §6.2 to §6.11 and §10, as
 //! ported from upstream's `tests/test_proms_transformer.py` (#346, #370,
@@ -120,12 +120,12 @@ fn the_ig_patient_omits_the_nhs_number_verification_but_other_bundles_keep_it() 
     let referral = at(&build(&xml), 1);
     assert!(referral["identifier"][0].get("extension").is_none());
 
-    let xml = fixture("SURGERY_MESSAGE").replace(
+    let xml = fixture("PREOP_AS_MESSAGE").replace(
         "</PromsEventRequest>",
         "<NHS_CERTIFICATION>01</NHS_CERTIFICATION></PromsEventRequest>",
     );
-    let surgery = at(&build(&xml), 1);
-    assert!(surgery["identifier"][0].get("extension").is_some());
+    let scheduled = at(&build(&xml), 1);
+    assert!(scheduled["identifier"][0].get("extension").is_some());
 }
 
 #[test]
@@ -346,14 +346,15 @@ fn the_consultant_role_carries_the_code_and_a_listed_specialty_only() {
 }
 
 #[test]
-fn a_referral_has_a_referrer_and_a_consultant_each_under_the_boards_own_system() {
-    // §6.9 (upstream #435): WPAS sends no GMC or GMP numbers, so each code
-    // is filed under the sending board's own system; names are free text.
+fn a_referral_has_a_referrer_and_a_consultant() {
+    // §6.9 (upstream #435, #533): the consultant's code is filed under the
+    // sending board's own system, and a GP national code under the national
+    // one (§6.9.3); names are free text.
     let bundle = referral();
     let referrer = at(&bundle, 3);
     assert_eq!(
         referrer["identifier"][0]["system"],
-        "https://fhir.hduhb.nhs.wales/Id/wpas-referrer-code"
+        "https://fhir.hl7.org.uk/Id/gmp-number"
     );
     assert_eq!(referrer["identifier"][0]["value"], "G7654321");
     assert_eq!(referrer["name"][0]["text"], "ARDERN-JONES L");
@@ -367,10 +368,14 @@ fn a_referral_has_a_referrer_and_a_consultant_each_under_the_boards_own_system()
     assert_eq!(consultant["identifier"][0]["value"], "HANJO");
     assert_eq!(consultant["name"][0]["text"], "Jones, Hannah");
 
-    // Every other bundle keeps its one Practitioner, with one identifier.
-    let surgery = at(&build(&fixture("SURGERY_MESSAGE")), 3);
-    assert_eq!(surgery["identifier"].as_array().unwrap().len(), 1);
-    assert_eq!(surgery["name"][0]["text"], "Morgan, James");
+    // A surgery has the consultant alone, filed the same way.
+    let surgeon = at(&build(&fixture("SURGERY_MESSAGE")), 3);
+    assert_eq!(surgeon["identifier"][0]["value"], "JONMG");
+    assert_eq!(
+        surgeon["identifier"][0]["system"],
+        consultant["identifier"][0]["system"]
+    );
+    assert_eq!(surgeon["name"][0]["text"], "Morgan, James");
 }
 
 #[test]
@@ -378,18 +383,55 @@ fn an_unknown_board_leaves_the_identifier_off_but_keeps_the_name() {
     // §6.9: there is no valid system for an unknown board, so no identifier
     // is filed under a guess (upstream #435).
     let xml = fixture("REFERRAL_MESSAGE")
-        .replace("<system_id>149</system_id>", "<system_id>999</system_id>");
+        .replace("<system_id>149</system_id>", "<system_id>999</system_id>")
+        .replace(">G7654321<", ">P0000152<");
     let bundle = build(&xml);
-    let referrer = at(&bundle, 3);
-    assert!(referrer.get("identifier").is_none());
-    assert_eq!(referrer["name"][0]["text"], "ARDERN-JONES L");
+    for (index, name) in [(3, "ARDERN-JONES L"), (5, "Jones, Hannah")] {
+        let practitioner = at(&bundle, index);
+        assert!(practitioner.get("identifier").is_none(), "entry {index}");
+        assert_eq!(practitioner["name"][0]["text"], name);
+    }
+}
+
+#[test]
+fn only_a_gp_national_code_is_a_gmp_number() {
+    // §6.9.3 (upstream #533): `G` and seven digits, as issued. It needs no
+    // board; anything else is the sending board's own code.
+    let system = |code: &str, board: &str| {
+        let xml = fixture("REFERRAL_MESSAGE")
+            .replace("<system_id>149<", &format!("<system_id>{board}<"))
+            .replace(">G7654321<", &format!(">{code}<"));
+        at(&build(&xml), 3)["identifier"][0]["system"]
+            .as_str()
+            .map(ToString::to_string)
+    };
+
+    let national = Some("https://fhir.hl7.org.uk/Id/gmp-number".to_string());
+    assert_eq!(system("G3518931", "149"), national);
+    assert_eq!(system("G3518931", "999"), national);
+
+    let own = Some("https://fhir.hduhb.nhs.wales/Id/wpas-referrer-code".to_string());
+    // The last is seven digits of another script: the Python's `\d` takes
+    // them, and no issued code has them.
+    for code in [
+        "P0000152",
+        "g3518931",
+        "G351893",
+        "G35189311",
+        "G351893A",
+        "G٣٥١٨٩٣١",
+    ] {
+        assert_eq!(system(code, "149"), own, "{code}");
+        assert_eq!(system(code, "999"), None, "{code}");
+    }
 }
 
 #[test]
 fn betsi_files_both_codes_under_central_pas_identifier() {
     // upstream #438 (stories 621932, 621934).
     let xml = fixture("REFERRAL_MESSAGE")
-        .replace("<system_id>149</system_id>", "<system_id>109</system_id>");
+        .replace("<system_id>149</system_id>", "<system_id>109</system_id>")
+        .replace(">G7654321<", ">P0000152<");
     let bundle = build(&xml);
     for index in [3, 5] {
         assert_eq!(
@@ -446,9 +488,9 @@ fn organization_is_the_health_board_by_its_ods_code() {
 
 #[test]
 fn location_has_no_name_and_joins_location_and_postcode() {
-    // §6.11. A Referral has no Location since #435, so this is a bundle that
-    // does: surgery, whose Location is the last entry.
-    let bundle = build(&fixture("SURGERY_MESSAGE"));
+    // §6.11. No IG bundle has a Location, so this is one that is not: a
+    // scheduled appointment, whose Location is the last entry.
+    let bundle = build(&fixture("PREOP_AS_MESSAGE"));
     let entries = bundle["entry"].as_array().unwrap();
     let location = &entries[entries.len() - 1]["resource"];
     assert_eq!(location["resourceType"], "Location");
@@ -459,12 +501,12 @@ fn location_has_no_name_and_joins_location_and_postcode() {
     // says so and it is reproduced, not tidied.
     assert_eq!(
         location["address"]["text"],
-        "UNIVERSITY HOSPITAL OF WALES, HEATH PARK, CARDIFF, CF14 4XW CF14 4XW"
+        "MORRISTON HOSPITAL, SWANSEA, SA6 6NL SA6 6NL"
     );
-    assert_eq!(location["address"]["postalCode"], "CF14 4XW");
+    assert_eq!(location["address"]["postalCode"], "SA6 6NL");
 
     // The identifier is `referrer_prac`.
-    let with_prac = fixture("SURGERY_MESSAGE").replace(
+    let with_prac = fixture("PREOP_AS_MESSAGE").replace(
         "</PromsEventRequest>",
         "<referrer_prac>W95001</referrer_prac></PromsEventRequest>",
     );
@@ -484,11 +526,11 @@ fn location_has_no_name_and_joins_location_and_postcode() {
 }
 
 #[test]
-fn legacy_bare_codes_keep_their_code_but_take_the_original_scenario() {
+fn the_legacy_bare_code_keeps_its_code_but_takes_the_original_scenario() {
     // §2.4.1, §10.2.
-    let header = at(&build(&fixture("SURGERY_MESSAGE")), 0);
-    assert_eq!(header["eventCoding"]["code"], "SURGERY");
-    assert_eq!(header["eventCoding"]["display"], "Procedure Performed");
+    let header = at(&build(&fixture("PREOP_MESSAGE")), 0);
+    assert_eq!(header["eventCoding"]["code"], "PREOP");
+    assert_eq!(header["eventCoding"]["display"], "Appointment Scheduled");
 
     let header = at(&build(&fixture("PREOP_AS_MESSAGE")), 0);
     assert_eq!(header["eventCoding"]["code"], "PREOP-AS");
@@ -511,4 +553,103 @@ fn appointment_patient_participant_status_follows_confirm_appt() {
     assert_eq!(status("<CONFIRM_APPT>Y</CONFIRM_APPT>"), "accepted");
     assert_eq!(status("<CONFIRM_APPT>n</CONFIRM_APPT>"), "declined");
     assert_eq!(status(""), "tentative");
+}
+
+/// Every event but a Referral that the IG covers, and its fixture.
+const IG_EVENTS: [&str; 5] = [
+    "SURGERY_MESSAGE",
+    "INPATIENT_MESSAGE",
+    "TOCOMEIN_MESSAGE",
+    "DISCHARGE_MESSAGE",
+    "CANCELLED_MESSAGE",
+];
+
+#[test]
+fn an_ig_event_is_identified_by_its_activity_note_key_and_fails_without_one() {
+    // §6.0.3 (upstream #512, #514 to #517): the IG requires the identifier,
+    // and Promptly refuses a bundle that lacks it.
+    for name in IG_EVENTS {
+        let xml = fixture(name);
+        let key = between(&xml, "activityNotekey");
+        assert_eq!(
+            at(&build(&xml), 2)["identifier"][0]["value"].as_str(),
+            Some(key.as_str()),
+            "{name}"
+        );
+
+        for replacement in ["", "  "] {
+            let without = xml.replace(&format!(">{key}<"), &format!(">{replacement}<"));
+            let error = transform(
+                &without,
+                &SequentialUuids::new(),
+                &StaticResolver,
+                &|_| None,
+                None,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("activityNotekey"), "{name}: {error}");
+        }
+    }
+}
+
+#[test]
+fn an_ig_event_points_back_at_its_referral_by_identifier() {
+    // §6.4.1 (upstream #532): the same system and value as the Referral's own
+    // identifier, or the two never match. Not a `reference`: the
+    // ServiceRequest is not in this bundle.
+    let system = at(&referral(), 2)["identifier"][0]["system"].clone();
+    for name in IG_EVENTS {
+        let xml = fixture(name);
+        let pathway = between(&xml, "pathway");
+        let based_on = at(&build(&xml), 2)["basedOn"].clone();
+        assert_eq!(
+            based_on,
+            serde_json::json!([{ "identifier": { "system": system, "value": pathway } }]),
+            "{name}"
+        );
+
+        // The IG does not require it, so a message with no pathway is sent.
+        let without = xml.replace(&format!("<pathway>{pathway}</pathway>"), "");
+        assert!(at(&build(&without), 2).get("basedOn").is_none(), "{name}");
+    }
+}
+
+#[test]
+fn a_cancellation_is_half_an_hour_long_and_everyone_accepted() {
+    // §6.6 (upstream #517, #534).
+    let xml = fixture("CANCELLED_MESSAGE").replace(
+        "</PromsEventRequest>",
+        "<CONFIRM_APPT>N</CONFIRM_APPT></PromsEventRequest>",
+    );
+    let appointment = at(&build(&xml), 2);
+    assert_eq!(appointment["status"], "cancelled");
+    assert_eq!(appointment["start"], "2024-10-15T11:00:00Z");
+    assert_eq!(appointment["end"], "2024-10-15T11:30:00Z");
+    assert_eq!(
+        appointment["appointmentType"]["coding"][0]["code"],
+        "ROUTINE"
+    );
+    for participant in appointment["participant"].as_array().unwrap() {
+        assert_eq!(participant["status"], "accepted");
+    }
+}
+
+#[test]
+fn a_surgery_claims_no_date_it_was_not_given() {
+    // §6.5.1 (upstream #512): `appointmentDate` is not the date of surgery.
+    let xml = fixture("SURGERY_MESSAGE").replace(
+        "</PromsEventRequest>",
+        "<appointmentDate>2024-07-20</appointmentDate>\
+         <appointmentTime>09:30</appointmentTime></PromsEventRequest>",
+    );
+    let procedure = at(&build(&xml), 2);
+    assert_eq!(procedure["status"], "completed");
+    assert!(procedure.get("performedDateTime").is_none());
+}
+
+/// The text of the first `<tag>…</tag>`.
+fn between(xml: &str, tag: &str) -> String {
+    let after = xml.split_once(&format!("<{tag}>")).unwrap().1;
+    after.split_once("</").unwrap().0.to_string()
 }

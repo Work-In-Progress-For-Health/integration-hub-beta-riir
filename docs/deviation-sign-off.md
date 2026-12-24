@@ -484,7 +484,8 @@ guesses at some run-together values (`202608220915` is read as 09:01:05).
 
 **Rust.** Refuses a booked appointment with an unreadable date or time, and
 does not read the ambiguous forms. One with no time supplied is still sent, as
-in the Python.
+in the Python. Cancellations are no longer part of this: since upstream `#534`
+both refuse one without a readable date and time.
 
 **What is being decided.** Whether a booking with no time supplied should be
 sent at all.

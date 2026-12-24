@@ -31,12 +31,12 @@ fn fixtures() -> BTreeMap<String, String> {
 
 #[test]
 fn every_fixture_parses() {
-    // §2.5 — nineteen real payloads, including the nested and legacy shapes.
+    // §2.5 — seventeen payloads, including the nested and legacy shapes.
     let fixtures = fixtures();
     assert_eq!(
         fixtures.len(),
-        19,
-        "the corpus should hold nineteen fixtures"
+        17,
+        "the corpus should hold seventeen fixtures"
     );
 
     for (name, xml) in &fixtures {
@@ -60,15 +60,14 @@ fn every_fixture_parses() {
 
 #[test]
 fn every_routable_fixture_yields_its_event_code() {
-    // §2.2's codes (the bare legacy ones and the #370 suffixed ones),
-    // plus §2.3's unknown one.
+    // §2.2's codes, the bare legacy one included, plus §2.3's unknown one.
     let expected: BTreeMap<&str, Option<&str>> = [
         ("REFERRAL_MESSAGE", Some("REFERRAL")),
         ("SURGERY_MESSAGE", Some("SURGERY")),
         ("PREOP_MESSAGE", Some("PREOP")),
         ("INPATIENT_MESSAGE", Some("INPATIENT")),
         ("CANCELLED_MESSAGE", Some("CANCELLED")),
-        ("PREREAD_MESSAGE", Some("PREREAD")),
+        ("TOCOMEIN_MESSAGE", Some("TOCOMEIN")),
         ("MINIMAL_REFERRAL_MESSAGE", Some("REFERRAL")),
         ("NESTED_REFERRAL_MESSAGE", Some("REFERRAL")),
         ("EXPLICIT_EVENT_CODE_MESSAGE", Some("SURGERY")),
@@ -78,10 +77,7 @@ fn every_routable_fixture_yields_its_event_code() {
         ("LEGACY_MESSAGE_TYPE_MESSAGE", Some("REFERRAL")),
         ("LEGACY_MESSAGE_TYPE_SURGERY_MESSAGE", Some("SURGERY")),
         ("LEGACY_MESSAGE_TYPE_PREOP_MESSAGE", Some("PREOP")),
-        // Upstream #370's suffixed codes (§10.2).
-        ("SURGERY_PROC_MESSAGE", Some("SURGERY-PROC")),
-        ("SURGERY_PERF_MESSAGE", Some("SURGERY-PERF")),
-        ("DISCHARGE_MESSAGE", Some("SURGERY-DN")),
+        ("DISCHARGE_MESSAGE", Some("DISCHARGE")),
         ("PREOP_AS_MESSAGE", Some("PREOP-AS")),
         ("OUTPATIENT_MESSAGE", Some("PREOP-VIS")),
         ("RESCHEDULE_MESSAGE", Some("PREOP-AR")),
@@ -283,10 +279,9 @@ fn the_date_helpers_reproduce_every_date_in_the_goldens() {
         Some("2024-06-12T00:00:00Z")
     );
 
-    // `performedDateTime` and `start`/`end` — `appointmentDate` and
-    // `appointmentTime` concatenated with a space, which is §6.5 and §6.6.
+    // `start` — `appointmentDate` and `appointmentTime` concatenated with a
+    // space, which is §6.6.
     for (date, at, expected) in [
-        ("2024-07-20", "09:30", "2024-07-20T09:30:00Z"),
         ("2024-08-15", "14:00", "2024-08-15T14:00:00Z"),
         ("2024-10-15", "11:00", "2024-10-15T11:00:00Z"),
     ] {

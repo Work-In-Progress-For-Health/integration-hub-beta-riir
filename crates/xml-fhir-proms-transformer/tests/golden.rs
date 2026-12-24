@@ -6,7 +6,7 @@
 //!
 //! Everything else in this crate checks a piece. This checks the whole
 //! thing against the output of the service being replaced, for every
-//! fixture (nineteen since upstream #346, #370 and #423 — `§10`), with the deterministic UUID factory of §4.4.
+//! fixture (§10.7), with the deterministic UUID factory of §4.4.
 //!
 //! The comparison is **canonical**: object key order is not significant in
 //! JSON and the corpus was captured with sorted keys, so `serde_json::Value`
@@ -69,7 +69,7 @@ fn every_fixture_matches_the_pythons_bundle() {
         compared += 1;
     }
 
-    assert_eq!(compared, 18, "eighteen routable fixtures");
+    assert_eq!(compared, 16, "sixteen routable fixtures");
 }
 
 #[test]
@@ -87,16 +87,14 @@ fn the_unroutable_fixture_fails_the_way_the_python_failed() {
     for code in [
         "REFERRAL",
         "SURGERY",
-        "SURGERY-PROC",
-        "SURGERY-PERF",
-        "SURGERY-DN",
+        "DISCHARGE",
         "PREOP",
         "PREOP-AS",
         "PREOP-VIS",
         "PREOP-AR",
         "INPATIENT",
         "CANCELLED",
-        "PREREAD",
+        "TOCOMEIN",
     ] {
         assert!(error.contains(code), "{code} missing from: {error}");
     }

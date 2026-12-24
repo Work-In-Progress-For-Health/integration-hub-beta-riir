@@ -1436,7 +1436,10 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       (spec/04). (F27)
 - [ ] **W5** Hub team: may PIMS send `PI` before `NI`; should a multi-patient
       `A40` be split; should a PROMs booking with no time be sent; does any
-      receiver alter `MSH-10` in `MSA-2` (sign-off pack, 15, 18, 20, 21).
+      receiver alter `MSH-10` in `MSA-2` (sign-off pack, 15, 18, 20, 21). Also:
+      does WPAS always send a time with `CANCELLED`, since one without it now
+      never reaches Promptly (spec/16 §6.6.2); and does any environment still
+      send `PREREAD` or a `SURGERY-` code, which no longer route (§10.7.1).
 - [ ] **W6** Repository owner: protect `main` (F30), turn on secret scanning
       (F31), choose a licence (F33). Merged to `main` on 2026-12-23, so the
       advisories workflow now runs weekly (F32).
@@ -1459,8 +1462,8 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       or `RESURREC` as a death (spec/03 §4.1a). Not run against Promptly.
 - [ ] **W13** Port upstream `#489` to `#535`. The list is in
       [`docs/upstream-sync-2026-10.md`](docs/upstream-sync-2026-10.md). Done:
-      the reliability fixes (`#498` to `#508`) and the per-flow core reference
-      settings (`#523`). Next: the PROMs bundles (`#512`, `#514` to `#517`,
-      `#532` to `#534`), then WDS to CDR (`#503`, `#518`, `#530`, `#531`).
+      the reliability fixes (`#498` to `#508`), the per-flow core reference
+      settings (`#523`) and the PROMs bundles (`#512`, `#514` to `#517`,
+      `#532` to `#534`). Next: WDS to CDR (`#503`, `#518`, `#530`, `#531`).
 - [ ] **W11** Hub team or PHW: do live PHW control ids end with the patient's NHS
       number, as the test messages do? Not confirmed (spec/04 §2.13).

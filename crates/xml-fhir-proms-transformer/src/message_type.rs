@@ -2,18 +2,17 @@
 //!
 //! Implements `spec/16-proms-transformer.md` §2.2 and §2.4.1.
 //!
-//! # Ten types, twelve codes
+//! # Ten types, ten codes
 //!
-//! Upstream #370 gave the three previously unreachable Python types
-//! (`SURGERY_PERFORMED`, `OUTPATIENT_VISIT`, `DISCHARGE`) codes of their own
-//! and added `APPOINTMENT_RESCHEDULE`, so all ten types are routable and all
-//! ten are ported (§2.4.2, §10.2). The bare `SURGERY` and `PREOP` codes
-//! survive as **legacy aliases** of `SURGERY-PROC` and `PREOP-AS`
-//! ([`LEGACY_ALIASES`]), so twelve codes select ten types.
+//! Upstream #512 and #514 to #517 moved every event WPAS really sends onto
+//! the Promptly WPAS Integration IG and gave surgery, pre-admission and
+//! discharge the codes WPAS uses (`SURGERY`, `TOCOMEIN`, `DISCHARGE`). The
+//! `PREOP-*` codes are still placeholders, and the bare `PREOP` survives as a
+//! **legacy alias** of `PREOP-AS` ([`LEGACY_ALIASES`]) (§10.7).
 //!
 //! The collision `spec/16-proms-transformer.md` §9.8 recorded — a discharge
 //! arriving as `SURGERY` becoming a `Procedure` — is therefore confined to
-//! payloads that still use the bare code.
+//! the bare `PREOP`.
 
 /// The clinical resource a bundle carries (§2.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +41,31 @@ impl Clinical {
     }
 }
 
+/// Which entries a bundle carries (§3), and so whether it follows the
+/// Promptly WPAS Integration IG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// The IG Referral: referrer, consultant and organisation, no location.
+    Referral,
+    /// The IG Procedure and cancelled Appointment: the clinical resource and
+    /// the consultant `Practitioner`.
+    WithConsultant,
+    /// The IG Encounter: the clinical resource and nothing after it.
+    ClinicalOnly,
+    /// The older shape, kept by the `PREOP` placeholders until WPAS and
+    /// Promptly agree their codes: practitioner, organisation, location.
+    Standard,
+}
+
+impl Shape {
+    /// Whether this shape claims the WPAS IG's profiles, event system and
+    /// lowercase event codes (upstream's `MessageType.wpas_ig`).
+    #[must_use]
+    pub const fn is_ig(self) -> bool {
+        !matches!(self, Self::Standard)
+    }
+}
+
 /// One routed message type (§2.4.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MessageType {
@@ -49,23 +73,23 @@ pub struct MessageType {
     pub code: &'static str,
     /// The Python's name for it, which appears in log lines.
     pub name: &'static str,
-    /// `MessageHeader.eventCoding.code`.
-    ///
-    /// Not always the same as [`MessageType::code`] — see `PREREAD`.
+    /// `MessageHeader.eventCoding.code`: the IG's own code for an IG bundle,
+    /// which several events share (§2.4.1).
     pub event_code: &'static str,
     /// `MessageHeader.eventCoding.display`.
     pub event_display: &'static str,
     /// The clinical resource this bundle carries.
     pub clinical: Clinical,
-    /// `MessageHeader.definition`, appended to the definition base.
-    pub definition_suffix: &'static str,
+    /// The entries this bundle carries (§3).
+    pub shape: Shape,
+    /// `MessageHeader.definition`, appended to the definition base. `None`
+    /// for an IG bundle: the IG has no `MessageDefinition`.
+    pub definition_suffix: Option<&'static str>,
     /// `Appointment.status`, where the bundle has one.
     pub appointment_status: Option<&'static str>,
-    /// Whether the bundle carries a `PractitionerRole` entry (§3).
-    pub has_practitioner_role: bool,
 }
 
-/// `MessageHeader.eventCoding.system`; one code system for every event code.
+/// `MessageHeader.eventCoding.system` of a bundle that is not an IG one.
 pub const EVENT_SYSTEM: &str = "https://fhir.promptly.health/wpas/CodeSystem/wpas-event-codes";
 
 /// The base `MessageHeader.definition` is appended to; the per-type tail is
@@ -73,51 +97,30 @@ pub const EVENT_SYSTEM: &str = "https://fhir.promptly.health/wpas/CodeSystem/wpa
 pub const DEFINITION_BASE: &str = "https://fhir.promptly.health/wpas/MessageDefinition/wpas";
 
 /// §2.4.1's table: one entry per **type**, in the order of upstream's
-/// `message_types.py` (`REFERRAL`, the surgery types, the pre-op types,
-/// then `INPATIENT`, `CANCELLED`, `PREREAD`).
+/// `message_types.py`.
 ///
-/// Each type's [`MessageType::code`] is its canonical code; the two legacy
-/// bare codes reach it through [`LEGACY_ALIASES`].
-pub const MESSAGE_TYPES: [MessageType; 10] = [
+/// Each type's [`MessageType::code`] is its canonical code; the legacy bare
+/// `PREOP` reaches its type through [`LEGACY_ALIASES`].
+pub const MESSAGE_TYPES: [MessageType; 9] = [
     MessageType {
         code: "REFERRAL",
         name: "REFERRAL",
         event_code: "REFERRAL",
         event_display: "Patient Referral",
         clinical: Clinical::ServiceRequest,
-        definition_suffix: "/referral",
+        shape: Shape::Referral,
+        definition_suffix: None,
         appointment_status: None,
-        has_practitioner_role: true,
     },
     MessageType {
-        code: "SURGERY-PROC",
-        name: "PROCEDURE_PERFORMED",
-        event_code: "SURGERY-PROC",
-        event_display: "Procedure Performed",
-        clinical: Clinical::Procedure,
-        definition_suffix: "/procedure",
-        appointment_status: None,
-        has_practitioner_role: false,
-    },
-    MessageType {
-        code: "SURGERY-PERF",
+        code: "SURGERY",
         name: "SURGERY_PERFORMED",
-        event_code: "SURGERY-PERF",
-        event_display: "Surgery Performed",
+        event_code: "procedure",
+        event_display: "Procedure",
         clinical: Clinical::Procedure,
-        definition_suffix: "/surgery",
+        shape: Shape::WithConsultant,
+        definition_suffix: None,
         appointment_status: None,
-        has_practitioner_role: false,
-    },
-    MessageType {
-        code: "SURGERY-DN",
-        name: "DISCHARGE",
-        event_code: "SURGERY-DN",
-        event_display: "Discharge Notification",
-        clinical: Clinical::Encounter,
-        definition_suffix: "/discharge",
-        appointment_status: None,
-        has_practitioner_role: false,
     },
     MessageType {
         code: "PREOP-AS",
@@ -125,9 +128,39 @@ pub const MESSAGE_TYPES: [MessageType; 10] = [
         event_code: "PREOP-AS",
         event_display: "Appointment Scheduled",
         clinical: Clinical::Appointment,
-        definition_suffix: "/appointment",
+        shape: Shape::Standard,
+        definition_suffix: Some("/appointment"),
         appointment_status: Some("booked"),
-        has_practitioner_role: false,
+    },
+    MessageType {
+        code: "INPATIENT",
+        name: "INPATIENT_ADMISSION",
+        event_code: "encounter",
+        event_display: "Encounter",
+        clinical: Clinical::Encounter,
+        shape: Shape::ClinicalOnly,
+        definition_suffix: None,
+        appointment_status: None,
+    },
+    MessageType {
+        code: "CANCELLED",
+        name: "APPOINTMENT_CANCELLED",
+        event_code: "appointment",
+        event_display: "Appointment",
+        clinical: Clinical::Appointment,
+        shape: Shape::WithConsultant,
+        definition_suffix: None,
+        appointment_status: Some("cancelled"),
+    },
+    MessageType {
+        code: "TOCOMEIN",
+        name: "PREADMISSION",
+        event_code: "encounter",
+        event_display: "Encounter",
+        clinical: Clinical::Encounter,
+        shape: Shape::ClinicalOnly,
+        definition_suffix: None,
+        appointment_status: None,
     },
     MessageType {
         code: "PREOP-VIS",
@@ -135,9 +168,19 @@ pub const MESSAGE_TYPES: [MessageType; 10] = [
         event_code: "PREOP-VIS",
         event_display: "Outpatient Visit",
         clinical: Clinical::Encounter,
-        definition_suffix: "/outpatient",
+        shape: Shape::Standard,
+        definition_suffix: Some("/outpatient"),
         appointment_status: None,
-        has_practitioner_role: false,
+    },
+    MessageType {
+        code: "DISCHARGE",
+        name: "DISCHARGE",
+        event_code: "encounter",
+        event_display: "Encounter",
+        clinical: Clinical::Encounter,
+        shape: Shape::ClinicalOnly,
+        definition_suffix: None,
+        appointment_status: None,
     },
     MessageType {
         code: "PREOP-AR",
@@ -145,50 +188,18 @@ pub const MESSAGE_TYPES: [MessageType; 10] = [
         event_code: "PREOP-AR",
         event_display: "Appointment Reschedule",
         clinical: Clinical::Appointment,
-        definition_suffix: "/appointment-reschedule",
+        shape: Shape::Standard,
+        definition_suffix: Some("/appointment-reschedule"),
         appointment_status: Some("booked"),
-        has_practitioner_role: false,
-    },
-    MessageType {
-        code: "INPATIENT",
-        name: "INPATIENT_ADMISSION",
-        event_code: "INPATIENT",
-        event_display: "Inpatient Admission",
-        clinical: Clinical::Encounter,
-        definition_suffix: "/encounter",
-        appointment_status: None,
-        has_practitioner_role: false,
-    },
-    MessageType {
-        code: "CANCELLED",
-        name: "APPOINTMENT_CANCELLED",
-        event_code: "CANCELLED",
-        event_display: "Appointment Cancellation",
-        clinical: Clinical::Appointment,
-        definition_suffix: "/appointment-cancellation",
-        appointment_status: Some("cancelled"),
-        has_practitioner_role: false,
-    },
-    MessageType {
-        code: "PREREAD",
-        name: "PREADMISSION",
-        event_code: "PREREAD",
-        event_display: "Pre-admission Notification",
-        clinical: Clinical::Encounter,
-        definition_suffix: "/preadmission",
-        appointment_status: None,
-        has_practitioner_role: false,
     },
 ];
 
 /// Codes that select a type whose canonical [`MessageType::code`] differs
-/// (§2.4.1, §10.2).
+/// (§2.4.1).
 ///
-/// Upstream `MESSAGE_TYPES_BY_CODE` keeps bare `SURGERY` and `PREOP` "as a
-/// legacy fallback ... for payloads that have not yet switched to the new
-/// disambiguated codes". They route to the original scenarios, not to the
-/// new ones.
-pub const LEGACY_ALIASES: [(&str, &str); 2] = [("SURGERY", "SURGERY-PROC"), ("PREOP", "PREOP-AS")];
+/// Upstream keeps the bare `PREOP` "as a legacy fallback, routed to the
+/// original Appointment Scheduled scenario".
+pub const LEGACY_ALIASES: [(&str, &str); 1] = [("PREOP", "PREOP-AS")];
 
 /// The type a routing key selects, canonical code or legacy alias.
 fn find(key: &str) -> Option<&'static MessageType> {
@@ -219,7 +230,7 @@ pub struct RoutingError {
 /// Select a message type (§2.1, §2.1.1, §2.3).
 ///
 /// The event code first, then the root tag as a fallback. A legacy bare
-/// `SURGERY` or `PREOP` resolves to the suffixed type (§10.2).
+/// `PREOP` resolves to the suffixed type.
 ///
 /// # Errors
 ///
@@ -235,7 +246,7 @@ pub struct RoutingError {
 /// let referral = resolve(Some("REFERRAL"), "PromsEventRequest").unwrap();
 /// assert_eq!(referral.clinical, Clinical::ServiceRequest);
 ///
-/// // §10.2 — the bare legacy code routes to the original scenario.
+/// // §2.4.1 — the bare legacy code routes to the original scenario.
 /// assert_eq!(resolve(Some("PREOP"), "").unwrap().code, "PREOP-AS");
 ///
 /// // §2.3 — anything else fails, and the message names what would work.
@@ -257,7 +268,7 @@ pub fn resolve(
     }
 
     // §2.4.3: the Python lists `sorted(MESSAGE_TYPES_BY_CODE)`, whose keys
-    // are the canonical codes *and* the two legacy ones.
+    // are the canonical codes *and* the legacy one.
     let mut expected: Vec<&str> = MESSAGE_TYPES
         .iter()
         .map(|t| t.code)
@@ -282,125 +293,140 @@ mod tests {
             (
                 "REFERRAL",
                 Clinical::ServiceRequest,
+                Shape::Referral,
+                "REFERRAL",
                 "Patient Referral",
-                "/referral",
+                None,
             ),
             (
-                "SURGERY-PROC",
+                "SURGERY",
                 Clinical::Procedure,
-                "Procedure Performed",
-                "/procedure",
-            ),
-            (
-                "SURGERY-PERF",
-                Clinical::Procedure,
-                "Surgery Performed",
-                "/surgery",
-            ),
-            (
-                "SURGERY-DN",
-                Clinical::Encounter,
-                "Discharge Notification",
-                "/discharge",
+                Shape::WithConsultant,
+                "procedure",
+                "Procedure",
+                None,
             ),
             (
                 "PREOP-AS",
                 Clinical::Appointment,
+                Shape::Standard,
+                "PREOP-AS",
                 "Appointment Scheduled",
-                "/appointment",
-            ),
-            (
-                "PREOP-VIS",
-                Clinical::Encounter,
-                "Outpatient Visit",
-                "/outpatient",
-            ),
-            (
-                "PREOP-AR",
-                Clinical::Appointment,
-                "Appointment Reschedule",
-                "/appointment-reschedule",
+                Some("/appointment"),
             ),
             (
                 "INPATIENT",
                 Clinical::Encounter,
-                "Inpatient Admission",
-                "/encounter",
+                Shape::ClinicalOnly,
+                "encounter",
+                "Encounter",
+                None,
             ),
             (
                 "CANCELLED",
                 Clinical::Appointment,
-                "Appointment Cancellation",
-                "/appointment-cancellation",
+                Shape::WithConsultant,
+                "appointment",
+                "Appointment",
+                None,
             ),
             (
-                "PREREAD",
+                "TOCOMEIN",
                 Clinical::Encounter,
-                "Pre-admission Notification",
-                "/preadmission",
+                Shape::ClinicalOnly,
+                "encounter",
+                "Encounter",
+                None,
+            ),
+            (
+                "PREOP-VIS",
+                Clinical::Encounter,
+                Shape::Standard,
+                "PREOP-VIS",
+                "Outpatient Visit",
+                Some("/outpatient"),
+            ),
+            (
+                "DISCHARGE",
+                Clinical::Encounter,
+                Shape::ClinicalOnly,
+                "encounter",
+                "Encounter",
+                None,
+            ),
+            (
+                "PREOP-AR",
+                Clinical::Appointment,
+                Shape::Standard,
+                "PREOP-AR",
+                "Appointment Reschedule",
+                Some("/appointment-reschedule"),
             ),
         ];
 
         assert_eq!(expected.len(), MESSAGE_TYPES.len());
-        for (code, clinical, display, suffix) in expected {
+        for (code, clinical, shape, event_code, display, suffix) in expected {
             let found =
                 resolve(Some(code), "PromsEventRequest").unwrap_or_else(|e| panic!("{code}: {e}"));
 
             assert_eq!(found.code, code);
             assert_eq!(found.clinical, clinical, "{code}");
+            assert_eq!(found.shape, shape, "{code}");
+            assert_eq!(found.event_code, event_code, "{code}");
             assert_eq!(found.event_display, display, "{code}");
             assert_eq!(found.definition_suffix, suffix, "{code}");
         }
     }
 
     #[test]
-    fn the_legacy_bare_codes_route_to_the_original_scenarios() {
-        // §2.4.1 and §10.2 — upstream #370 kept `SURGERY` and `PREOP` "as a
-        // legacy fallback", NOT as aliases of the new scenarios.
-        assert_eq!(resolve(Some("SURGERY"), "").unwrap().code, "SURGERY-PROC");
+    fn the_retired_codes_no_longer_route() {
+        // §10.7 — three placeholders, and the earlier name for `TOCOMEIN`. Upstream
+        // dropped them, and a message carrying one fails rather than being
+        // filed as something it may not be.
+        for code in ["SURGERY-PROC", "SURGERY-PERF", "SURGERY-DN", "PREREAD"] {
+            assert!(resolve(Some(code), "PromsEventRequest").is_err(), "{code}");
+        }
+    }
+
+    #[test]
+    fn the_legacy_bare_preop_routes_to_the_original_scenario() {
+        // §2.4.1 — a legacy fallback, NOT an alias of the newer scenarios.
         assert_eq!(resolve(Some("PREOP"), "").unwrap().code, "PREOP-AS");
         assert_eq!(
-            resolve(Some("surgery"), "").unwrap().name,
-            "PROCEDURE_PERFORMED"
+            resolve(Some("preop"), "").unwrap().name,
+            "APPOINTMENT_SCHEDULED"
         );
     }
 
     #[test]
-    fn the_appointment_types_differ_only_in_status_and_coding() {
-        // §2.4 — "they differ in status and coding, not structure".
-        let scheduled = resolve(Some("PREOP-AS"), "").unwrap();
-        let cancelled = resolve(Some("CANCELLED"), "").unwrap();
-        let rescheduled = resolve(Some("PREOP-AR"), "").unwrap();
+    fn the_appointment_types_differ_in_status() {
+        // §2.4.
+        let status = |code| resolve(Some(code), "").unwrap().appointment_status;
 
-        assert_eq!(scheduled.clinical, cancelled.clinical);
-        assert_eq!(scheduled.clinical, rescheduled.clinical);
-        assert_eq!(scheduled.appointment_status, Some("booked"));
-        assert_eq!(rescheduled.appointment_status, Some("booked"));
-        assert_eq!(cancelled.appointment_status, Some("cancelled"));
-        assert_ne!(scheduled.event_display, cancelled.event_display);
+        assert_eq!(status("PREOP-AS"), Some("booked"));
+        assert_eq!(status("PREOP-AR"), Some("booked"));
+        assert_eq!(status("CANCELLED"), Some("cancelled"));
     }
 
     #[test]
-    fn the_encounter_types_differ_only_in_coding() {
-        let inpatient = resolve(Some("INPATIENT"), "").unwrap();
-        let preread = resolve(Some("PREREAD"), "").unwrap();
-
-        assert_eq!(inpatient.clinical, preread.clinical);
-        assert_ne!(inpatient.event_display, preread.event_display);
-        assert_ne!(inpatient.definition_suffix, preread.definition_suffix);
-    }
-
-    #[test]
-    fn only_the_referral_carries_a_practitioner_role() {
-        // §3 — every other bundle goes straight from its clinical resource
-        // to the common tail.
-        let with_role: Vec<&str> = MESSAGE_TYPES
-            .iter()
-            .filter(|t| t.has_practitioner_role)
-            .map(|t| t.code)
-            .collect();
-
-        assert_eq!(with_role, vec!["REFERRAL"]);
+    fn only_the_preop_placeholders_keep_the_older_shape_and_a_definition() {
+        // §3 and §6.2 — the IG has no MessageDefinition, and its event codes
+        // are lowercase.
+        for message_type in &MESSAGE_TYPES {
+            let placeholder = message_type.code.starts_with("PREOP");
+            assert_eq!(
+                message_type.shape.is_ig(),
+                !placeholder,
+                "{}",
+                message_type.code
+            );
+            assert_eq!(
+                message_type.definition_suffix.is_some(),
+                placeholder,
+                "{}",
+                message_type.code
+            );
+        }
     }
 
     #[test]
@@ -424,11 +450,11 @@ mod tests {
         let rendered = error.to_string();
         assert!(!rendered.contains("UNKNOWN_TYPE"), "{rendered}");
         assert!(rendered.contains("not one of ours"), "{rendered}");
-        // §2.4.3 — the sorted key list, bare legacy codes included.
+        // §2.4.3 — the sorted key list, the bare legacy code included.
         assert!(
             rendered.ends_with(
-                "CANCELLED, INPATIENT, PREOP, PREOP-AR, PREOP-AS, PREOP-VIS, PREREAD, \
-                 REFERRAL, SURGERY, SURGERY-DN, SURGERY-PERF, SURGERY-PROC"
+                "CANCELLED, DISCHARGE, INPATIENT, PREOP, PREOP-AR, PREOP-AS, PREOP-VIS, \
+                 REFERRAL, SURGERY, TOCOMEIN"
             ),
             "{rendered}"
         );
@@ -437,7 +463,7 @@ mod tests {
     #[test]
     fn the_root_tag_is_a_fallback_that_never_resolves_in_practice() {
         // §2.1.1 — the code does consult it, and no real root is one of
-        // the six codes, so it always falls through to §2.3's failure.
+        // the codes, so it always falls through to §2.3's failure.
         assert!(resolve(None, "PromsEventRequest").is_err());
         assert!(resolve(None, "WpasMessage").is_err());
 
@@ -456,10 +482,10 @@ mod tests {
     }
 
     #[test]
-    fn no_two_types_share_an_event_code() {
-        // §2.4.2 — since #370 every type has a code of its own, so the
-        // collision §9.8 recorded cannot recur for canonical codes. An alias
-        // must not shadow a canonical code either.
+    fn no_two_types_share_a_routing_code() {
+        // §2.4.2 — every type has a code of its own, so the collision §9.8
+        // recorded cannot recur for canonical codes. An alias must not shadow
+        // a canonical code either.
         for (alias, canonical) in LEGACY_ALIASES {
             assert!(MESSAGE_TYPES.iter().all(|t| t.code != alias), "{alias}");
             assert!(
@@ -485,7 +511,9 @@ mod tests {
 
         for message_type in &MESSAGE_TYPES {
             assert!(
-                message_type.definition_suffix.starts_with('/'),
+                message_type
+                    .definition_suffix
+                    .is_none_or(|suffix| suffix.starts_with('/')),
                 "{} would concatenate badly",
                 message_type.code
             );

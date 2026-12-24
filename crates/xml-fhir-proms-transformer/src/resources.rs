@@ -15,15 +15,20 @@
 //!
 //! §6.0.1. An absent or unparseable source leaves its element unset. The
 //! exceptions are all §9's findings rather than choices made here:
-//! §5.2.2's id-derived endpoint, §6.6's `end` equal to `start`, and the
-//! fixed statuses of §9.5.
+//! §5.2.2's id-derived endpoint, §6.6's thirty-minute `end`, and the fixed
+//! statuses of §9.5.
+//!
+//! # And an element the IG requires is never left out
+//!
+//! Promptly refuses a bundle that lacks one, so the transform fails with a
+//! [`ClinicalError`] that names the WPAS field (§6.0.3).
 
 use serde_json::{Map, Value, json};
 
 use crate::bundle::{Identities, Slot};
 use crate::fhir;
-use crate::mapping::{join_display, to_fhir_date, to_fhir_datetime};
-use crate::message_type::{Clinical, MessageType};
+use crate::mapping::{join_display, to_fhir_date, to_fhir_datetime, to_fhir_period};
+use crate::message_type::{Clinical, MessageType, Shape};
 use crate::parse::PromsMessage;
 use crate::reference_data::{ReferenceDataResolver, dha_code_name, nhs_certification_display};
 use crate::source_system::{SourceSystem, endpoint_for, lookup, pas_identifier_system};
@@ -170,7 +175,8 @@ pub fn message_header(
     }
 
     // The Referral's practitioners follow the ServiceRequest (upstream `#435`).
-    let is_referral = message_type.has_practitioner_role;
+    let is_referral = message_type.shape == Shape::Referral;
+    let uses_ig = message_type.shape.is_ig();
     let mut linked: Vec<(Slot, &str)> =
         vec![(Slot::Clinical, message_type.clinical.resource_type())];
     if is_referral {
@@ -191,11 +197,11 @@ pub fn message_header(
         "id".to_string(),
         json!(identities.get(Slot::MessageHeader).unwrap_or_default()),
     );
-    // A Referral claims the WPAS IG's profile and event system, and its event
-    // codes are lowercase; every other bundle is unchanged (upstream `#435`).
+    // An IG bundle claims the IG's profile and event system, and its event
+    // codes are lowercase (upstream `#435`; §10.7).
     header.insert(
         "meta".to_string(),
-        profile_meta(if is_referral {
+        profile_meta(if uses_ig {
             fhir::WPAS_IG_MESSAGE_HEADER_PROFILE
         } else {
             fhir::MESSAGE_HEADER_PROFILE
@@ -204,16 +210,16 @@ pub fn message_header(
     header.insert(
         "eventCoding".to_string(),
         json!({
-            "system": if is_referral {
+            "system": if uses_ig {
                 fhir::WPAS_IG_EVENT_SYSTEM
             } else {
                 crate::message_type::EVENT_SYSTEM
             },
-            // Upstream #346: the raw routing field, aliases included, so a
-            // legacy bare `SURGERY` stays `SURGERY` rather than becoming
-            // the canonical `SURGERY-PROC` (§10.2). A Referral's is the
-            // canonical code, lowercased.
-            "code": if is_referral {
+            // An IG bundle's is the IG's own code, whichever field routed it.
+            // Otherwise (upstream #346) the raw routing field, aliases
+            // included, so a legacy bare `PREOP` stays `PREOP` rather than
+            // becoming the canonical `PREOP-AS` (§10.2).
+            "code": if uses_ig {
                 message_type.event_code.to_ascii_lowercase()
             } else {
                 message
@@ -236,14 +242,10 @@ pub fn message_header(
         }]),
     );
     // The WPAS IG has no MessageDefinition.
-    if !is_referral {
+    if let Some(suffix) = message_type.definition_suffix {
         header.insert(
             "definition".to_string(),
-            json!(format!(
-                "{}{}",
-                crate::message_type::DEFINITION_BASE,
-                message_type.definition_suffix
-            )),
+            json!(format!("{}{suffix}", crate::message_type::DEFINITION_BASE)),
         );
     }
 
@@ -278,7 +280,7 @@ pub fn patient(
     message: &PromsMessage,
     identities: &Identities,
     resolver: &dyn ReferenceDataResolver,
-    is_referral: bool,
+    uses_ig: bool,
 ) -> Value {
     let system_id = system_id_of(message);
 
@@ -291,7 +293,7 @@ pub fn patient(
 
         // The WPAS IG Patient profile omits the verification status
         // (upstream `#440`, story 621936); every other bundle keeps it.
-        if !is_referral
+        if !uses_ig
             && let Some(certification) = message.get(&["NHS_CERTIFICATION", "nhsCertification"])
         {
             let mut coding = Map::new();
@@ -335,7 +337,7 @@ pub fn patient(
     );
     patient.insert(
         "meta".to_string(),
-        profile_meta(if is_referral {
+        profile_meta(if uses_ig {
             fhir::WPAS_IG_PATIENT_PROFILE
         } else {
             fhir::PATIENT_PROFILE
@@ -584,6 +586,36 @@ fn communication(message: &PromsMessage) -> Option<Value> {
     Some(json!([{ "language": { "coding": [Value::Object(coding)] } }]))
 }
 
+/// The identifier of the referral: the WPAS pathway (§6.4; confirmed by
+/// Promptly, 17 and 22 December 2026).
+///
+/// Every later event points back at the referral through the same value, so
+/// the `ServiceRequest` and [`based_on`] must both read it here.
+fn referral_identifier(message: &PromsMessage) -> Option<Value> {
+    message
+        .get(&["pathway", "unique_code", "uniqueCode", "UNIQUE_ID"])
+        .map(|pathway| {
+            json!({
+                "system": fhir::WPAS_IG_SERVICE_REQUEST_IDENTIFIER_SYSTEM,
+                "value": pathway,
+            })
+        })
+}
+
+/// An event's `basedOn` (§6.4.1): the referral, as a **logical** reference by
+/// identifier, because the `ServiceRequest` is not in this bundle. Absent when
+/// the message names no pathway; the IG does not require it.
+fn based_on(message: &PromsMessage) -> Option<Value> {
+    referral_identifier(message).map(|identifier| json!([{ "identifier": identifier }]))
+}
+
+/// An event's own `identifier`: `activityNotekey` under `system`.
+fn activity_identifier(message: &PromsMessage, system: &str) -> Option<Value> {
+    message
+        .get(&["activityNotekey", "activity_note_key"])
+        .map(|key| json!([{ "system": system, "value": key }]))
+}
+
 /// §6.4's `ServiceRequest`: the clinical resource of a Referral bundle.
 ///
 /// `present` lists the slots actually filled, so a `requester` or `performer`
@@ -617,16 +649,11 @@ pub fn service_request(message: &PromsMessage, identities: &Identities, present:
         reference(identities, Slot::Patient, "Patient"),
     );
 
-    // §9.5 — no source field was specified; `pathway` is the best available.
-    if let Some(identifier) = message.get(&["pathway", "unique_code", "uniqueCode", "UNIQUE_ID"]) {
-        request.insert(
-            "identifier".to_string(),
-            json!([{
-                "system": fhir::WPAS_IG_SERVICE_REQUEST_IDENTIFIER_SYSTEM,
-                "value": identifier,
-            }]),
-        );
-    }
+    put(
+        &mut request,
+        "identifier",
+        referral_identifier(message).map(|identifier| json!([identifier])),
+    );
 
     if let Some(pathway) = message.get(&["eventPathway", "event_pathway"]) {
         request.insert(
@@ -665,17 +692,36 @@ pub fn service_request(message: &PromsMessage, identities: &Identities, present:
     Value::Object(request)
 }
 
-/// §6.5's `Procedure`: the clinical resource of the surgery and pre-op
-/// bundles. `status` is the fixed `completed` of §9.5.
-#[must_use]
-pub fn procedure(message: &PromsMessage, identities: &Identities) -> Value {
+/// §6.5's `Procedure`: the clinical resource of the `SURGERY` bundle.
+/// `status` is the fixed `completed` of §9.5: WPAS sends the event only once
+/// the surgery has taken place.
+///
+/// There is no `performedDateTime` (§6.5.1): `appointmentDate` is not the date
+/// of the surgery, and WPAS does not send that yet.
+///
+/// # Errors
+///
+/// [`ClinicalError::NoActivityNotekey`]: the IG requires the identifier.
+pub fn procedure(
+    message: &PromsMessage,
+    identities: &Identities,
+    present: &[Slot],
+) -> Result<Value, ClinicalError> {
+    let identifier = activity_identifier(message, fhir::WPAS_IG_PROCEDURE_IDENTIFIER_SYSTEM)
+        .ok_or(ClinicalError::NoActivityNotekey("Procedure"))?;
+
     let mut procedure = Map::new();
     procedure.insert("resourceType".to_string(), json!("Procedure"));
     procedure.insert(
         "id".to_string(),
         json!(identities.get(Slot::Clinical).unwrap_or_default()),
     );
-    procedure.insert("meta".to_string(), profile_meta(fhir::PROCEDURE_PROFILE));
+    procedure.insert(
+        "meta".to_string(),
+        profile_meta(fhir::WPAS_IG_PROCEDURE_PROFILE),
+    );
+    procedure.insert("identifier".to_string(), identifier);
+    put(&mut procedure, "basedOn", based_on(message));
     // §9.5 — the spreadsheet says `Yes`, which is not a FHIR EventStatus.
     procedure.insert("status".to_string(), json!(fhir::PROCEDURE_STATUS));
     put(
@@ -687,26 +733,25 @@ pub fn procedure(message: &PromsMessage, identities: &Identities) -> Value {
     if let Some(pathway) = message.get(&["eventPathway", "event_pathway"]) {
         procedure.insert(
             "code".to_string(),
-            json!({ "coding": [{ "code": pathway, "display": "Procedure performed" }] }),
+            json!({ "coding": [{
+                "system": fhir::WPAS_IG_PATHWAY_SYSTEM,
+                "code": pathway,
+            }] }),
         );
     }
 
-    put(
-        &mut procedure,
-        "performedDateTime",
-        // §6.6.2 — the procedure happened whether or not its time is legible.
-        appointment_datetime(message)
-            .unwrap_or_else(|UnreadableAppointment| {
-                warn_unreadable("appointmentDate, appointmentTime");
-                None
-            })
-            .map(|d| json!(d)),
-    );
+    if present.contains(&Slot::Consultant) {
+        procedure.insert(
+            "performer".to_string(),
+            json!([{ "actor": reference(identities, Slot::Consultant, "Practitioner") }]),
+        );
+    }
 
-    Value::Object(procedure)
+    Ok(Value::Object(procedure))
 }
 
-/// §6.6's `Appointment.participant[0].status` for the patient.
+/// §6.6's `Appointment.participant[0].status` for the patient, in a bundle
+/// that is not an IG one.
 ///
 /// The one confirmed business rule in the mapping (upstream
 /// `_patient_participant_status`, #346): `CONFIRM_APPT` `Y` is `accepted`,
@@ -729,35 +774,40 @@ fn patient_participant_status(message: &PromsMessage) -> &'static str {
 ///
 /// # Errors
 ///
-/// [`UnreadableAppointment`] for a `booked` one whose supplied date or time
-/// cannot be read (§6.6.1).
+/// [`ClinicalError`]: for an IG bundle, no `activityNotekey` or no usable
+/// start (§6.6.2); for any other, a supplied date or time that cannot be read
+/// (§6.6.1).
 pub fn appointment(
     message: &PromsMessage,
     message_type: &MessageType,
     identities: &Identities,
     present: &[Slot],
-) -> Result<Value, UnreadableAppointment> {
-    let status = message_type.appointment_status.unwrap_or(BOOKED);
-    let start = match appointment_datetime(message) {
-        Ok(start) => start,
-        // §6.6.1 — a booking nobody can place is not sent as a booking.
-        Err(unreadable) if status == BOOKED => return Err(unreadable),
-        Err(UnreadableAppointment) => {
-            warn_unreadable("appointmentDate, appointmentTime"); // §6.6.2
-            None
-        }
-    };
+) -> Result<Value, ClinicalError> {
+    let uses_ig = message_type.shape.is_ig();
+    let identifier = activity_identifier(message, fhir::APPOINTMENT_IDENTIFIER_SYSTEM);
+    if uses_ig && identifier.is_none() {
+        return Err(ClinicalError::NoActivityNotekey("Appointment"));
+    }
+    let period = appointment_period(message, uses_ig)?;
 
     let mut participants = vec![json!({
         "actor": reference(identities, Slot::Patient, "Patient"),
-        "status": patient_participant_status(message),
+        "status": if uses_ig {
+            // The IG's mapping fixes it; `CONFIRM_APPT` is not consulted.
+            fhir::APPOINTMENT_PARTICIPANT_STATUS
+        } else {
+            patient_participant_status(message)
+        },
     })];
 
-    if present.contains(&Slot::Practitioner) {
-        participants.push(json!({
-            "actor": reference(identities, Slot::Practitioner, "Practitioner"),
-            "status": fhir::APPOINTMENT_PARTICIPANT_STATUS,
-        }));
+    // The consultant, in whichever slot this shape keeps them.
+    for slot in [Slot::Consultant, Slot::Practitioner] {
+        if present.contains(&slot) {
+            participants.push(json!({
+                "actor": reference(identities, slot, "Practitioner"),
+                "status": fhir::APPOINTMENT_PARTICIPANT_STATUS,
+            }));
+        }
     }
 
     let mut appointment = Map::new();
@@ -766,15 +816,30 @@ pub fn appointment(
         "id".to_string(),
         json!(identities.get(Slot::Clinical).unwrap_or_default()),
     );
-    appointment.insert("meta".to_string(), profile_meta(fhir::APPOINTMENT_PROFILE));
-    appointment.insert("status".to_string(), json!(status));
+    appointment.insert(
+        "meta".to_string(),
+        profile_meta(if uses_ig {
+            fhir::WPAS_IG_APPOINTMENT_PROFILE
+        } else {
+            fhir::APPOINTMENT_PROFILE
+        }),
+    );
+    appointment.insert(
+        "status".to_string(),
+        json!(message_type.appointment_status.unwrap_or("booked")),
+    );
     appointment.insert("participant".to_string(), json!(participants));
+    put(&mut appointment, "identifier", identifier);
 
-    // Upstream #346: `activityNotekey` identifies the appointment.
-    if let Some(key) = message.get(&["activityNotekey", "activity_note_key"]) {
+    if uses_ig {
+        put(&mut appointment, "basedOn", based_on(message));
         appointment.insert(
-            "identifier".to_string(),
-            json!([{ "system": fhir::APPOINTMENT_IDENTIFIER_SYSTEM, "value": key }]),
+            "appointmentType".to_string(),
+            json!({ "coding": [{
+                "system": fhir::APPOINTMENT_TYPE_SYSTEM,
+                "code": fhir::APPOINTMENT_TYPE_CODE,
+                "display": fhir::APPOINTMENT_TYPE_DISPLAY,
+            }] }),
         );
     }
 
@@ -787,11 +852,9 @@ pub fn appointment(
         );
     }
 
-    // §6.6 and §9.5 — WPAS supplies no duration, so `end` equals `start`.
-    // A zero-length appointment is what a downstream calendar receives.
-    if let Some(start) = start {
+    if let Some((start, end)) = period {
         appointment.insert("start".to_string(), json!(start));
-        appointment.insert("end".to_string(), json!(start));
+        appointment.insert("end".to_string(), json!(end));
     }
 
     Ok(Value::Object(appointment))
@@ -800,12 +863,21 @@ pub fn appointment(
 /// §6.7's `Encounter`: the class and status come from
 /// [`fhir::ENCOUNTER_CLASSES`] by message type name, falling back to the
 /// `AMB` default for a type the table does not name.
-#[must_use]
+///
+/// # Errors
+///
+/// [`ClinicalError::NoActivityNotekey`] for an IG bundle: the IG requires the
+/// identifier.
 pub fn encounter(
     message: &PromsMessage,
     message_type: &MessageType,
     identities: &Identities,
-) -> Value {
+) -> Result<Value, ClinicalError> {
+    let uses_ig = message_type.shape.is_ig();
+    let identifier = activity_identifier(message, fhir::ENCOUNTER_IDENTIFIER_SYSTEM);
+    if uses_ig && identifier.is_none() {
+        return Err(ClinicalError::NoActivityNotekey("Encounter"));
+    }
     let (code, display, status) = fhir::ENCOUNTER_CLASSES
         .iter()
         .find(|(name, ..)| *name == message_type.name)
@@ -820,7 +892,14 @@ pub fn encounter(
         "id".to_string(),
         json!(identities.get(Slot::Clinical).unwrap_or_default()),
     );
-    encounter.insert("meta".to_string(), profile_meta(fhir::ENCOUNTER_PROFILE));
+    encounter.insert(
+        "meta".to_string(),
+        profile_meta(if uses_ig {
+            fhir::WPAS_IG_ENCOUNTER_PROFILE
+        } else {
+            fhir::ENCOUNTER_PROFILE
+        }),
+    );
     encounter.insert("status".to_string(), json!(status));
     encounter.insert(
         "class".to_string(),
@@ -832,15 +911,12 @@ pub fn encounter(
         reference(identities, Slot::Patient, "Patient"),
     );
 
-    // Upstream #346: `activityNotekey` identifies the encounter.
-    if let Some(key) = message.get(&["activityNotekey", "activity_note_key"]) {
-        encounter.insert(
-            "identifier".to_string(),
-            json!([{ "system": fhir::ENCOUNTER_IDENTIFIER_SYSTEM, "value": key }]),
-        );
+    put(&mut encounter, "identifier", identifier);
+    if uses_ig {
+        put(&mut encounter, "basedOn", based_on(message));
     }
 
-    Value::Object(encounter)
+    Ok(Value::Object(encounter))
 }
 
 /// §6.8's `PractitionerRole`: the consultant's, in a Referral bundle only.
@@ -912,25 +988,14 @@ pub fn consultant_role(message: &PromsMessage, identities: &Identities, present:
     Value::Object(role)
 }
 
-/// A Referral's `Practitioner`: an optional identifier under the board's own
-/// system, and a free-text name. `None` when there is neither (§6.9.1).
-///
-/// The identifier needs a **known board**: there is no valid system for an
-/// unknown one, so it is omitted rather than filed under a guess. WPAS sends
-/// no GMC or GMP numbers, so the referrer's code goes under the board's own
-/// `wpas-referrer-code` (DHCW's decision, upstream `#435`).
-fn referral_practitioner(
-    message: &PromsMessage,
+/// An IG `Practitioner`: an optional identifier and a free-text name. `None`
+/// when there is neither (§6.9.1).
+fn ig_practitioner(
     identities: &Identities,
     slot: Slot,
-    code: Option<&str>,
+    identifier: Option<(&str, &str)>,
     name: Option<&str>,
-    system_of: fn(&SourceSystem) -> &'static str,
 ) -> Option<Value> {
-    let board = board_of(message);
-    let identifier = code
-        .zip(board)
-        .map(|(code, board)| json!([{ "system": system_of(&board), "value": code }]));
     if identifier.is_none() && name.is_none() {
         return None;
     }
@@ -945,7 +1010,11 @@ fn referral_practitioner(
         "meta".to_string(),
         profile_meta(fhir::WPAS_IG_PRACTITIONER_PROFILE),
     );
-    put(&mut practitioner, "identifier", identifier);
+    put(
+        &mut practitioner,
+        "identifier",
+        identifier.map(|(system, value)| json!([{ "system": system, "value": value }])),
+    );
     put(
         &mut practitioner,
         "name",
@@ -954,35 +1023,61 @@ fn referral_practitioner(
     Some(Value::Object(practitioner))
 }
 
+/// Whether a referrer code is a GP national code: `G` and seven digits, such as
+/// `G3518931`, case-sensitive as issued (§6.9.3).
+///
+/// ASCII digits. The Python's `\d` also takes any other script's, which no
+/// issued code has.
+fn is_gp_national_code(code: &str) -> bool {
+    code.strip_prefix('G').is_some_and(|digits| {
+        digits.len() == 7 && digits.bytes().all(|digit| digit.is_ascii_digit())
+    })
+}
+
 /// §6.9's referring GP, for a Referral bundle (`referrer_code`,
 /// `referrer_name`).
+///
+/// §6.9.3: a GP national code goes under the national GMP system, which needs
+/// no board. Any other code goes under the sending board's own system, so with
+/// an unknown board it is left out rather than filed under a guess.
 #[must_use]
 pub fn referrer(message: &PromsMessage, identities: &Identities) -> Option<Value> {
-    referral_practitioner(
-        message,
+    let identifier = message
+        .get(&["referrer_code", "referrerCode"])
+        .and_then(|code| {
+            if is_gp_national_code(code) {
+                Some((fhir::GMP_NUMBER_SYSTEM, code))
+            } else {
+                board_of(message).map(|board| (board.referrer_code_system, code))
+            }
+        });
+    ig_practitioner(
         identities,
         Slot::Referrer,
-        message.get(&["referrer_code", "referrerCode"]),
+        identifier,
         message.get(&["referrer_name", "referrerName"]),
-        |board| board.referrer_code_system,
     )
 }
 
-/// §6.9's consultant, for a Referral bundle (`consultant_code`,
-/// `clinicianName`).
+/// §6.9's consultant, for an IG bundle (`consultant_code`, `clinicianName`).
+///
+/// The code goes under the board's own system, so an unknown board leaves the
+/// identifier out.
 #[must_use]
 pub fn consultant(message: &PromsMessage, identities: &Identities) -> Option<Value> {
-    referral_practitioner(
-        message,
+    let identifier = message
+        .get(&["consultant_code", "consultantCode"])
+        .zip(board_of(message))
+        .map(|(code, board)| (board.consultant_code_system, code));
+    ig_practitioner(
         identities,
         Slot::Consultant,
-        message.get(&["consultant_code", "consultantCode"]),
+        identifier,
         message.get(&["clinicianName", "clinician_name", "CONS_NAME"]),
-        |board| board.consultant_code_system,
     )
 }
 
-/// §6.9's `Practitioner` for every bundle but a Referral.
+/// §6.9's `Practitioner` for a bundle that is not an IG one.
 ///
 /// `None` when there is neither an identifier nor a name (§6.9.1). The
 /// identifier is `consultant_code` under the WPAS practitioner system; the
@@ -1029,7 +1124,7 @@ pub fn practitioner(message: &PromsMessage, identities: &Identities) -> Option<V
 pub fn organization(
     message: &PromsMessage,
     identities: &Identities,
-    is_referral: bool,
+    uses_ig: bool,
 ) -> Option<Value> {
     let ods_code = board_of(message)
         .map(|board| board.ods_code.to_string())
@@ -1047,7 +1142,7 @@ pub fn organization(
     );
     organization.insert(
         "meta".to_string(),
-        profile_meta(if is_referral {
+        profile_meta(if uses_ig {
             fhir::WPAS_IG_ORGANIZATION_PROFILE
         } else {
             fhir::ORGANIZATION_PROFILE
@@ -1119,36 +1214,57 @@ fn system_id_of(message: &PromsMessage) -> String {
         .to_string()
 }
 
-/// The `Appointment.status` that claims a time (§6.6.1).
-const BOOKED: &str = "booked";
-
-/// A supplied `appointmentDate` or `appointmentTime` that cannot be read
-/// (§6.6.1). Names the fields and holds no value (`spec/index.md` §0.8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "the appointment is booked but its time cannot be read: \
-     appointmentDate and appointmentTime are not a date and time"
-)]
-pub struct UnreadableAppointment;
-
-/// `appointmentDate` and `appointmentTime`, concatenated (§6.5, §6.6).
+/// Why a clinical resource could not be built (§6.0.3, §6.6.1).
 ///
-/// `Ok(None)` when neither was supplied, which is not the same as supplied and
-/// unreadable: §6.6.1 turns on the difference.
-fn appointment_datetime(message: &PromsMessage) -> Result<Option<String>, UnreadableAppointment> {
-    let date = message.get_or_empty(&["appointmentDate", "appointment_date"]);
-    let at = message.get_or_empty(&["appointmentTime", "appointment_time"]);
+/// Names the WPAS fields and holds no value (`spec/index.md` §0.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ClinicalError {
+    /// The IG requires the resource's `identifier`, which this field supplies.
+    #[error("the message has no activityNotekey, which {0}.identifier requires")]
+    NoActivityNotekey(&'static str),
+    /// The IG requires `Appointment.start` (§6.6.2).
+    #[error(
+        "the message has no usable appointment time, which Appointment.start requires: \
+         appointmentDate and appointmentTime must be a date and a time"
+    )]
+    NoAppointmentStart,
+    /// A booked appointment's supplied time cannot be read (§6.6.1).
+    #[error(
+        "the appointment is booked but its time cannot be read: \
+         appointmentDate and appointmentTime are not a date and time"
+    )]
+    UnreadableAppointment,
+}
 
-    let combined = format!("{date} {at}");
-    let combined = combined.trim();
+/// `Appointment.start` and `end`, from `appointmentDate` and `appointmentTime`
+/// (§6.6).
+///
+/// An IG bundle needs both fields: a date with no time would become an
+/// appointment at midnight. Any other bundle is `Ok(None)` when neither was
+/// supplied, which is not the same as supplied and unreadable: §6.6.1 turns on
+/// the difference.
+fn appointment_period(
+    message: &PromsMessage,
+    uses_ig: bool,
+) -> Result<Option<(String, String)>, ClinicalError> {
+    let date = message.get(&["appointmentDate", "appointment_date"]);
+    let at = message.get(&["appointmentTime", "appointment_time"]);
 
-    if combined.is_empty() {
-        return Ok(None);
-    }
+    let (combined, unusable) = match (date, at) {
+        (Some(date), Some(at)) if uses_ig => {
+            (format!("{date} {at}"), ClinicalError::NoAppointmentStart)
+        }
+        _ if uses_ig => return Err(ClinicalError::NoAppointmentStart),
+        (None, None) => return Ok(None),
+        _ => (
+            format!("{} {}", date.unwrap_or_default(), at.unwrap_or_default()),
+            ClinicalError::UnreadableAppointment,
+        ),
+    };
 
-    to_fhir_datetime(combined)
+    to_fhir_period(&combined, fhir::APPOINTMENT_LENGTH)
         .map(Some)
-        .ok_or(UnreadableAppointment)
+        .ok_or(unusable)
 }
 
 /// The clinical resource for a bundle (§2.2): dispatches on
@@ -1156,17 +1272,18 @@ fn appointment_datetime(message: &PromsMessage) -> Result<Option<String>, Unread
 ///
 /// # Errors
 ///
-/// As [`appointment`]; the other three cannot fail.
+/// As [`procedure`], [`appointment`] and [`encounter`]; a `ServiceRequest`
+/// cannot fail.
 pub fn clinical(
     message: &PromsMessage,
     message_type: &MessageType,
     identities: &Identities,
     present: &[Slot],
-) -> Result<Value, UnreadableAppointment> {
-    Ok(match message_type.clinical {
-        Clinical::ServiceRequest => service_request(message, identities, present),
-        Clinical::Procedure => procedure(message, identities),
-        Clinical::Appointment => appointment(message, message_type, identities, present)?,
+) -> Result<Value, ClinicalError> {
+    match message_type.clinical {
+        Clinical::ServiceRequest => Ok(service_request(message, identities, present)),
+        Clinical::Procedure => procedure(message, identities, present),
+        Clinical::Appointment => appointment(message, message_type, identities, present),
         Clinical::Encounter => encounter(message, message_type, identities),
-    })
+    }
 }

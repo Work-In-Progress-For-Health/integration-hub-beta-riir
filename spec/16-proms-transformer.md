@@ -47,23 +47,22 @@ code does consult it, and it is written down here so a reader of
 `resolve_message_type` does not conclude the specification is describing
 something else.
 
-§2.2 The ten message types and their bundle shapes. Upstream #370 split
-`SURGERY` and `PREOP` into suffixed placeholder codes (`PROMS Scenarios.xlsx`,
-"PROMS Message-TEMP" column); the bare codes survive as a **legacy
-fallback** routed to the original scenario (§10.2).
+§2.2 The message types and their bundle shapes. Every event WPAS is known to
+send follows the Promptly **WPAS Integration IG** (§10.7). The `PREOP-*` codes
+are placeholders until WPAS and Promptly agree real ones, and keep the older
+shape.
 
-| `eventCode` | Bundle | Clinical resource |
-| --- | --- | --- |
-| `REFERRAL` | Referral | `ServiceRequest` |
-| `SURGERY-PROC`, legacy `SURGERY` | Procedure | `Procedure` |
-| `SURGERY-PERF` | Surgery performed | `Procedure` |
-| `SURGERY-DN` | Discharge | `Encounter`, `finished` |
-| `PREOP-AS`, legacy `PREOP` | Appointment | `Appointment`, scheduled |
-| `PREOP-VIS` | Outpatient visit | `Encounter`, `finished` |
-| `PREOP-AR` | Appointment reschedule | `Appointment`, `booked` |
-| `INPATIENT` | Encounter | `Encounter` |
-| `CANCELLED` | Appointment cancellation | `Appointment`, `status = cancelled` |
-| `PREREAD` | Encounter, pre-admission | `Encounter`, pre-admission |
+| `eventCode` | Bundle | Clinical resource | IG |
+| --- | --- | --- | --- |
+| `REFERRAL` | Referral | `ServiceRequest` | yes |
+| `SURGERY` | Surgery performed | `Procedure` | yes |
+| `INPATIENT` | Admission | `Encounter`, `in-progress` | yes |
+| `TOCOMEIN` | Pre-admission | `Encounter`, `planned` | yes |
+| `DISCHARGE` | Discharge | `Encounter`, `finished` | yes |
+| `CANCELLED` | Appointment cancellation | `Appointment`, `cancelled` | yes |
+| `PREOP-AS`, legacy `PREOP` | Appointment | `Appointment`, `booked` | no |
+| `PREOP-AR` | Appointment reschedule | `Appointment`, `booked` | no |
+| `PREOP-VIS` | Outpatient visit | `Encounter`, `finished` | no |
 
 §2.3 An `eventCode` outside this set fails the transform, and the message is
 abandoned per [`09-transformers.md`](09-transformers.md) §1.6.
@@ -73,38 +72,32 @@ code was found, and lists what would have routed (§2.4.3). The Python also
 prints the code and the root tag; both are whatever the sender put there, and
 [`index.md`](index.md) §0.8 lets no field value reach a log. A **deviation**.
 
-§2.4 `CANCELLED` has the same shape as `PREOP` and `PREREAD` the same shape
-as `INPATIENT`; they differ in status and coding, not structure.
+§2.4 Types that share a clinical resource differ in its status and in the
+entries around it (§3).
 
 §2.4.1 **The routing table, in full.** `eventCode` selects exactly one type;
 `event_code` and `event_display` go to `MessageHeader.eventCoding`, and
-`definition` to `MessageHeader.definition`.
+`definition` to `MessageHeader.definition`. Several IG events share one IG
+event code: the resource's own status says which of them it was.
 
-| `eventCode` | Type | `eventCoding.code` | `eventCoding.display` | Clinical resource | `definition` suffix |
-| --- | --- | --- | --- | --- | --- |
-| `REFERRAL` | `REFERRAL` | `REFERRAL` | Patient Referral | `ServiceRequest` | `/referral` |
-| `SURGERY-PROC`, `SURGERY` | `PROCEDURE_PERFORMED` | `SURGERY-PROC` | Procedure Performed | `Procedure` | `/procedure` |
-| `SURGERY-PERF` | `SURGERY_PERFORMED` | `SURGERY-PERF` | Surgery Performed | `Procedure` | `/surgery` |
-| `SURGERY-DN` | `DISCHARGE` | `SURGERY-DN` | Discharge Notification | `Encounter` | `/discharge` |
-| `PREOP-AS`, `PREOP` | `APPOINTMENT_SCHEDULED` | `PREOP-AS` | Appointment Scheduled | `Appointment`, `booked` | `/appointment` |
-| `PREOP-VIS` | `OUTPATIENT_VISIT` | `PREOP-VIS` | Outpatient Visit | `Encounter` | `/outpatient` |
-| `PREOP-AR` | `APPOINTMENT_RESCHEDULE` | `PREOP-AR` | Appointment Reschedule | `Appointment`, `booked` | `/appointment-reschedule` |
-| `INPATIENT` | `INPATIENT_ADMISSION` | `INPATIENT` | Inpatient Admission | `Encounter` | `/encounter` |
-| `CANCELLED` | `APPOINTMENT_CANCELLED` | `CANCELLED` | Appointment Cancellation | `Appointment`, `cancelled` | `/appointment-cancellation` |
-| `PREREAD` | `PREADMISSION` | `PREREAD` | Pre-admission Notification | `Encounter` | `/preadmission` |
+| `eventCode` | Type | `eventCoding.code` | `eventCoding.display` | `definition` suffix |
+| --- | --- | --- | --- | --- |
+| `REFERRAL` | `REFERRAL` | `referral` | Patient Referral | none |
+| `SURGERY` | `SURGERY_PERFORMED` | `procedure` | Procedure | none |
+| `INPATIENT` | `INPATIENT_ADMISSION` | `encounter` | Encounter | none |
+| `TOCOMEIN` | `PREADMISSION` | `encounter` | Encounter | none |
+| `DISCHARGE` | `DISCHARGE` | `encounter` | Encounter | none |
+| `CANCELLED` | `APPOINTMENT_CANCELLED` | `appointment` | Appointment | none |
+| `PREOP-AS`, `PREOP` | `APPOINTMENT_SCHEDULED` | as sent | Appointment Scheduled | `/appointment` |
+| `PREOP-AR` | `APPOINTMENT_RESCHEDULE` | as sent | Appointment Reschedule | `/appointment-reschedule` |
+| `PREOP-VIS` | `OUTPATIENT_VISIT` | as sent | Outpatient Visit | `/outpatient` |
 
-§2.4.2 *Superseded by §10.2.* Three types — `SURGERY_PERFORMED`,
-`OUTPATIENT_VISIT` and `DISCHARGE` — were once defined and unreachable
-because they shared an `eventCode` with another type, and were not ported.
-Upstream #370 gave each its own code, so all three are now routed and
-ported, and §9.8's collision no longer exists for the suffixed codes. It
-remains true of the **legacy** bare `SURGERY` and `PREOP`, which still mean
-procedure-performed and appointment-scheduled.
+§2.4.2 The bare `PREOP` is a **legacy fallback** for `PREOP-AS`. It is the only
+one left: `SURGERY` is now WPAS's own code for surgery performed.
 
-§2.4.3 §2.3's failure message lists the routing table's keys, bare codes
-included, sorted: `CANCELLED`, `INPATIENT`, `PREOP`, `PREOP-AR`, `PREOP-AS`,
-`PREOP-VIS`, `PREREAD`, `REFERRAL`, `SURGERY`, `SURGERY-DN`, `SURGERY-PERF`,
-`SURGERY-PROC`.
+§2.4.3 §2.3's failure message lists the routing table's keys, the bare code
+included, sorted: `CANCELLED`, `DISCHARGE`, `INPATIENT`, `PREOP`, `PREOP-AR`,
+`PREOP-AS`, `PREOP-VIS`, `REFERRAL`, `SURGERY`, `TOCOMEIN`.
 
 ---
 
@@ -161,12 +154,11 @@ Entry order is **positional and normative** — Promptly reads by position.
 | Bundle | Entries, in order |
 | --- | --- |
 | Referral | `MessageHeader`, `Patient`, `ServiceRequest`, `Practitioner` (referrer), `PractitionerRole` (consultant), `Practitioner` (consultant), `Organization` (§10.6; no `Location`) |
-| Procedure | `MessageHeader`, `Patient`, `Procedure`, `Practitioner`, `Organization`, `Location` |
-| Appointment | `MessageHeader`, `Patient`, `Appointment`, `Practitioner`, `Organization`, `Location` |
-| Encounter | `MessageHeader`, `Patient`, `Encounter`, `Practitioner`, `Organization`, `Location` |
-| Appointment cancellation, reschedule | as Appointment |
-| Encounter pre-admission, outpatient visit, discharge | as Encounter |
-| Surgery performed | as Procedure |
+| Surgery performed | `MessageHeader`, `Patient`, `Procedure`, `Practitioner` (consultant) |
+| Admission, pre-admission, discharge | `MessageHeader`, `Patient`, `Encounter` |
+| Appointment cancellation | `MessageHeader`, `Patient`, `Appointment`, `Practitioner` (consultant) |
+| Appointment, reschedule (not IG) | `MessageHeader`, `Patient`, `Appointment`, `Practitioner`, `Organization`, `Location` |
+| Outpatient visit (not IG) | `MessageHeader`, `Patient`, `Encounter`, `Practitioner`, `Organization`, `Location` |
 
 §3.1 `MessageHeader` is always first. FHIR requires it of a `message`
 bundle.
@@ -257,7 +249,8 @@ registry has issued, so §9.2 stands in a reduced form (§10.4).
 Derived from the eleven mappers in `xml_fhir_proms_transformer/mappers/`.
 
 **Read §10.6 with this section.** It records the Referral rework of upstream
-`#435` and its follow-ups, which supersedes the Referral rows below.
+`#435` and its follow-ups, which supersedes the Referral rows below. §6.5 to
+§6.7 were rewritten for §10.7.
 
 §6.0 **Field lookup is by normalised key, then by alias order.** Two things
 happen, and conflating them leads to the wrong conclusion about what the
@@ -288,6 +281,13 @@ is the single exception in this document and it is flagged there.
 
 §6.0.2 A resource whose every source field is absent is **omitted from the
 bundle** rather than emitted empty (§3.2).
+
+§6.0.3 **An element the IG requires fails the transform when its source is
+missing.** Promptly refuses a bundle without it, so a bundle sent anyway would
+only fail later, further from the cause. The text names the resource and the
+WPAS field, and no value. The elements are the `identifier` of a `Procedure`,
+`Encounter` and `Appointment`, from `activityNotekey`, and `Appointment.start`
+(§6.6.2).
 
 ### §6.1 Dates and times
 
@@ -337,13 +337,14 @@ names and family. Two formats occur: `"ARDERN-JONES L"` (referrer) and
 | Target | Source | Rule |
 | --- | --- | --- |
 | `id` | — | UUID (§4.1) |
-| `meta.profile` | — | `…/wpas-messageheader`. Flagged incorrect by a reviewer; see §9.4 |
-| `eventCoding.code` | `eventCode`, `event_code`, `EVENT_CODE`, then the legacy `MESSAGE_TYPE`, `messageType`, `MSG_TYPE`, `msgType` | As sent, so a legacy bare `SURGERY` stays `SURGERY`; falls back to the routed type's own code (§10.2) |
+| `meta.profile` | — | The IG's `wpas-messageheader`. A bundle that is not an IG one keeps the older URL, which a reviewer flagged as incorrect; see §9.4 |
+| `eventCoding.system` | — | The IG's `wpas-event-codes`, or for a bundle that is not an IG one `https://fhir.promptly.health/wpas/CodeSystem/wpas-event-codes` |
+| `eventCoding.code` | `eventCode`, `event_code`, `EVENT_CODE`, then the legacy `MESSAGE_TYPE`, `messageType`, `MSG_TYPE`, `msgType` | An IG bundle: the lowercase code of §2.4.1, whichever field routed it. Otherwise as sent, so a legacy bare `PREOP` stays `PREOP`; falls back to the routed type's own code (§10.2) |
 | `eventCoding.display` | — | The message type's display |
 | `source` | `system_id`, `SYSTEM_ID`, `systemId`, then `hbCode`, `hb_code`, `HB_CODE` | §5.2.1–§5.2.2 |
 | `destination` | — | Fixed Promptly Collect name; the endpoint is the `PROMPTLY_DESTINATION_ENDPOINT` environment variable when set, otherwise the Promptly staging `$process-message` URL (§10.3) |
-| `definition` | — | The message type's definition, when it has one |
-| `sender` | — | Reference to the `Organization` entry; `display` is the health board name of §6.10 (omitted when unresolved) |
+| `definition` | — | The message type's definition, when it has one. The IG has no `MessageDefinition` |
+| `sender` | — | Reference to the `Organization` entry, so absent where §3 has none; `display` is the health board name of §6.10 (omitted when unresolved) |
 | `focus` | — | Ordered: `Patient` always, then `ServiceRequest`, `PractitionerRole`, `Procedure`, `Encounter`, `Appointment` as present |
 
 §6.2.1 `focus[0]` is always the patient, with `display` built from
@@ -403,26 +404,46 @@ now carries it.
 | `occurrenceDateTime` | `eventDate`, `event_date` | §6.1.2 |
 | `requester` | — | The `PractitionerRole` entry |
 
-### §6.5 `Procedure` (Surgery)
+§6.4.1 **Every later event points back at its referral.** `Procedure`,
+`Encounter` and `Appointment` of an IG bundle carry
+`basedOn[0].identifier`: the `ServiceRequest`'s own identifier system and the
+WPAS pathway value, read by the same lookup as the `identifier` row above so
+that the two always match. It is a *logical* reference, with no `reference`,
+because the `ServiceRequest` is not in the bundle. A message with no pathway is
+sent without `basedOn`, which the IG does not require (upstream #532).
+
+### §6.5 `Procedure` (`SURGERY`)
 
 | Target | Source | Rule |
 | --- | --- | --- |
-| `status` | — | `completed`. The spreadsheet says `Yes`, which is not a FHIR code — §9.5 |
+| `identifier` | `activityNotekey`, `activity_note_key` | System `…/id/wpas-procedure`. **Required** (§6.0.3) |
+| `basedOn` | the pathway | §6.4.1 |
+| `status` | — | `completed`: WPAS sends the event once the surgery has taken place. The spreadsheet says `Yes`, which is not a FHIR code — §9.5 |
 | `subject` | — | The `Patient` entry |
-| `code.coding.code` | `eventPathway`, `event_pathway` | `display = "Procedure performed"` |
-| `performedDateTime` | `appointmentDate` + `appointmentTime` | Concatenated, then §6.1.2 |
+| `code.coding` | `eventPathway`, `event_pathway` | System `…/CodeSystem/wpas-proms-pathway`, no display |
+| `performer.actor` | — | The consultant `Practitioner`, when present |
 
-### §6.6 `Appointment` (`PREOP-AS`, `PREOP-AR`, `CANCELLED`)
+§6.5.1 There is **no `performedDateTime`**. It used to be taken from
+`appointmentDate`, which is not the date of the surgery. WPAS has yet to add
+that date to the payload, and the IG does not require it.
 
-| Target | Source | Rule |
-| --- | --- | --- |
-| `identifier` | `activityNotekey`, `activity_note_key` | System `…/id/wpas-appointment` (upstream #346) |
-| `status` | — | From the message type; `booked` by default, `cancelled` for `CANCELLED` |
-| `participant[0]` | `CONFIRM_APPT`, `confirmAppt`, `confirm_appt` | The `Patient`; `Y` is `accepted`, `N` is `declined`, anything else (including absent) is `tentative` |
-| `participant[1]` | — | The `Practitioner`, when present |
-| `serviceType` | `main_specialty_name`, `mainSpecialtyName`, `specialty_name` | `display` only, no code |
-| `start` | `appointmentDate` + `appointmentTime` | §6.1.2 |
-| `end` | — | **Set equal to `start`** — WPAS supplies no duration; §9.5 |
+### §6.6 `Appointment` (`CANCELLED`, `PREOP-AS`, `PREOP-AR`)
+
+| Target | Source | `CANCELLED` (IG) | `PREOP-AS`, `PREOP-AR` |
+| --- | --- | --- | --- |
+| `identifier` | `activityNotekey`, `activity_note_key` | System `…/id/wpas-appointment`. **Required** (§6.0.3) | The same system; omitted when absent |
+| `basedOn` | the pathway | §6.4.1 | none |
+| `appointmentType` | — | `ROUTINE`, "Routine appointment - default if not valued", system `http://terminology.hl7.org/CodeSystem/v2-0276` | none |
+| `status` | — | `cancelled` | `booked` |
+| `participant[0]`, the `Patient` | `CONFIRM_APPT`, `confirmAppt`, `confirm_appt` | `accepted`; the field is not read | `Y` is `accepted`, `N` is `declined`, anything else (including absent) is `tentative` |
+| `participant[1]`, the consultant | — | `accepted`, when present | The same |
+| `serviceType` | `main_specialty_name`, `mainSpecialtyName`, `specialty_name` | `display` only, no code | The same |
+| `start` | `appointmentDate` and `appointmentTime` | §6.1.2. **Required** (§6.6.2) | §6.1.2, §6.6.1 |
+| `end` | — | `start` plus thirty minutes | The same |
+
+WPAS sends no end and no duration. Thirty minutes matches the IG's own examples
+and is a DHCW decision of 23 December 2026 (upstream #534); `end` used to equal
+`start`.
 
 §6.6.1 **A `booked` appointment whose supplied date or time cannot be read
 fails the transform.** The Python, and this service at first, sent it as
@@ -431,31 +452,39 @@ about and nobody can place, which FHIR also forbids (`app-3` allows a missing
 time only for `proposed`, `cancelled` and `waitlist`). The text names the two
 source fields and not their values. This is a **deviation**.
 
-§6.6.2 A `cancelled` appointment, and §6.5's `performedDateTime`, omit the
-element with the warning of §6.1.1 instead: a cancellation is still worth
-sending. A booked appointment that supplies **neither** field is still sent
+§6.6.1a A booked appointment that supplies **neither** field is still sent
 without a time, as the Python sends it; whether it should be is for the Hub
 team.
 
-### §6.7 `Encounter` (`INPATIENT`, `PREREAD`, `PREOP-VIS`, `SURGERY-DN`)
+§6.6.2 **A cancellation needs a readable date and a readable time, or the
+transform fails** (upstream #534). A date alone is not enough: it would say
+midnight. This **supersedes** the earlier rule here, which sent the cancellation
+without a `start` because it was still worth sending: the IG requires the
+element and Promptly refuses the bundle. The cost is that a cancellation WPAS
+sends with no time never reaches Promptly, and is found on the dead-letter
+queue. Both implementations also fail when thirty minutes past `start` is past
+the year 9999.
+
+### §6.7 `Encounter` (`INPATIENT`, `TOCOMEIN`, `DISCHARGE`, `PREOP-VIS`)
 
 | Message type | `class` | `status` |
 | --- | --- | --- |
 | `INPATIENT_ADMISSION` | `IMP`, "inpatient encounter" | `in-progress` |
 | `PREADMISSION` | `PRENC`, "pre-admission" | `planned` |
+| `DISCHARGE` | `IMP`, "inpatient encounter" | `finished` |
 | `OUTPATIENT_VISIT` | `AMB`, "Ambulatory" | `finished` |
-| `DISCHARGE` | `IMP`, "Inpatient encounter" | `finished` |
 | anything else | `AMB`, "ambulatory" | `in-progress` |
 
 `subject` references the `Patient` entry. `identifier` is `activityNotekey`
-(or `activity_note_key`) under `…/id/wpas-encounter`, when present. The
-`Encounter` carries no other mapped fields.
+(or `activity_note_key`) under `…/id/wpas-encounter`: **required** for the IG
+bundles (§6.0.3), omitted when absent from `PREOP-VIS`. The IG bundles carry
+`basedOn` (§6.4.1). There is no `period` and no discharge disposition: the
+spreadsheet maps neither from WPAS.
 
-§6.7.1 The two new displays are **capitalised** where the first two are not,
-because they come from `fhir_constants.py`'s constants rather than the
-mapper's literals. Reproduced. The v3 ActCode `EncounterClass` set has no
-discharge class, so a discharge reuses `IMP` and differs only in `status`
-(a TEMP placeholder upstream).
+§6.7.1 The outpatient display is **capitalised** where the others are not,
+because it comes from `fhir_constants.py`'s constant rather than the mapper's
+literal. Reproduced. The v3 ActCode `EncounterClass` set has no discharge
+class: a discharge is the inpatient encounter reaching `finished`.
 
 ### §6.8 `PractitionerRole`
 
@@ -482,6 +511,16 @@ Built for the Referral bundle only.
 (§6.0.2).
 
 §6.9.2 `split_person_name` (§6.1.3) is no longer used by any mapper.
+
+§6.9.3 **A referrer code that is a GP national code** — `G` and exactly seven
+digits, case-sensitive, such as `G3518931` — goes under
+`https://fhir.hl7.org.uk/Id/gmp-number`, the IG's `gmpNumber` slice (confirmed
+by Promptly, 22 December 2026; upstream #533). It is a national number, so it is
+sent even when the board is unknown. Any other code (`P0000152`) stays under the
+sending board's `wpas-referrer-code` system of §5.2.0, and is omitted when the
+board is unknown. The IG has no slot for those yet, so Promptly may refuse them
+until it and WPAS agree one. A small **deviation**: seven *ASCII* digits, where
+the Python's `\d` also takes other scripts'.
 
 ### §6.10 `Organization`
 
@@ -578,6 +617,10 @@ corrected, because changing it would change what Promptly stores.
 deterministic UUID factory (§4.4) and compared against the Python's bundle
 JSON, canonically.
 
+§8.1a Golden: `tests/corpus/edge-cases.json`, payloads with one thing changed
+(a field missing, blank, aliased or unreadable, a board unknown, a code
+retired) and the bundle the Python makes of each, or that it fails.
+
 §8.2 Unit: §2.2's routing table, including §2.3's unknown code.
 
 §8.3 Unit: §3's entry order for each bundle, asserted positionally.
@@ -645,15 +688,16 @@ the absence of a mapping:
 | `PractitionerRole.identifier` | `activityNotekey` | The spreadsheet names no field |
 | `Procedure.status` | `completed` | The spreadsheet says `Yes`, not a FHIR code |
 | `Appointment.participant.status` | `accepted` | Required 1..1; the spreadsheet is silent |
-| `Appointment.end` | equal to `start` | WPAS supplies no duration or end time |
+| `Appointment.end` | `start` plus thirty minutes (§6.6) | WPAS supplies no duration or end time |
 | `Location.name` | first comma-delimited segment of `referrer_location` | The spreadsheet marks the source `??` |
 | `Location.identifier` | the whole `referrer_location` string | No dedicated code or id field |
 | `Patient.communication` | resolver, then raw display text | "pending Core Reference Data service integration" |
 | `Encounter` class for an unrecognised type | `AMB`, ambulatory | No stated default |
 
-`Appointment.end` is the one worth looking at first: an appointment whose
-end equals its start has zero duration, which a downstream calendar may
-render as an instant or reject outright.
+`Appointment.end` was equal to `start` until upstream #534, a zero-length
+appointment that a calendar may render as an instant or reject. It is now a
+chosen length rather than a known one, so a reader must not take it as the
+length WPAS booked.
 
 §9.6 **`Practitioner.identifier` uses the GMC system for values that are not
 GMC numbers.** `consultant_code` values such as `HANJO` are local codes. The
@@ -678,7 +722,9 @@ that its data was silently dropped. Reproduced exactly (§2.5.5a) so nothing
 changes on cutover.
 
 §9.8 **`eventCode` cannot distinguish five WPAS scenarios, and two of them
-would produce a different clinical resource.**
+would produce a different clinical resource.** *Resolved for surgery and
+discharge by §10.7, where each has the code WPAS uses. It remains for the bare
+`PREOP`.*
 
 `message_types.py` defines nine types for six codes. The three that never
 route are not redundant duplicates — two of them differ in the resource
@@ -852,11 +898,35 @@ and comparing all 18 bundles whole: they are equal.
 
 Deviations from the Python: none in the mapping (the golden proves it). The
 unroutable-fixture error text still differs in wording, as before (§8.1).
-**Not ported:** `integration-hub-tester`'s four `TEMP` PROMs samples, which
-need the `SURGERY-PERF`, `SURGERY-DN`, `PREOP-VIS` and `PREOP-AR` routing
-upstream added in `8a7f6f3`; the tester's `proms_samples` is otherwise as
-before. §9.5's `ServiceRequest` and `PractitionerRole` rows and §9.6 (the
+§9.5's `ServiceRequest` and `PractitionerRole` rows and §9.6 (the
 referrer's code under the GMC system) are **retired** by this section.
+
+§10.7 **#512, #514 to #517, #532 to #534: the other events move to the IG**
+(upstream `e4eb47a`, `8e5ccd4`, `7294594`, `aa455d5`, `8973e07`, `ab1fb58`,
+`c681920`, `e1db608`). §2.2, §2.4, §3 and §6.5 to §6.7 are written as they now
+stand. What changed:
+
+| Was | Is |
+| --- | --- |
+| `SURGERY-PROC` and `SURGERY-PERF`, with `SURGERY` a legacy alias of the first | `SURGERY`, surgery performed |
+| `SURGERY-DN` | `DISCHARGE` |
+| `PREREAD` | `TOCOMEIN` |
+| Those, `INPATIENT` and `CANCELLED` in the older shape, with `Organization`, `Location` and `sender` | The IG's profiles, event codes and smaller entry lists |
+| `activityNotekey` optional | Required (§6.0.3) |
+| No link to the referral | `basedOn` (§6.4.1) |
+| `Appointment.end` equal to `start`; a cancellation sent with no time | Thirty minutes; refused (§6.6, §6.6.2) |
+| Every referrer code under the board's system | GP national codes under `gmp-number` (§6.9.3) |
+
+§10.7.1 **The four retired codes no longer route.** A message that still
+carries one fails, is retried and is dead-lettered. If WPAS sends any of them in
+an environment, WPAS has to change before this version is deployed there.
+
+§10.7.2 Verified on 2026-12-24 against the Python at `9411113`: all 16 routable
+fixtures give the same bundle, and so did 335 of 373 further payloads. Of the
+other 38, both implementations refuse 26, and 12 are the deviation of §6.6.1.
+The tests keep 142 of them (§8.1a). One difference is left out of that count: a
+date-time that carries its own offset is written here as the same moment in UTC,
+where the Python keeps the offset (§6.1.2).
 
 **Checked arithmetic** (`rust-checked-arithmetic`): the crate denies
 `arithmetic_side_effects`, `as_conversions`, `indexing_slicing`, `string_slice`,

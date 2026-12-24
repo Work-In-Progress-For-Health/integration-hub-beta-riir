@@ -20,7 +20,7 @@
 use serde_json::json;
 
 use crate::identity::{UuidFactory, urn_uuid};
-use crate::message_type::{Clinical, MessageType};
+use crate::message_type::{Clinical, MessageType, Shape};
 
 /// A position in a bundle's shape (§3).
 ///
@@ -38,9 +38,9 @@ pub enum Slot {
     Referrer,
     /// A Referral's consultant `PractitionerRole`.
     ConsultantRole,
-    /// A Referral's consultant `Practitioner`.
+    /// An IG bundle's consultant `Practitioner`.
     Consultant,
-    /// Every other bundle's one `Practitioner` (the consultant).
+    /// The consultant `Practitioner` of a bundle that is not an IG one.
     Practitioner,
     /// The sending health board.
     Organization,
@@ -66,10 +66,6 @@ impl Slot {
 
 /// The slots of a bundle, in §3's order.
 ///
-/// The Referral shape (upstream `#435`) is its own: no `Location`, a referrer
-/// `Practitioner`, then the consultant's `PractitionerRole` and `Practitioner`.
-/// Every other shape keeps one `Practitioner` and a `Location`.
-///
 /// # Examples
 ///
 /// ```
@@ -80,27 +76,33 @@ impl Slot {
 /// assert_eq!(slots_for(referral).len(), 7);
 /// assert_eq!(slots_for(referral)[0], Slot::MessageHeader);
 ///
-/// // Every other shape has one Practitioner and a Location instead.
-/// let surgery = resolve(Some("SURGERY"), "").unwrap();
-/// assert_eq!(slots_for(surgery).len(), 6);
-/// assert!(slots_for(surgery).contains(&Slot::Location));
-/// assert!(!slots_for(referral).contains(&Slot::Location));
+/// // An admission is about the patient and nobody else.
+/// let inpatient = resolve(Some("INPATIENT"), "").unwrap();
+/// assert_eq!(
+///     slots_for(inpatient),
+///     [Slot::MessageHeader, Slot::Patient, Slot::Clinical]
+/// );
+///
+/// // Only the older shape has a Location.
+/// let scheduled = resolve(Some("PREOP-AS"), "").unwrap();
+/// assert!(slots_for(scheduled).contains(&Slot::Location));
 /// ```
 #[must_use]
 pub fn slots_for(message_type: &MessageType) -> Vec<Slot> {
     let mut slots = vec![Slot::MessageHeader, Slot::Patient, Slot::Clinical];
 
-    if message_type.has_practitioner_role {
-        // The Referral shape. `has_practitioner_role` is the §2.2 flag for it.
-        slots.extend([
+    let rest: &[Slot] = match message_type.shape {
+        Shape::Referral => &[
             Slot::Referrer,
             Slot::ConsultantRole,
             Slot::Consultant,
             Slot::Organization,
-        ]);
-    } else {
-        slots.extend([Slot::Practitioner, Slot::Organization, Slot::Location]);
-    }
+        ],
+        Shape::WithConsultant => &[Slot::Consultant],
+        Shape::ClinicalOnly => &[],
+        Shape::Standard => &[Slot::Practitioner, Slot::Organization, Slot::Location],
+    };
+    slots.extend(rest);
     slots
 }
 
@@ -166,7 +168,7 @@ pub struct Builder {
     identities: Identities,
     /// The resources built so far, by slot.
     resources: Vec<(Slot, serde_json::Value)>,
-    /// `Bundle.meta.profile`, for the shapes that claim one (a Referral).
+    /// `Bundle.meta.profile`, for the shapes that claim one (the IG's).
     profile: Option<&'static str>,
 }
 
@@ -268,33 +270,29 @@ mod tests {
     }
 
     #[test]
-    fn the_referral_shape_is_its_own_and_every_other_keeps_one_practitioner_and_a_location() {
-        // spec/16-proms-transformer.md §3 and §8.3, as revised by upstream #435.
+    fn every_shape_of_section_three() {
+        // spec/16-proms-transformer.md §3 and §8.3.
+        let tail = |code| slots_for(resolve(Some(code), "").unwrap()).split_off(3);
+
         assert_eq!(
-            slots_for(referral()),
-            vec![
-                Slot::MessageHeader,
-                Slot::Patient,
-                Slot::Clinical,
+            tail("REFERRAL"),
+            [
                 Slot::Referrer,
                 Slot::ConsultantRole,
                 Slot::Consultant,
                 Slot::Organization,
             ]
         );
-
-        for code in ["SURGERY", "PREOP", "INPATIENT", "CANCELLED", "PREREAD"] {
-            let slots = slots_for(resolve(Some(code), "").unwrap());
+        for code in ["SURGERY", "CANCELLED"] {
+            assert_eq!(tail(code), [Slot::Consultant], "{code}");
+        }
+        for code in ["INPATIENT", "TOCOMEIN", "DISCHARGE"] {
+            assert_eq!(tail(code), [], "{code}");
+        }
+        for code in ["PREOP", "PREOP-AS", "PREOP-VIS", "PREOP-AR"] {
             assert_eq!(
-                slots,
-                vec![
-                    Slot::MessageHeader,
-                    Slot::Patient,
-                    Slot::Clinical,
-                    Slot::Practitioner,
-                    Slot::Organization,
-                    Slot::Location,
-                ],
+                tail(code),
+                [Slot::Practitioner, Slot::Organization, Slot::Location],
                 "{code}"
             );
         }
@@ -303,17 +301,13 @@ mod tests {
     #[test]
     fn the_message_header_is_always_first() {
         // §3.1 — FHIR requires it of a `message` bundle.
-        for code in [
-            "REFERRAL",
-            "SURGERY",
-            "PREOP",
-            "INPATIENT",
-            "CANCELLED",
-            "PREREAD",
-        ] {
-            let slots = slots_for(resolve(Some(code), "").unwrap());
-            assert_eq!(slots[0], Slot::MessageHeader, "{code}");
-            assert_eq!(slots[1], Slot::Patient, "{code}");
+        for message_type in &crate::message_type::MESSAGE_TYPES {
+            assert_eq!(
+                slots_for(message_type)[..3],
+                [Slot::MessageHeader, Slot::Patient, Slot::Clinical],
+                "{}",
+                message_type.code
+            );
         }
     }
 

@@ -54,8 +54,7 @@ pub(super) const REFERRAL: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <appointmentTime></appointmentTime>
 </PromsEventRequest>"#;
 
-/// The `SURGERY` sample: the bare legacy code, which routes as `SURGERY-PROC`
-/// to a `Procedure` bundle (`spec/16-proms-transformer.md` §2.4.2).
+/// The `SURGERY` sample: routes to a `Procedure` bundle.
 pub(super) const SURGERY: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <PromsEventRequest>
   <system_id>149</system_id>
@@ -64,6 +63,7 @@ pub(super) const SURGERY: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <eventDate>2024-07-20</eventDate>
   <eventPathway>ORTHO</eventPathway>
   <pathway>7A00000002</pathway>
+  <activityNotekey>ANK-7A00000002</activityNotekey>
   <nhsNumber>9990000026</nhsNumber>
   <crn>TS0000002</crn>
   <patientFirstname>Test</patientFirstname>
@@ -76,8 +76,6 @@ pub(super) const SURGERY: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <dhaCode>7A4</dhaCode>
   <consultant_code>TESTB</consultant_code>
   <clinicianName>Tester, Blair</clinicianName>
-  <appointmentDate>2024-07-20</appointmentDate>
-  <appointmentTime>09:30</appointmentTime>
 </PromsEventRequest>"#;
 
 /// The `PREOP` sample: the bare legacy code, which routes as `PREOP-AS` to a
@@ -160,18 +158,19 @@ pub(super) const CANCELLED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   <CONFIRM_APPT>N</CONFIRM_APPT>
 </PromsEventRequest>"#;
 
-/// The `PREREAD` sample: routes to a pre-admission `Encounter` bundle.
-pub(super) const PREREAD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+/// The `TOCOMEIN` sample: routes to a pre-admission `Encounter` bundle.
+pub(super) const TOCOMEIN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <PromsEventRequest>
   <system_id>149</system_id>
   <hbCode>X98</hbCode>
-  <eventCode>PREREAD</eventCode>
+  <eventCode>TOCOMEIN</eventCode>
   <eventDate>2024-11-05</eventDate>
   <pathway>7A00000006</pathway>
+  <activityNotekey>ANK-7A00000006</activityNotekey>
   <nhsNumber>9990000069</nhsNumber>
   <crn>TS0000006</crn>
   <patientFirstname>Test</patientFirstname>
-  <patientSurname>Preread</patientSurname>
+  <patientSurname>Tocomein</patientSurname>
   <gender>M</gender>
   <dob>1978-07-22</dob>
   <postCode>CF10 1EP</postCode>
@@ -187,37 +186,12 @@ pub(super) const PREREAD: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 // field values are dummy, copied from upstream's tester until WPAS supplies
 // real ones.
 
-/// `SURGERY-PERF`, a surgery performed (`TEMP` placeholder).
-pub(super) const SURGERY_PERF: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+/// `DISCHARGE`: routes to an `Encounter` bundle that has finished.
+pub(super) const DISCHARGE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <PromsEventRequest>
   <system_id>149</system_id>
   <hbCode>X98</hbCode>
-  <eventCode>SURGERY-PERF</eventCode>
-  <eventDate>2024-07-21</eventDate>
-  <eventPathway>ORTHO</eventPathway>
-  <pathway>7A22867981</pathway>
-  <nhsNumber>9990000077</nhsNumber>
-  <crn>CV0044318</crn>
-  <patientFirstname>Ifor</patientFirstname>
-  <patientSurname>Rees</patientSurname>
-  <gender>M</gender>
-  <dob>1968-02-11</dob>
-  <postCode>CF10 1EP</postCode>
-  <referrer_location>UNIVERSITY HOSPITAL OF WALES, HEATH PARK, CARDIFF, CF14 4XW</referrer_location>
-  <referrer_postcode>CF14 4XW</referrer_postcode>
-  <dhaCode>7A4</dhaCode>
-  <consultant_code>JONMG</consultant_code>
-  <clinicianName>Morgan, James</clinicianName>
-  <appointmentDate>2024-07-21</appointmentDate>
-  <appointmentTime>10:00</appointmentTime>
-</PromsEventRequest>"#;
-
-/// `SURGERY-DN`, a discharge note (`TEMP` placeholder).
-pub(super) const SURGERY_DN: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<PromsEventRequest>
-  <system_id>149</system_id>
-  <hbCode>X98</hbCode>
-  <eventCode>SURGERY-DN</eventCode>
+  <eventCode>DISCHARGE</eventCode>
   <eventDate>2024-07-23</eventDate>
   <pathway>7A22867982</pathway>
   <activityNotekey>ANK-7A22867982</activityNotekey>

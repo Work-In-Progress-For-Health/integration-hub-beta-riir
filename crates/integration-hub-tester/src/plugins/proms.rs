@@ -25,7 +25,7 @@ impl Plugin for PromsPlugin {
     }
     fn description(&self) -> &'static str {
         "WPAS XML (PromsEventRequest) -> Promptly FHIR R4B message Bundle. Supported eventCodes: \
-         REFERRAL, SURGERY(-PROC/-PERF/-DN), PREOP(-AS/-VIS/-AR), INPATIENT, CANCELLED, PREREAD \
+         REFERRAL, SURGERY, DISCHARGE, PREOP(-AS/-VIS/-AR), INPATIENT, CANCELLED, TOCOMEIN \
          (TEMP: suffixed codes are placeholders)"
     }
     fn input_label(&self) -> &'static str {
@@ -37,18 +37,14 @@ impl Plugin for PromsPlugin {
     fn samples(&self) -> &'static [Sample] {
         &[
             ("REFERRAL (Referral)", samples::REFERRAL),
-            ("SURGERY (Procedure)", samples::SURGERY),
-            (
-                "SURGERY-PERF (Surgery Performed) TEMP",
-                samples::SURGERY_PERF,
-            ),
-            ("SURGERY-DN (Discharge) TEMP", samples::SURGERY_DN),
-            ("PREOP (Appointment)", samples::PREOP),
+            ("SURGERY (Surgery Performed)", samples::SURGERY),
+            ("DISCHARGE (Encounter discharge)", samples::DISCHARGE),
+            ("PREOP (Appointment, legacy)", samples::PREOP),
             ("PREOP-VIS (Outpatient Visit) TEMP", samples::PREOP_VIS),
             ("PREOP-AR (Appointment Reschedule) TEMP", samples::PREOP_AR),
             ("INPATIENT (Encounter)", samples::INPATIENT),
             ("CANCELLED (Appointment Cancelled)", samples::CANCELLED),
-            ("PREREAD (Pre-admission)", samples::PREREAD),
+            ("TOCOMEIN (Pre-admission)", samples::TOCOMEIN),
         ]
     }
     fn run(&self, input: &str) -> Result<Outcome, String> {
