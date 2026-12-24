@@ -17,7 +17,7 @@ pub const DEFAULT_SOAP_TIMEOUT: Duration = Duration::from_secs(30);
 ///
 /// Implements `spec/02-configuration.md` §1.4 and §6.3, and
 /// `spec/10-senders.md` §4.5 and §4.6.1. Pass `true` for
-/// `read_envelope_format` only for `soap-sender` (the queue variant), never
+/// `read_envelope_format` only for `soap-sender`, never
 /// for `soap-subscription-sender` (`spec/10-senders.md` §4.6.1).
 ///
 /// # Errors

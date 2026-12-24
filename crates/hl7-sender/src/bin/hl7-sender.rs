@@ -1,6 +1,6 @@
 //! The `hl7-sender` binary.
 //!
-//! Implements `spec/10-senders.md` §3; this variant reads a queue and writes to the message store.
+//! Implements `spec/10-senders.md` §3; this variant reads a queue or a topic subscription and writes to the message store.
 //!
 //! The two MLLP sender binaries differ in one argument. Everything else —
 //! the pipeline, the throttle, the batch sizing, the connection handling —
@@ -41,7 +41,7 @@ fn main() -> ExitCode {
     };
 
     runtime.block_on(ihb_sender::main_loop::run(
-        Variant::Hl7,
+        Variant::QueueOrTopic,
         "hl7-sender",
         |_config| {
             // The MLLP destination is this service's own configuration

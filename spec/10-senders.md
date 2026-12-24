@@ -10,7 +10,10 @@ Reference implementation: `Integration-Hub-Beta/hl7_sender/`,
 
 The four are one pipeline with two axes: **source** (queue or topic
 subscription) and **transport** (MLLP or SOAP). §2 is common; §3 and §4 are
-the transports; §5 is the subscription variant.
+the transports; §5 is the `-subscription-sender` variant. `hl7-sender` and
+`soap-sender` can read a topic subscription themselves
+([`02-configuration.md`](02-configuration.md) §6.1.1, §6.3.1), and then still
+write to the message store; §5's do not.
 
 ---
 
@@ -333,7 +336,7 @@ bundle for mutual TLS on `https://` endpoints.
 
 Upstream `soap_sender` after `0f0164b` (the WDS → WIS flow).
 
-§4.6.1 `soap-sender` (the queue variant) reads `SOAP_ENVELOPE_FORMAT`,
+§4.6.1 `soap-sender` reads `SOAP_ENVELOPE_FORMAT`,
 trimmed and lower-cased. `wis` selects the envelope below; **any other value,
 including unset, selects §4.2's**, as the Python does. The subscription
 variant does not read it, as the Python's does not.

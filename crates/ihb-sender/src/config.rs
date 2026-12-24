@@ -24,9 +24,8 @@ pub const DEFAULT_ACK_TIMEOUT: Duration = Duration::from_secs(30);
 /// services' worth of duplicated pipeline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ingress {
-    /// A queue (`spec/02-configuration.md` §6.1). The session is required
-    /// for `soap-sender`, optional for `hl7-sender` (which may instead
-    /// accept any session).
+    /// A queue (`spec/02-configuration.md` §6.1), with an optional session: a
+    /// sender may instead accept any.
     Queue {
         /// `INGRESS_QUEUE_NAME`.
         name: String,
@@ -79,7 +78,7 @@ impl Ingress {
 /// ```
 /// use ihb_sender::config::{Config, Ingress, Variant};
 ///
-/// let config = Config::from_pairs(Variant::Queue, [
+/// let config = Config::from_pairs(Variant::QueueOrTopic, [
 ///     ("WORKFLOW_ID", "phw-to-mpi"),
 ///     ("MICROSERVICE_ID", "hl7-sender-mpi"),
 ///     ("HEALTH_BOARD", "PHW"),
@@ -140,11 +139,10 @@ pub struct Config {
 /// binary, not by the operator: each service fixes its own variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Variant {
-    /// A session queue: `soap-sender`.
-    Queue,
     /// A queue or a topic subscription, with a session that is fixed,
-    /// accepted from any, or absent: `hl7-sender`.
-    Hl7,
+    /// accepted from any, or absent: `hl7-sender`, and `soap-sender` since
+    /// upstream `#531`.
+    QueueOrTopic,
     /// A topic subscription: the `-subscription-sender` services.
     Subscription,
 }
@@ -203,14 +201,7 @@ impl Config {
         let peer_service = reader.required_string("PEER_SERVICE");
 
         let ingress = match variant {
-            Variant::Queue => Ingress::Queue {
-                name: reader.required_string("INGRESS_QUEUE_NAME"),
-                // Required here, unlike the subscription variant: every
-                // pipeline queue is session-enabled
-                // (`spec/01-architecture.md` §2.3.1).
-                session_id: Some(reader.required_string("INGRESS_SESSION_ID")),
-            },
-            Variant::Hl7 => read_hl7_ingress(&mut reader),
+            Variant::QueueOrTopic => read_queue_or_topic(&mut reader),
             Variant::Subscription => Ingress::Subscription {
                 topic: reader.required_string("INGRESS_TOPIC_NAME"),
                 subscription: reader.required_string("INGRESS_SUBSCRIPTION_NAME"),
@@ -219,19 +210,19 @@ impl Config {
         };
 
         let accept_any_session = match variant {
-            Variant::Hl7 => reader.lenient_bool_or("INGRESS_ACCEPT_ANY_SESSION", false),
-            Variant::Queue | Variant::Subscription => false,
+            Variant::QueueOrTopic => reader.lenient_bool_or("INGRESS_ACCEPT_ANY_SESSION", false),
+            Variant::Subscription => false,
         };
         let replay_session_id = match variant {
-            Variant::Hl7 => reader.optional_string("REPLAY_SESSION_ID"),
-            Variant::Queue | Variant::Subscription => None,
+            Variant::QueueOrTopic => reader.optional_string("REPLAY_SESSION_ID"),
+            Variant::Subscription => None,
         };
 
         let store = match variant {
             // §6.1.4 — optional since upstream `387b20a`: a deployment may
             // run without the store, and an absent queue name means no
             // store sender rather than a startup failure.
-            Variant::Queue | Variant::Hl7 => ihb_config::message_store(&reader),
+            Variant::QueueOrTopic => ihb_config::message_store(&reader),
             // §5.2 — not read by a subscription sender at all. The message
             // was already stored by whichever component published to the
             // topic, and storing it again would double every row.
@@ -239,7 +230,7 @@ impl Config {
         };
         let message_store_queue = store.queue;
 
-        if variant == Variant::Hl7 {
+        if variant == Variant::QueueOrTopic {
             if accept_any_session && ingress.session_id().is_some() {
                 reader.conflict(
                     "Invalid configuration: INGRESS_SESSION_ID cannot be set together with \
@@ -296,10 +287,10 @@ impl Config {
     }
 }
 
-/// `hl7-sender`'s ingress: a queue xor a topic with its subscription, the
+/// A sender's ingress: a queue xor a topic with its subscription, the
 /// session fixed, accepted from any, or absent (`spec/02-configuration.md`
 /// §6.1). The messages are the Python's, shared with the transformers.
-fn read_hl7_ingress(reader: &mut Reader) -> Ingress {
+fn read_queue_or_topic(reader: &mut Reader) -> Ingress {
     let queue = reader.optional_string("INGRESS_QUEUE_NAME");
     let topic = reader.optional_string("INGRESS_TOPIC_NAME");
     let subscription = reader.optional_string("INGRESS_SUBSCRIPTION_NAME");
@@ -360,27 +351,34 @@ mod tests {
     }
 
     #[test]
-    fn the_queue_variant_requires_a_session_but_not_a_store() {
+    fn a_queue_sender_needs_neither_a_session_nor_a_store() {
         // spec/02-configuration.md §6.1 and §6.1.4 — the store became
-        // optional upstream in `387b20a`.
-        for missing in ["INGRESS_QUEUE_NAME", "INGRESS_SESSION_ID"] {
+        // optional upstream in `387b20a`, and `soap-sender`'s session in
+        // `#531`.
+        let without = |missing: &str| {
             let pairs: Vec<_> = queue_pairs()
                 .into_iter()
                 .filter(|(k, _)| *k != missing)
                 .collect();
-            let errors = Config::from_pairs(Variant::Queue, pairs).unwrap_err();
-            assert!(errors.to_string().contains(missing), "{errors}");
-        }
+            Config::from_pairs(Variant::QueueOrTopic, pairs)
+        };
+        let errors = without("INGRESS_QUEUE_NAME").unwrap_err();
+        assert!(
+            errors.to_string().contains("INGRESS_QUEUE_NAME"),
+            "{errors}"
+        );
+        let config = without("INGRESS_SESSION_ID").unwrap();
+        assert_eq!(config.ingress.session_id(), None);
 
         let without_store: Vec<_> = queue_pairs()
             .into_iter()
             .filter(|(k, _)| *k != "MESSAGE_STORE_QUEUE_NAME")
             .collect();
-        let config = Config::from_pairs(Variant::Queue, without_store).unwrap();
+        let config = Config::from_pairs(Variant::QueueOrTopic, without_store).unwrap();
         assert_eq!(config.message_store_queue, None);
     }
 
-    fn hl7_with(extra: &[(&str, &str)]) -> Result<Config, ConfigErrors> {
+    fn sender_with(extra: &[(&str, &str)]) -> Result<Config, ConfigErrors> {
         let mut pairs: Vec<(String, String)> = [
             ("WORKFLOW_ID", "w"),
             ("MICROSERVICE_ID", "m"),
@@ -395,17 +393,17 @@ mod tests {
                 .iter()
                 .map(|(k, v)| ((*k).to_string(), (*v).to_string())),
         );
-        Config::from_pairs(Variant::Hl7, pairs)
+        Config::from_pairs(Variant::QueueOrTopic, pairs)
     }
 
     #[test]
-    fn the_hl7_variant_takes_a_queue_or_a_topic_and_an_optional_session() {
+    fn a_sender_takes_a_queue_or_a_topic_and_an_optional_session() {
         // spec/02-configuration.md §6.1, upstream `hl7_sender/app_config.py`.
-        let queue = hl7_with(&[("INGRESS_QUEUE_NAME", "q")]).unwrap();
+        let queue = sender_with(&[("INGRESS_QUEUE_NAME", "q")]).unwrap();
         assert_eq!(queue.ingress.entity(), "q");
         assert_eq!(queue.ingress.session_id(), None);
 
-        let topic = hl7_with(&[
+        let topic = sender_with(&[
             ("INGRESS_TOPIC_NAME", "mpi"),
             ("INGRESS_SUBSCRIPTION_NAME", "wcp"),
             ("INGRESS_ACCEPT_ANY_SESSION", "true"),
@@ -422,7 +420,7 @@ mod tests {
             ),
             (vec![("INGRESS_TOPIC_NAME", "t")], "must both be set"),
         ] {
-            let error = hl7_with(&extra).unwrap_err().to_string();
+            let error = sender_with(&extra).unwrap_err().to_string();
             assert!(error.contains(wanted), "{error}");
         }
     }
@@ -432,11 +430,11 @@ mod tests {
         // `spec/10-senders.md` §2.3.1.
         let queue = ("INGRESS_QUEUE_NAME", "q");
         for bad in ["0", "-1", "ten"] {
-            let error = hl7_with(&[queue, ("MAX_BATCH_SIZE", bad)]).unwrap_err();
+            let error = sender_with(&[queue, ("MAX_BATCH_SIZE", bad)]).unwrap_err();
             assert!(error.to_string().contains("MAX_BATCH_SIZE"), "{error}");
         }
 
-        let size = |extra: &[(&str, &str)]| hl7_with(extra).unwrap().max_batch_size;
+        let size = |extra: &[(&str, &str)]| sender_with(extra).unwrap().max_batch_size;
         assert_eq!(size(&[queue]), DEFAULT_MAX_BATCH_SIZE);
         assert_eq!(
             size(&[queue, ("MAX_BATCH_SIZE", "")]),
@@ -448,7 +446,7 @@ mod tests {
     #[test]
     fn a_fixed_session_and_accept_any_are_exclusive() {
         // spec/02-configuration.md §6.1.
-        let error = hl7_with(&[
+        let error = sender_with(&[
             ("INGRESS_QUEUE_NAME", "q"),
             ("INGRESS_SESSION_ID", "s"),
             ("INGRESS_ACCEPT_ANY_SESSION", "true"),
@@ -471,7 +469,9 @@ mod tests {
         let enabled = ("MESSAGE_STORE_ENABLED", "true");
         let queue = ("INGRESS_QUEUE_NAME", "q");
 
-        let error = hl7_with(&[queue, store, enabled]).unwrap_err().to_string();
+        let error = sender_with(&[queue, store, enabled])
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("set REPLAY_SESSION_ID"), "{error}");
 
         for ok in [
@@ -484,7 +484,7 @@ mod tests {
                 ("INGRESS_ACCEPT_ANY_SESSION", "true"),
             ],
         ] {
-            hl7_with(&ok).unwrap();
+            sender_with(&ok).unwrap();
         }
     }
 
@@ -521,12 +521,12 @@ mod tests {
         // spec/10-senders.md §2.4.3 — zero asks for no messages at all.
         let mut pairs = queue_pairs();
         pairs.push(("MAX_MESSAGES_PER_MINUTE", "0"));
-        assert!(Config::from_pairs(Variant::Queue, pairs).is_err());
+        assert!(Config::from_pairs(Variant::QueueOrTopic, pairs).is_err());
 
         let mut pairs = queue_pairs();
         pairs.push(("MAX_MESSAGES_PER_MINUTE", "60"));
         assert_eq!(
-            Config::from_pairs(Variant::Queue, pairs)
+            Config::from_pairs(Variant::QueueOrTopic, pairs)
                 .unwrap()
                 .max_messages_per_minute,
             Some(60)
@@ -537,6 +537,6 @@ mod tests {
     fn an_unparseable_batch_size_fails_rather_than_defaulting() {
         let mut pairs = queue_pairs();
         pairs.push(("MAX_BATCH_SIZE", "many"));
-        assert!(Config::from_pairs(Variant::Queue, pairs).is_err());
+        assert!(Config::from_pairs(Variant::QueueOrTopic, pairs).is_err());
     }
 }

@@ -1,6 +1,6 @@
 //! The `soap-sender` binary.
 //!
-//! Implements `spec/10-senders.md` §4; this variant reads a queue and writes to the message store.
+//! Implements `spec/10-senders.md` §4; this variant reads a queue or a topic subscription and writes to the message store.
 
 // Checked arithmetic (`rust-checked-arithmetic`, RCA-ENF-3): see `lib.rs`.
 #![cfg_attr(
@@ -36,7 +36,7 @@ fn main() -> ExitCode {
     };
 
     runtime.block_on(ihb_sender::main_loop::run(
-        Variant::Queue,
+        Variant::QueueOrTopic,
         "soap-sender",
         |_config| soap_sender::config::client_from_env(true).map_err(|error| error.to_string()),
     ))

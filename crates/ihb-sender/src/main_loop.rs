@@ -244,7 +244,7 @@ async fn connect(config: &Config) -> Option<LiveBus> {
 }
 
 /// Open the message-store sender when `MESSAGE_STORE_QUEUE_NAME` is configured
-/// (`spec/10-senders.md` §5.2: only the queue variant writes the audit copy).
+/// (`spec/10-senders.md` §5.2: a `-subscription-sender` never writes the audit copy).
 ///
 /// # Errors
 ///

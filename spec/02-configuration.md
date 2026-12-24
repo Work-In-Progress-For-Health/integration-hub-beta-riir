@@ -280,7 +280,6 @@ As §6.1 with these differences:
 | --- | --- | --- | --- |
 | `INGRESS_TOPIC_NAME` | string | — | **Required.** Replaces `INGRESS_QUEUE_NAME`. |
 | `INGRESS_SUBSCRIPTION_NAME` | string | — | **Required.** |
-| `INGRESS_SESSION_ID` | string | *(unset)* | Optional here, unlike §6.1. |
 | `MESSAGE_STORE_QUEUE_NAME` | — | — | Not read by this service. |
 
 §6.1.4 `MESSAGE_STORE_QUEUE_NAME` is optional for `hl7-sender` and
@@ -296,7 +295,14 @@ the store, and so does `MESSAGE_STORE_ENABLED` being false (§2.1.2).
 | `SOAP_API_KEY` | string | *(unset)* | Sent as `Authorization: ApiKey <key>`. |
 | `SOAP_CLIENT_CERT_PATH` | path | *(unset)* | PEM client certificate for mTLS. |
 | `WS_SECURITY_ENABLED` | bool | `false` | Reserved; MUST be `false` until specified. |
-| ingress variables | | | Queue variant as §6.1; subscription variant as §6.2. |
+| `SOAP_ENVELOPE_FORMAT` | string | *(unset)* | `soap-sender` only ([`10-senders.md`](10-senders.md) §4.6.1). |
+| ingress variables | | | `soap-sender` as §6.1, session rules and message store included; `soap-subscription-sender` as §6.2. |
+
+§6.3.1 `soap-sender` takes a queue or a topic subscription since upstream
+`#531`. Before it, a queue and `INGRESS_SESSION_ID` were both required, so an
+existing deployment's settings mean what they did. It reads the ingress through
+the same code as `hl7-sender`, so §6.1.1 and §6.1.2 cannot come to differ
+between the two.
 
 ---
 
