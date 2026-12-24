@@ -275,7 +275,7 @@ an idle queue.
 | `local-inthub-pims-transformer-ingress` | queue | PIMS server → PIMS transformer |
 | `local-inthub-lims-hl7-input` / `-lims-mpi-sender-sub`, `-lims-trrr-sender-sub`, `-lims-wrrs-sender-sub` | topic / subscriptions | LIMS SOAP and REST servers → LIMS MPI sender, LIMS TRRR sender, WRRS Queue ID Update (§2.1.3a) |
 | `local-inthub-mpi-sender-ingress` | queue | Transformers, WDS server → MPI sender |
-| `local-inthub-mpi-mock-receiver` | queue, **no session** | Mock receiver's forwarding sink |
+| `local-inthub-mpi-mock-receiver` | queue, **no session** | Queue mock receiver's forwarding sink; no flow uses it ([`11-mock-receivers.md`](11-mock-receivers.md) §5.6) |
 | `local-inthub-cav-paris-mpi-sender-ingress` / `-sub` | topic / subscription | Paris server → Paris MPI sender (§2.1.3) |
 | `local-inthub-mosaiq-mpi-sender-ingress` / `-sub` | topic / subscription | Mosaiq server → Mosaiq MPI sender (§2.1.3) |
 | `local-inthub-risp-mpi-sender-ingress` / `-sub` | topic / subscription | RISP transformer → RISP MPI sender (§2.1.3) |

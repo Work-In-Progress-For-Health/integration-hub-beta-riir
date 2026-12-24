@@ -20,11 +20,18 @@ name = "ultra7"
 path = "src/main.rs"
 
 [dependencies]
+# The flow schemas, so `validate` gives the servers' own answer.
+ihb-validation.workspace = true
 roxmltree.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
 uuid.workspace = true
+
+# The servers and the transformer that `validate` is held to, in tests only.
+[dev-dependencies]
+hl7-rest-server.workspace = true
+xml-fhir-proms-transformer.workspace = true
 
 [lints]
 workspace = true

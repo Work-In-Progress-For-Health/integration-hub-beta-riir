@@ -323,3 +323,7 @@ traffic".
 §5.5 Tests: `EGRESS_TOPIC_NAME` alone starts log-only; topic plus
 connection string forwards; topic without connection is log-only; no
 variables is valid.
+
+§5.6 **Every local MLLP flow delivers here** (upstream `#497`), PHW, ChemoCare
+and MPI outbound included since 2026-12-24. No flow delivers to the queue mock of
+§2, which starts only with its own profile, `queue-mock-receiver`.

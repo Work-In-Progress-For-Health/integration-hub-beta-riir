@@ -34,6 +34,8 @@ END;
 GO
 
 -- Arguments are text and are stored exactly as received (leading zeroes retained).
+-- A @NewIdentifier of MOCK_ERROR raises a SQL error and stores nothing (upstream #528), so a
+-- test can reach the path where `db-sender` dead-letters the message.
 CREATE OR ALTER PROCEDURE dbo.spUpdateIdentifier
     @OldIdentifier                   VARCHAR(100),
     @OldIdentifierAssigningAuthority VARCHAR(50),
@@ -41,6 +43,11 @@ CREATE OR ALTER PROCEDURE dbo.spUpdateIdentifier
 AS
 BEGIN
     SET NOCOUNT ON;
+
+    IF @NewIdentifier = 'MOCK_ERROR'
+    BEGIN
+        THROW 50001, 'Mock SQL error requested by MOCK_ERROR', 1;
+    END;
 
     BEGIN TRY
         INSERT INTO dbo.IdentifierUpdate (OldIdentifier, OldIdentifierAssigningAuthority, NewIdentifier)

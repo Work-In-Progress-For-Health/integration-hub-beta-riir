@@ -1470,8 +1470,8 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       `rest-sender` with its CDR profile (`#503`), core reference through the
       lookup service (`#518`, `#530`) and the `wds-to-cdr` Compose profile, and
       the dashboard (`#490` to `#493`, `#521`, `#522`, `#524`, `#526`, with
-      every flow on it). Next: the developer tools (`#489`, `#497`, `#509`,
-      `#511`, `#528`).
+      every flow on it), `ultra7 validate` (`#489`, `#509`) and the mock
+      receivers (`#497`, `#528`). Left: `promslens` (`#511`).
 - [ ] **W14** Dashboard: an exception or retry query that fails shows as none
       ([`spec/15`](spec/15-dashboard.md) §10.8.3). `buswatch` still loads its font
       from Google (§2.5.2 there is the dashboard's rule).

@@ -55,7 +55,7 @@ like it belongs in all three, it belongs in the runtime.
 | `message-replay-job` | Replays stored messages onto the bus |
 | `hl7-mock-receiver`, `http-mock-receiver` | Test doubles |
 | `buswatch` | Developer tool: browse queues and messages |
-| `ultra7` | Developer tool: send synthetic HL7/XML/JSON test messages over MLLP, REST or SOAP, repeating with one field changing. Terminal port of the Tk GUI (`spec/ultra7-test-message-sender.md`); in no image |
+| `ultra7` | Developer tool: send synthetic HL7/XML/JSON test messages over MLLP, REST or SOAP, repeating with one field changing, and check a message before it goes. Terminal port of the Tk GUI (`spec/ultra7-test-message-sender.md`); in no image |
 | `integration-hub-tester` | Developer tool: run one message through one component's real library code (transformers, servers, senders) with no Service Bus, and show the result. Terminal port of the Tk "Component Tester" (`spec/integration-hub-tester-component-preview.md`); in no image |
 | `dashboard` | Operations dashboard: flow health, alarms, e-mail |
 | `lookup-service` | Reference-data lookup service for transformers: keyed tables over HTTP, CSV upload, GUI. Phase 1, not production ready; read-only seed store only (`spec/20-lookup-service.md`) |

@@ -643,6 +643,12 @@ checked:** the widths of `spUpdateIdentifier`'s parameters (§7.8.1 does for
 `prQueueIdUpdate`); no WCRS database was available, so a value wider than its
 column may be silently truncated. Find the widths before first deployment.
 
+§7.9a **The local procedures of §7.9 and §7.10 fail on request** (upstream
+`#528`). A new identifier of `MOCK_ERROR` raises SQL error 50001 and stores
+nothing, which is `Fatal` (§7.3), so the message is dead-lettered. Any other value
+is stored. Tests, against a real SQL Server: `mock_error_is_fatal_for_trrr_and_stores_nothing`
+and `mock_error_is_fatal_for_wcrs_and_stores_nothing`.
+
 §7.10 **TRRR identifier update** (`DB_PROCEDURE_TYPE=trrr`; upstream `#458`,
 reworked by `#467`, `senders/db_sender_trrr`). Upstream shipped this as a
 second image; here it is a fourth procedure of the same one (the design of

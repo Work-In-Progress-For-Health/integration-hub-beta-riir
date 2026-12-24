@@ -4081,11 +4081,14 @@ dependencies = [
 name = "ultra7"
 version = "0.2.2"
 dependencies = [
+ "hl7-rest-server",
+ "ihb-validation",
  "roxmltree 0.21.3",
  "serde",
  "serde_json",
  "time",
  "uuid",
+ "xml-fhir-proms-transformer",
 ]
 
 [[package]]

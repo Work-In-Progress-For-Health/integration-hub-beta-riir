@@ -30,7 +30,7 @@
 
 use db_sender::AppConfig;
 use db_sender::db::{FailureKind, ProcedureRunner, SqlRunner};
-use db_sender::idupdate::IdUpdate;
+use db_sender::idupdate::{IdUpdate, IdentifierUpdate};
 use db_sender::trrr::parse_request;
 use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio::net::TcpStream;
@@ -41,6 +41,9 @@ const SCRIPT: &str = include_str!("../../../local/sql/init-drs-db.sql");
 
 /// The script that creates `Clinical_Results` and `dbo.spProcessIdUpdate`.
 const TRRR_SCRIPT: &str = include_str!("../../../local/sql/init-clinical-results-db.sql");
+
+/// The script that creates `NDR` and `dbo.spUpdateIdentifier`.
+const NDR_SCRIPT: &str = include_str!("../../../local/sql/init-ndr-db.sql");
 
 fn password() -> String {
     std::env::var("MSSQL_SA_PASSWORD").expect("MSSQL_SA_PASSWORD; see this file's documentation")
@@ -404,4 +407,71 @@ async fn trrr_validates_varchar_bounds_against_the_supplied_schema() {
     )
     .await;
     assert_eq!(written.as_deref(), Some("0"));
+}
+
+/// `spec/10-senders.md` §7.9 and §7.10, upstream `#528`: `MOCK_ERROR` as the new
+/// identifier makes each identifier procedure raise. That is fatal, so the
+/// message is dead-lettered, and nothing is stored.
+#[tokio::test]
+async fn mock_error_is_fatal_for_trrr_and_stores_nothing() {
+    apply_trrr_script().await;
+    let old = unique("ME");
+    let mut runner = runner_for_database("Clinical_Results", "dbo.spProcessIdUpdate", "trrr", "60");
+    for request in [
+        format!(
+            r#"{{"LIMSIdentifier":"{old}","NewIdentifier":"MOCK_ERROR","NewIdentifierAssigningAuthority":"NHS"}}"#
+        ),
+        format!(
+            r#"{{"OldIdentifier":"{old}","OldIdentifierAssigningAuthority":"NHS","NewIdentifier":"MOCK_ERROR","NewIdentifierAssigningAuthority":"NHS"}}"#
+        ),
+    ] {
+        let error = runner
+            .execute_trrr(&parse_request(&request).unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Fatal, "{error}");
+        assert_eq!(error.code, 50001, "{error}");
+    }
+    let stored = scalar_in(
+        "Clinical_Results",
+        &format!(
+            "SELECT CAST((SELECT COUNT(*) FROM dbo.TRRRIdentifierUpdate WHERE LIMSIdentifier = '{old}') \
+             + (SELECT COUNT(*) FROM dbo.TRRRIdentifierMerge WHERE OldIdentifier = '{old}') AS varchar(10))"
+        ),
+    )
+    .await;
+    assert_eq!(stored.as_deref(), Some("0"));
+}
+
+/// The same for WCRS (`spec/10-senders.md` §7.9): a good update is stored, and
+/// `MOCK_ERROR` is fatal and stores nothing.
+#[tokio::test]
+async fn mock_error_is_fatal_for_wcrs_and_stores_nothing() {
+    apply_batches(NDR_SCRIPT).await;
+    let old = unique("WE");
+    let mut runner =
+        runner_for_database("NDR", "dbo.spUpdateIdentifier", "update_identifier", "60");
+    let mut update = IdentifierUpdate {
+        old_identifier: old.clone(),
+        old_authority: "140".into(),
+        new_identifier: "MOCK_ERROR".into(),
+    };
+    let error = runner.execute_update_identifier(&update).await.unwrap_err();
+    assert_eq!(error.kind, FailureKind::Fatal, "{error}");
+    assert_eq!(error.code, 50001, "{error}");
+
+    update.new_identifier = "0012".into();
+    runner.execute_update_identifier(&update).await.unwrap();
+    let stored = scalar_in(
+        "NDR",
+        &format!(
+            "SELECT MAX(NewIdentifier) FROM dbo.IdentifierUpdate WHERE OldIdentifier = '{old}'"
+        ),
+    )
+    .await;
+    assert_eq!(
+        stored.as_deref(),
+        Some("0012"),
+        "only the good one, zeroes kept"
+    );
 }

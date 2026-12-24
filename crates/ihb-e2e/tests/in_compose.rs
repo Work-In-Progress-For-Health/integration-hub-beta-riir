@@ -62,6 +62,7 @@ use std::time::{Duration, Instant};
 use ihb_bus::connection::Endpoint;
 use ihb_bus::live::LiveBus;
 use ihb_bus::message::Outcome;
+use ihb_e2e::compose_file::{profiles, services};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -70,15 +71,9 @@ const EMULATOR: &str = "Endpoint=sb://127.0.0.1;\
      SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;\
      UseDevelopmentEmulator=true;";
 
-/// Where every flow ends up: the mock receiver's egress queue, non-session
-/// per `spec/01-architecture.md` §4.1.
-const MOCK_EGRESS: &str = "local-inthub-mpi-mock-receiver";
-
-/// Where the **dedicated-sender** flows end up instead: the topic mock
-/// receiver's verifier subscription, and the session its `.env` publishes
-/// under (`local/mpi-hl7-topic-mock-receiver.env`). Paris and Mosaiq moved to
-/// a topic-fed sender and the topic mock receiver, per
-/// `spec/01-architecture.md` §2.1.3, so the queue above never sees them.
+/// Where every MLLP flow ends up: the topic mock receiver's verifier
+/// subscription, and the session its `.env` publishes under
+/// (`local/mpi-hl7-topic-mock-receiver.env`, `spec/11-mock-receivers.md` §5.6).
 const TOPIC_MOCK_EGRESS: &str = "local-inthub-hl7-topic-mock-receiver";
 const TOPIC_MOCK_SUBSCRIPTION: &str = "local-inthub-hl7-topic-mock-receiver-verifier";
 const TOPIC_MOCK_SESSION: &str = "mock";
@@ -108,9 +103,6 @@ struct Flow {
     /// Whether a transformer sits in the middle. Not used to weaken an
     /// assertion — recorded so a failure says which shape broke.
     transformed: bool,
-    /// Whether the flow ends at the topic mock receiver rather than the
-    /// queue one (`spec/01-architecture.md` §2.1.3).
-    topic_sink: bool,
 }
 
 /// The five MLLP flows.
@@ -125,7 +117,6 @@ const FLOWS: &[Flow] = &[
         sample: include_str!("../../../local/sample_messages/phw-to-mpi.sample.hl7"),
         control_id: "202505052323364444444444",
         transformed: true,
-        topic_sink: false,
     },
     Flow {
         profile: "pims-to-mpi",
@@ -133,7 +124,6 @@ const FLOWS: &[Flow] = &[
         sample: include_str!("../../../local/sample_messages/pims-to-mpi.sample.hl7"),
         control_id: "48209218",
         transformed: true,
-        topic_sink: true,
     },
     Flow {
         profile: "chemo-to-mpi",
@@ -141,7 +131,6 @@ const FLOWS: &[Flow] = &[
         sample: include_str!("../../../local/sample_messages/chemocare-to-mpi.sample.hl7"),
         control_id: "951317629075403",
         transformed: true,
-        topic_sink: false,
     },
     Flow {
         profile: "paris-to-mpi",
@@ -149,7 +138,6 @@ const FLOWS: &[Flow] = &[
         sample: include_str!("../../../local/sample_messages/paris-to-mpi.sample.hl7"),
         control_id: "185352920250619115040",
         transformed: false,
-        topic_sink: true,
     },
     Flow {
         profile: "mosaiq-to-mpi",
@@ -157,7 +145,6 @@ const FLOWS: &[Flow] = &[
         sample: include_str!("../../../local/sample_messages/mosaiq-to-mpi.sample.hl7"),
         control_id: "185352920250619115040",
         transformed: false,
-        topic_sink: true,
     },
 ];
 
@@ -253,38 +240,21 @@ fn bring_up(profile: &str) {
 /// emulator's connection quota (`spec/14-buswatch.md` §6.1) refused the
 /// next connection.
 ///
-/// So every profile is named, every time.
-/// Taken from `local/docker-compose.yml`; `compose` accepts a profile name
-/// that does not exist **without complaint**, so a typo here does not fail
-/// — it silently leaves those containers running. The assertion at the end
-/// of `tear_down` is what actually catches that.
-const ALL_PROFILES: &[&str] = &[
-    "phw-to-mpi",
-    "pims-to-mpi",
-    "pms-to-mpi",
-    "cav-pms-to-wcrs",
-    "cav-pms-to-wrrs",
-    "chemo-to-mpi",
-    "paris-to-mpi",
-    "mosaiq-to-mpi",
-    "risp-to-mpi",
-    "lims-to-mpi",
-    "lims-to-wrrs",
-    "lims-to-trrr",
-    "lims-to-trrr-update",
-    "lims-to-trrr-merge",
-    "lims-to-trrr-mllp",
-    "mpi-to-topic",
-    "wpas-to-proms",
-    "wds-to-cdr",
-    "dashboard",
-    "replay",
-];
+/// So every profile is named, every time, and the names are read from the file:
+/// `compose` accepts a profile that does not exist without complaint, and the
+/// list once kept here had missed two that did.
+fn all_profiles() -> Vec<String> {
+    let text = std::fs::read_to_string(root().join(COMPOSE)).expect("the compose file is there");
+    let all = profiles(&services(&text));
+    assert!(!all.is_empty(), "no profile read from {COMPOSE}");
+    all
+}
 
 /// Stop everything, so the next profile starts from nothing.
 fn tear_down() {
+    let every = all_profiles();
     let mut args = Vec::new();
-    for profile in ALL_PROFILES {
+    for profile in &every {
         args.push("--profile");
         args.push(profile);
     }
@@ -415,18 +385,11 @@ fn prepared(flow: &Flow, marker: &str) -> String {
         .replace(flow.control_id, marker)
 }
 
-/// Open a receiver on the flow's sink: the topic mock's session or the
-/// queue mock.
+/// Open a receiver on the topic mock's session.
 ///
-/// A topic session may not exist until the first message lands, so ask
+/// The session may not exist until the first message lands, so ask
 /// again for a while, as `phw_to_mpi` does for its sessions.
-async fn open_sink(bus: &LiveBus, topic_sink: bool) -> ihb_bus::live::LiveReceiver {
-    if !topic_sink {
-        return bus
-            .queue_receiver(MOCK_EGRESS)
-            .await
-            .expect("the mock egress queue exists");
-    }
+async fn open_sink(bus: &LiveBus) -> ihb_bus::live::LiveReceiver {
     for _ in 0..240 {
         if let Ok(receiver) = bus
             .subscription_receiver(
@@ -441,6 +404,59 @@ async fn open_sink(bus: &LiveBus, topic_sink: bool) -> ihb_bus::live::LiveReceiv
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     panic!("the topic mock receiver's session became available");
+}
+
+/// Whether the message carrying `marker` was delivered to the topic mock.
+async fn reached_the_mock(bus: &LiveBus, marker: &str) -> bool {
+    // Drain the mock receiver's egress until this run's marker appears.
+    // Everything received on the way is settled, so a queue left dirty
+    // by an earlier run is cleaned up rather than getting in the way.
+    let mut receiver = Some(open_sink(bus).await);
+
+    // Twelve receives, not three. Each hop waits out its own receive
+    // window on an idle queue (§5.1.2's sixty seconds), and there are
+    // three hops: measured end to end at roughly **four minutes** on a
+    // cold emulator. An earlier version of this test allowed a third
+    // of that and reported a working flow as broken.
+    let mut arrived = false;
+    for _ in 0..12 {
+        // No `tokio::time::timeout` around this receive: cancelling one
+        // loses messages the broker has already handed over
+        // (`spec/03-message-bus.md` §5.5).
+        //
+        // A session receiver here has no lock renewer, and this wait
+        // outlives a lock. A lost session is reopened, not retried, as
+        // the services do (`spec/03-message-bus.md` §5.1.5).
+        let live = receiver.take().expect("a receiver is open");
+        let batch = match live.receive(50).await {
+            Ok(batch) => batch,
+            Err(error) if error.is_session_lost() => {
+                // The dead receiver goes first: while it lives it still
+                // holds the session, and the broker refuses a second
+                // receiver on it (§8.1.3).
+                drop(live);
+                receiver = Some(open_sink(bus).await);
+                continue;
+            }
+            Err(error) => panic!("receiving works: {error}"),
+        };
+        receiver = Some(live);
+        for message in &batch {
+            if String::from_utf8_lossy(&message.body).contains(marker) {
+                arrived = true;
+            }
+            receiver
+                .as_ref()
+                .expect("a receiver is open")
+                .settle(message, Outcome::Accepted)
+                .await
+                .expect("settling works");
+        }
+        if arrived {
+            break;
+        }
+    }
+    arrived
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -467,55 +483,7 @@ async fn every_mllp_flow_carries_its_sample_through_the_containers() {
             flow.profile
         );
 
-        // Drain the mock receiver's egress until this run's marker appears.
-        // Everything received on the way is settled, so a queue left dirty
-        // by an earlier run is cleaned up rather than getting in the way.
-        let mut receiver = Some(open_sink(&bus, flow.topic_sink).await);
-
-        // Twelve receives, not three. Each hop waits out its own receive
-        // window on an idle queue (§5.1.2's sixty seconds), and there are
-        // three hops: measured end to end at roughly **four minutes** on a
-        // cold emulator. An earlier version of this test allowed a third
-        // of that and reported a working flow as broken.
-        let mut arrived = false;
-        for _ in 0..12 {
-            // No `tokio::time::timeout` around this receive: cancelling one
-            // loses messages the broker has already handed over
-            // (`spec/03-message-bus.md` §5.5).
-            //
-            // A session receiver here has no lock renewer, and this wait
-            // outlives a lock. A lost session is reopened, not retried, as
-            // the services do (`spec/03-message-bus.md` §5.1.5).
-            let live = receiver.take().expect("a receiver is open");
-            let batch = match live.receive(50).await {
-                Ok(batch) => batch,
-                Err(error) if error.is_session_lost() => {
-                    // The dead receiver goes first: while it lives it still
-                    // holds the session, and the broker refuses a second
-                    // receiver on it (§8.1.3).
-                    drop(live);
-                    receiver = Some(open_sink(&bus, flow.topic_sink).await);
-                    continue;
-                }
-                Err(error) => panic!("receiving works: {error}"),
-            };
-            receiver = Some(live);
-            for message in &batch {
-                if String::from_utf8_lossy(&message.body).contains(&marker) {
-                    arrived = true;
-                }
-                receiver
-                    .as_ref()
-                    .expect("a receiver is open")
-                    .settle(message, Outcome::Accepted)
-                    .await
-                    .expect("settling works");
-            }
-            if arrived {
-                break;
-            }
-        }
-
+        let arrived = reached_the_mock(&bus, &marker).await;
         assert!(
             arrived,
             "{} ({}) did not deliver marker {marker} to the mock receiver",
@@ -618,6 +586,13 @@ async fn the_lims_soap_flow_reaches_its_topic() {
     assert!(
         arrived,
         "the SOAP ingress accepted the message but {marker} never reached {LIMS_INGRESS}/{LIMS_SUBSCRIPTION}"
+    );
+
+    // And at the far end. The topic alone did not show that the profile had
+    // no receiver for its sender (`spec/18-deployment.md` §5.2.5).
+    assert!(
+        reached_the_mock(&bus, &marker).await,
+        "{marker} reached the topic but lims-mpi-hl7-sender did not deliver it"
     );
 
     let _ = receiver.close().await;

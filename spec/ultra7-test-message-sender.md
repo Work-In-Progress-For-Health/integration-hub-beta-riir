@@ -59,6 +59,11 @@ built-in mock MLLP and HTTP receivers and the Test Connection button are also
 not ported; `http-mock-receiver` and `hl7-mock-receiver` are this workspace's
 mocks. So the two mock presets are omitted from §7.6.
 
+§2.4 **Upstream sync, 24 Dec 2026 (`#489`, `#509`).** Ported: message
+validation (§11), and the warning before sending, as `send --validate` (§11.6).
+**Not ported, no counterpart:** the Validation Inspector window, the status pill
+and highlighting. `#509` tidies Python that is not here.
+
 ---
 
 ## §3 Project files
@@ -256,11 +261,13 @@ there is one failed result labelled with the first send. Delay applies in
 ## §9 Command line
 
 §9.1 `ultra7 [--dir DIR] <command>`; `DIR` defaults to §3.1's. Commands:
-`projects`; `presets`; `send PROJECT [--repeat N] [--delay-ms N] [--only NAME]...`;
+`projects`; `presets`;
+`send PROJECT [--repeat N] [--delay-ms N] [--only NAME]... [--validate]`;
+`validate FILE [--profile P]`; `validate --project PROJECT [--profile P]` (§11);
 `export PROJECT OUT_DIR`; `detect FILE`; `format FILE`.
 
-§9.2 Exit status is 0 on success; 1 when any send failed or a command
-failed; 2 on a usage error.
+§9.2 Exit status is 0 on success; 1 when any send failed, a message has a
+validation error, or a command failed; 2 on a usage error.
 
 §9.3 Each send prints one line, `<label> OK|ERROR <latency>ms <detail>`,
 on stdout (§1.3).
@@ -277,3 +284,67 @@ Python module (`tests/models.rs`, `iteration.rs`, `detect.rs`,
 `test_export`, `test_storage` and `test_senders` (the last against in-process
 `std` servers on `127.0.0.1:0`, no external service). Each cites the clause
 it protects.
+
+---
+
+## §11 Validating a message
+
+Upstream `#489`. Implemented by `src/validate/`, tested by `tests/validation.rs`.
+
+§11.1 `ultra7 validate FILE` checks one file, and `--project PROJECT` checks every
+message of a project, disabled ones too, since they can be sent by name. A file's
+format is taken from its first character, not from `detect` (§5.1): JSON that does
+not parse is reported as broken JSON, not as HL7 with no `MSH`.
+
+§11.2 **Profiles.** `auto`, `standard` (the release `MSH-12` declares), the flow
+schemas `phw`, `paris`, `chemo`, `pims`, `mosaiq` and `wds`, `risp`, `fhir` and
+`proms`. A profile that cannot apply to the message is an error: a check that was
+not made must not look like one that passed.
+
+§11.2.1 `auto` takes the profile the project's endpoint suggests, by the ports and
+paths of the local stack, if it suits the message, and otherwise goes by the
+content. A test reads each local server's env file and compares its port and
+`HL7_VALIDATION_FLOW` with this table, so CAV PMS (2585, the PHW schemas) and WDS
+(2582), which upstream does not have, are in it.
+
+§11.3 An **error** is something the Hub would refuse, or that makes the message
+unreadable or wrong about its patient. A **warning** may still be accepted. A
+message with only warnings is valid.
+
+§11.4 **What is checked.** By content: HL7 v2; JSON with a `messageContent` string,
+which is opened; FHIR as JSON or XML; the WPAS event request; HL7 v2.xml, and a
+SOAP envelope with either kind of HL7 in it, which are opened too. Anything else
+is only parsed.
+
+§11.4.1 *HL7:* the header fields a receiver needs, segment codes, the segments the
+message type needs, dates, and NHS numbers in `PID-3` and `PID-19`. Dates are
+checked against the calendar: `20260230` is not one. **Deviation:** a malformed
+`MSH-7` is a warning; upstream's error would refuse PHW's own messages, which the
+Hub accepts ([`06-validation.md`](06-validation.md) §3.3.2a).
+
+§11.4.2 *Flow profiles* call `ihb-validation` as `hl7-server` does, so the tool
+gives the server's answer. That validator stops at its first problem.
+**Deviation:** a structure the flow has no schema for is an error, not a warning,
+because the server refuses it. *RISP:* the rules of
+[`19-rest-servers.md`](19-rest-servers.md) §5.3 and the schemas of §6.4. The rules
+are written out here, since `hl7-rest-server` would bring a web server and a
+message bus with it, and a test compares the two over 126 headers.
+
+§11.4.3 *FHIR R4 and R4B:* resource types, Bundle type and entries, `MessageHeader`
+first in a message Bundle, `urn:uuid:` references that resolve, the few required
+fields of the resources the Hub sends, dates and NHS numbers. JSON and XML are
+read into one form and share the rules. This is **not** conformance to a FHIR
+profile, and a Bundle that passes can still be refused.
+
+§11.4.4 *WPAS:* the event code, a patient identifier and name, dates, and the NHS
+number. The event codes are the ones `xml-fhir-proms-transformer` knows, and a
+test compares them.
+
+§11.5 **A finding quotes nothing from the message.** It gives the line, the field
+and what is wrong. **Deviation:** upstream shows the NHS number, date or name. A
+report is what gets pasted into a ticket, and §1.2 cannot be enforced.
+
+§11.6 `send --validate` checks the messages it is about to send, as stored (before
+§4's iteration), against the endpoint. If one has an error it prints the reports
+and sends **nothing**, with exit status 1. Off by default, as upstream, because
+sending a malformed message is a legitimate test.

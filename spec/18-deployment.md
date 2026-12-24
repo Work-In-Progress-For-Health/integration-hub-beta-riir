@@ -311,9 +311,9 @@ phw-to-mpi     paris-to-mpi     chemo-to-mpi     pims-to-mpi     dashboard
 (upstream `7157ee3`, `2b26c7f`). `paris-to-mpi`, `mosaiq-to-mpi` and
 `risp-to-mpi` each run a **dedicated `hl7-sender`** (`paris-mpi-hl7-sender`,
 `mosaiq-mpi-hl7-sender`, `risp-mpi-hl7-sender`) fed by a topic subscription,
-delivering to `mpi-hl7-topic-mock-receiver`; none of them starts the shared
-`mpi-hl7-sender` or the queue `mpi-hl7-mock-receiver`
-(`01-architecture.md` §2.1.3). The Paris server service and env file are
+delivering to `mpi-hl7-topic-mock-receiver`, as every MLLP flow does
+([`11-mock-receivers.md`](11-mock-receivers.md) §5.6); none of them starts the
+shared `mpi-hl7-sender` (`01-architecture.md` §2.1.3). The Paris server service and env file are
 `cav-paris-hl7-server` (upstream `9e797ac`), and its `MICROSERVICE_ID` is
 `cav_paris_hl7_server`. `risp-to-mpi` holds only its sender here: the REST
 server and its core-reference transformer have no Compose service yet, so
@@ -377,6 +377,14 @@ server's topic is set in Compose and not in `wds-hl7-server.env`, which keeps th
 queue of §5.2 (`01-architecture.md` §2.1.5). The test
 `the_wds_flow_reaches_the_cdr_mock` sends an `A28` in at 2582 and reads it, translated
 and readdressed, from what the mock forwards.
+
+§5.2.5 **A profile starts every service its services call.** For each
+profile, a service that an env file names as a host must be in it. The test
+`a_profile_starts_every_service_its_services_call` (`ihb-e2e`) reads the Compose
+file and the env files, and needs no container. *Evidence:* `lims-to-mpi` started
+its sender and not the mock it delivers to, whatever §5.2.3 said, until
+2026-12-24. The container test had not noticed because it looked at the topic
+only; it now reads the message from the mock as well.
 
 §5.4 A profile is started with `podman compose --profile <name> up` and MUST
 reach a healthy state with no manual step.
