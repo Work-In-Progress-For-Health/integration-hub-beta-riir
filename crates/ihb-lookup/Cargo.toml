@@ -1,0 +1,23 @@
+[package]
+name = "ihb-lookup"
+description = "The client for lookup-service that the transformers share: one value by table and key, with retries, an optional Entra token and an optional cache."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+ihb-config.workspace = true
+ihb-identity.workspace = true
+ihb-runtime.workspace = true
+ihb-tls.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time"] }
+tokio-rustls.workspace = true
+
+[lints]
+workspace = true

@@ -1220,7 +1220,7 @@ mod file_store {
             .into_iter()
             .map(|r| r.definition.name)
             .collect();
-        assert_eq!(names, ["pims_to_mpi_codes"]);
+        assert_eq!(names, ["pims_to_mpi_codes", "wds_to_cdr_codes"]);
 
         let table = table(&store, "pims_to_mpi_codes").await;
         assert_eq!(table.definition.key_columns, ["code_type", "pims_code"]);

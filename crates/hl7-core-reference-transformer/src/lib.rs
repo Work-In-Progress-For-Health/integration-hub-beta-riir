@@ -21,20 +21,19 @@
 //! Implements `spec/09-transformers.md` §8.
 //!
 //! Six coded `PID` fields arrive in the source system's code system and
-//! leave in MPI's. The translation table lives in WRDS; this transformer
-//! fetches it once per message and translates client-side
-//! (`spec/09-transformers.md` §8.5), changing **only** those six fields and
-//! leaving every other byte of the message alone.
+//! leave in MPI's. The translation table lives in WRDS, fetched once per
+//! message and translated client-side (`spec/09-transformers.md` §8.5), or in
+//! `lookup-service`, asked once per field (§8.5a). Either way this changes
+//! **only** those six fields and leaves every other byte of the message alone.
 //!
 //! Where it fits: one hop between the `hl7-server` ingress queue and the MPI
-//! egress queue, run by [`ihb_transformer::main_loop::run`]. It is the only
-//! transformer that makes a network call per message (to WRDS, the Welsh
-//! Reference Data Service), which is why the lookup is behind the [`Rows`]
+//! egress queue, run by [`ihb_transformer::main_loop::run`]. It makes a
+//! network call for a message, which is why the lookup is behind the [`Codes`]
 //! trait and why a failure must be an error rather than a pass-through.
 //!
 //! # Fail closed
 //!
-//! If WRDS cannot be reached the message is abandoned (§8.6), not forwarded
+//! If the codes cannot be had the message is abandoned (§8.6), not forwarded
 //! with untranslated codes. A wrong code reaching MPI looks like a valid one.
 
 pub mod config;
@@ -43,7 +42,7 @@ use hl7_2::Message;
 use ihb_transformer::{TransformError, Transformer};
 use wrds_service::{Row, to_code};
 
-use crate::config::{FlowConfig, WrdsConfig};
+use crate::config::{FlowConfig, LookupConfig, WrdsConfig};
 
 /// Trigger events this transformer acts on (§8.1): `MSH-9.2`, trimmed, unless
 /// `SUPPORTED_TRIGGER_EVENTS` names others (§8.7a).
@@ -106,46 +105,175 @@ impl Rows for wrds_service::Client {
     }
 }
 
-/// The core reference mapping (§8).
+/// One coded value to translate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Coded {
+    /// The reference type, as [`FIELDS`] spells it.
+    pub kind: &'static str,
+    /// The source system's code; never empty (§8.4).
+    pub code: String,
+}
+
+/// Where translations come from (`CODE_TRANSLATION_SOURCE`, §8.7).
+pub trait Codes: Send {
+    /// The target code of each of `wanted`, in the same order; `""` clears the
+    /// field (§8.4).
+    ///
+    /// # Errors
+    ///
+    /// What failed, without a code in it: §8.6 abandons the message.
+    fn translate(
+        &self,
+        wanted: &[Coded],
+        from_system: &str,
+        to_system: &str,
+    ) -> Result<Vec<String>, String>;
+}
+
+impl Codes for Box<dyn Codes> {
+    fn translate(
+        &self,
+        wanted: &[Coded],
+        from_system: &str,
+        to_system: &str,
+    ) -> Result<Vec<String>, String> {
+        self.as_ref().translate(wanted, from_system, to_system)
+    }
+}
+
+/// Codes from WRDS: one fetch for the whole message (§8.5).
 ///
-/// Stateless between messages: the rows are fetched afresh for each one
-/// (§8.5), so a change to the WRDS table is seen on the next message and no
-/// cache can serve a stale code.
+/// The rows are fetched afresh each time, so a change to the WRDS table is seen
+/// on the next message and no cache can serve a stale code.
 #[derive(Debug)]
-pub struct CoreReference<R = wrds_service::Client> {
+pub struct Wrds<R = wrds_service::Client> {
     /// Where rows come from; a real client, or a fake in tests.
     source: R,
     /// `WRDS_LOOKUP_TABLE_NAME`: the WRDS table the `GetResultSet` runs against.
     lookup_table: String,
-    /// What this flow changes (§8.7a).
-    flow: FlowConfig,
 }
 
-impl CoreReference {
-    /// A transformer over a real WRDS client.
+impl Wrds {
+    /// Codes from a real WRDS.
     ///
     /// # Errors
     ///
     /// The client's [`wrds_service::Error::Tls`], for a certificate that
     /// cannot be loaded.
     pub fn from_config(config: &WrdsConfig) -> Result<Self, wrds_service::Error> {
-        let client = wrds_service::Client::new(
-            config.endpoint_url.clone(),
-            config.timeout,
-            config.client_cert_path.as_deref(),
-            config.local_fixture_path.clone(),
-        )?;
-        Ok(Self::new(client, config.lookup_table.clone()))
+        Ok(Self {
+            source: wrds_service::Client::new(
+                config.endpoint_url.clone(),
+                config.timeout,
+                config.client_cert_path.as_deref(),
+                config.local_fixture_path.clone(),
+            )?,
+            lookup_table: config.lookup_table.clone(),
+        })
     }
 }
 
-impl<R: Rows> CoreReference<R> {
-    /// A transformer over any source of rows, for tests and alternative
-    /// back ends. `lookup_table` is passed to every [`Rows::fetch`].
-    pub fn new(source: R, lookup_table: String) -> Self {
+impl<R> Wrds<R> {
+    /// Codes from any source of rows, for tests and the tester's demo.
+    pub const fn new(source: R, lookup_table: String) -> Self {
         Self {
             source,
             lookup_table,
+        }
+    }
+}
+
+impl<R: Rows> Codes for Wrds<R> {
+    fn translate(
+        &self,
+        wanted: &[Coded],
+        from_system: &str,
+        to_system: &str,
+    ) -> Result<Vec<String>, String> {
+        tracing::info!(
+            from_system,
+            to_system,
+            lookup_table = %self.lookup_table,
+            fields = wanted.len(),
+            "requesting WRDS mappings"
+        );
+        let rows = self
+            .source
+            .fetch(&self.lookup_table, from_system, to_system)
+            .map_err(|error| error.to_string())?;
+        // §8.4 — no match, or an empty `ToCode`, clears the field.
+        Ok(wanted
+            .iter()
+            .map(|coded| to_code(&rows, &coded.code, coded.kind))
+            .collect())
+    }
+}
+
+/// Codes from `lookup-service`: one request for each field, with the key
+/// `(reference type, code)` (§8.5a). The table is already for one pair of
+/// systems, so the systems are not asked about.
+#[derive(Debug)]
+pub struct Lookup {
+    /// The shared client.
+    client: ihb_lookup::Client,
+    /// `LOOKUP_TABLE_NAME`.
+    table: String,
+}
+
+impl Lookup {
+    /// Codes from a real lookup service.
+    ///
+    /// # Errors
+    ///
+    /// As [`ihb_lookup::Client::new`].
+    pub fn from_config(config: &LookupConfig) -> Result<Self, ihb_tls::TrustError> {
+        Ok(Self {
+            client: ihb_lookup::Client::new(config.client.clone())?,
+            table: config.table.clone(),
+        })
+    }
+}
+
+impl Codes for Lookup {
+    fn translate(&self, wanted: &[Coded], _: &str, _: &str) -> Result<Vec<String>, String> {
+        wanted
+            .iter()
+            .map(|coded| {
+                let key = [coded.kind, coded.code.as_str()];
+                match self
+                    .client
+                    .get(&self.table, ihb_lookup::Key::Positional(&key))
+                {
+                    // Clears the field, as a WRDS table with no such row does.
+                    Err(ihb_lookup::Error::KeyNotFound) => Ok(String::new()),
+                    // A table that is not there would clear every field of
+                    // every message, so it is a failure like any other (§8.6).
+                    answer => answer.map_err(|error| {
+                        format!("{error} (table '{}', {})", self.table, coded.kind)
+                    }),
+                }
+            })
+            .collect()
+    }
+}
+
+/// The core reference mapping (§8).
+///
+/// Stateless between messages.
+#[derive(Debug)]
+pub struct CoreReference<C> {
+    /// Where translations come from.
+    codes: C,
+    /// What this flow changes (§8.7a).
+    flow: FlowConfig,
+}
+
+impl<C: Codes> CoreReference<C> {
+    /// A transformer over any source of codes, for RISP → MPI until
+    /// [`CoreReference::with_flow`] says otherwise.
+    pub fn new(codes: C) -> Self {
+        Self {
+            codes,
             flow: FlowConfig::default(),
         }
     }
@@ -189,7 +317,7 @@ impl<R: Rows> CoreReference<R> {
     ///
     /// [`TransformError::Parse`] if the message cannot be re-parsed flat;
     /// [`TransformError::Rejected`] for an in-scope message about more than one
-    /// patient (§2.2.4), and when the WRDS lookup fails (§8.6). The
+    /// patient (§2.2.4), and when the lookup fails (§8.6). The
     /// text names the failure class, never a field value.
     fn translate(&self, message: &Message) -> Result<Option<Message>, TransformError> {
         // §8.3 — flat, so `PID` is found whatever structure carried it. The
@@ -218,13 +346,16 @@ impl<R: Rows> CoreReference<R> {
         }
 
         // §8.4 — an empty field, or the explicit null, takes no part.
-        let wanted: Vec<(&str, &str, String)> = FIELDS
+        let (paths, wanted): (Vec<&str>, Vec<Coded>) = FIELDS
             .iter()
             .filter(|(_, kind)| self.flow.translates(kind))
             .filter(|(path, _)| !ihb_fields::is_explicit_null(&flat, path))
-            .map(|(path, kind)| (*path, *kind, ihb_fields::read(&flat, path)))
-            .filter(|(_, _, value)| !value.is_empty())
-            .collect();
+            .map(|(path, kind)| {
+                let code = ihb_fields::read(&flat, path);
+                (*path, Coded { kind, code })
+            })
+            .filter(|(_, coded)| !coded.code.is_empty())
+            .unzip();
         if wanted.is_empty() {
             return Ok(Some(flat)); // §8.5 — no call at all.
         }
@@ -236,32 +367,24 @@ impl<R: Rows> CoreReference<R> {
         };
         let from_system = system(&self.flow.from_system, "MSH-3.1");
         let to_system = system(&self.flow.to_system, "MSH-5.1");
-        tracing::info!(
-            from_system,
-            to_system,
-            lookup_table = %self.lookup_table,
-            fields = wanted.len(),
-            "requesting WRDS mappings"
-        );
 
-        let rows = self
-            .source
-            .fetch(&self.lookup_table, &from_system, &to_system)
+        let translated = self
+            .codes
+            .translate(&wanted, &from_system, &to_system)
             // `Rejected`, not a silent pass-through: forwarding untranslated
             // codes would look valid to MPI (§8.6).
             .map_err(|error| {
                 TransformError::Rejected(format!("Core reference lookup failed: {error}"))
             })?;
 
-        for (path, kind, value) in wanted {
-            // §8.4 — no match, or an empty `ToCode`, clears the field.
-            flat.set(path, &to_code(&rows, &value, kind))?;
+        for (path, code) in paths.into_iter().zip(translated) {
+            flat.set(path, &code)?;
         }
         Ok(Some(flat))
     }
 }
 
-impl<R: Rows> Transformer for CoreReference<R> {
+impl<C: Codes> Transformer for CoreReference<C> {
     /// `CoreReference` (§8.8); appears in audit text and span names.
     fn name(&self) -> &'static str {
         "CoreReference"
@@ -366,7 +489,7 @@ mod tests {
 
     fn run(fake: &Fake, input: &str) -> Result<Message, TransformError> {
         let parsed = ihb_validation::parse(input).unwrap();
-        CoreReference::new(fake, "FioranoCodeTranslation".to_string()).transform(&parsed)
+        CoreReference::new(Wrds::new(fake, "FioranoCodeTranslation".to_string())).transform(&parsed)
     }
 
     fn read(message: &Message, path: &str) -> String {
@@ -442,7 +565,7 @@ mod tests {
 
     fn run_wds(fake: &Fake, input: &str) -> Message {
         let parsed = ihb_validation::parse(input).unwrap();
-        CoreReference::new(fake, "T".to_string())
+        CoreReference::new(Wrds::new(fake, "T".to_string()))
             .with_flow(wds_to_cdr())
             .transform(&parsed)
             .unwrap()
@@ -651,7 +774,7 @@ mod tests {
     fn the_name_is_core_reference() {
         // §8.8.
         let fake = Fake::with(vec![]);
-        let transformer = CoreReference::new(&fake, String::new());
+        let transformer = CoreReference::new(Wrds::new(&fake, String::new()));
         assert_eq!(Transformer::name(&transformer), "CoreReference");
     }
 }

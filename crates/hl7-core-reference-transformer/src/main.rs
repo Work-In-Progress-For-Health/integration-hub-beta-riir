@@ -28,12 +28,12 @@
 use std::process::ExitCode;
 
 use hl7_core_reference_transformer::CoreReference;
-use hl7_core_reference_transformer::config::{FlowConfig, WrdsConfig};
+use hl7_core_reference_transformer::config::{FlowConfig, Source};
 
 /// The name this reports itself as.
 const NAME: &str = "hl7-core-reference-transformer";
 
-/// Build the WRDS client, then hand the transformer to the shared receive
+/// Build the client for WRDS or the lookup service, then hand the transformer to the shared receive
 /// loop. Exits non-zero before touching the bus if configuration or the
 /// client certificate is unusable, so a bad deployment fails at start rather
 /// than on the first message.
@@ -42,7 +42,7 @@ fn main() -> ExitCode {
     ihb_fields::timestamp::capture_local_offset();
 
     let mut reader = ihb_config::Reader::from_env();
-    let config = WrdsConfig::read_into(&mut reader);
+    let source = Source::read_into(&mut reader);
     let flow = FlowConfig::read_into(&mut reader);
     let runtime_config = ihb_transformer::config::Config::read_into(&mut reader);
     if let Err(errors) = reader.finish() {
@@ -52,16 +52,16 @@ fn main() -> ExitCode {
 
     // Built before the runtime: loading the mTLS certificate is the failure
     // we want at start (see the module doc).
-    let transformer = match CoreReference::from_config(&config) {
-        Ok(transformer) => transformer.with_flow(flow),
+    let transformer = match source.connect() {
+        Ok(codes) => CoreReference::new(codes).with_flow(flow),
         Err(error) => {
             eprintln!("{NAME}: {error}");
             return ExitCode::FAILURE;
         }
     };
 
-    // Multi-thread, deliberately: the WRDS lookup blocks a worker
-    // (`wrds_service::Client::get_result_set_blocking`).
+    // Multi-thread, deliberately: either source blocks a worker
+    // (`wrds_service::Client::get_result_set_blocking`, `ihb_lookup::Client::get`).
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {

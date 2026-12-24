@@ -592,6 +592,133 @@ services:
         aliases:
           - "promptly-mock-receiver"
 
+  # WDS -> CDR (spec/18-deployment.md section 5.2.4): the MLLP server publishes to a
+  # topic; the core reference transformer takes A28 and A31 from it, translates sex
+  # and title through lookup-service and readdresses them to 370; rest-sender posts
+  # them to the CDR mock.
+  wds-hl7-server:
+    container_name: "ihb-rs-wds-hl7-server"
+    image: "ihb-rs/hl7-server:${IHB_TAG:-dev}"
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        BIN: hl7-server
+    env_file:
+      - ./wds-hl7-server.env
+    environment:
+      # Upstream publishes to a topic named local-inthub-mpi-sender-ingress. Here
+      # that name is still a queue (spec/01-architecture.md section 2.1.4), so this
+      # flow has a topic of its own. A blank queue name is no queue.
+      EGRESS_QUEUE_NAME: ""
+      EGRESS_TOPIC_NAME: "local-inthub-wds-hl7-output"
+      EGRESS_SESSION_ID: "wds"
+    ports:
+      - "2582:2582"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/health-probe"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: on-failure
+    depends_on:
+      sb-emulator:
+        condition: service_started
+    profiles:
+      - wds-to-cdr
+    networks:
+      integration-hub:
+        aliases:
+          - "wds-hl7-server"
+
+  wds-cdr-coreref-transformer:
+    container_name: "ihb-rs-wds-cdr-coreref-transformer"
+    image: "ihb-rs/hl7-core-reference-transformer:${IHB_TAG:-dev}"
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        BIN: hl7-core-reference-transformer
+    env_file:
+      - ./wds-cdr-coreref-transformer.env
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/health-probe"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: on-failure
+    depends_on:
+      sb-emulator:
+        condition: service_started
+      lookup-service:
+        condition: service_healthy
+    profiles:
+      - wds-to-cdr
+    networks:
+      integration-hub:
+        aliases:
+          - "wds-cdr-coreref-transformer"
+
+  wds-cdr-sender:
+    container_name: "ihb-rs-wds-cdr-sender"
+    image: "ihb-rs/rest-sender:${IHB_TAG:-dev}"
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        BIN: rest-sender
+    env_file:
+      - ./wds-cdr-sender.env
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/health-probe"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: on-failure
+    depends_on:
+      sb-emulator:
+        condition: service_started
+      cdr-mock-receiver:
+        condition: service_started
+    profiles:
+      - wds-to-cdr
+    networks:
+      integration-hub:
+        aliases:
+          - "wds-cdr-sender"
+
+  cdr-mock-receiver:
+    container_name: "ihb-rs-cdr-mock-receiver"
+    image: "ihb-rs/http-mock-receiver:${IHB_TAG:-dev}"
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        BIN: http-mock-receiver
+    env_file:
+      - ./cdr-mock-receiver.env
+    ports:
+      - "127.0.0.1:8086:8080"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/health-probe", "8080"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: on-failure
+    depends_on:
+      sb-emulator:
+        condition: service_started
+    profiles:
+      - wds-to-cdr
+    networks:
+      integration-hub:
+        aliases:
+          - "cdr-mock-receiver"
+
   # Dedicated LIMS -> MPI sender (spec/18-deployment.md §5.2.3): subscription ingress from
   # the topic lims-soap-hl7-server publishes to, delivering to the topic mock receiver. It
   # replaces the shared queue-based mpi-hl7-sender in this profile, which nothing fed.
@@ -1406,7 +1533,7 @@ services:
       HOST: "0.0.0.0"
       PORT: "8080"
     volumes:
-      # The PIMS translation table (spec/20-lookup-service.md §7.5); replaces
+      # The PIMS and WDS translation tables (spec/20-lookup-service.md §7.5); replaces
       # the compiled-in seed for local runs, as upstream mounts it.
       - "./lookup-seed:/seed:ro"
     ports:
@@ -1423,6 +1550,7 @@ services:
     profiles:
       - lookup
       - pims-to-mpi
+      - wds-to-cdr
     networks:
       integration-hub:
         aliases:

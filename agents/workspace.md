@@ -41,11 +41,12 @@ like it belongs in all three, it belongs in the runtime.
 | `rest-server` | One image, `PIPELINE=generic` (SOAP or plain XML) or `hl7` |
 | `hl7-phw-transformer`, `hl7-chemo-transformer`, `hl7-pims-transformer` | PHW, ChemoCare, PIMS → MPI |
 | `xml-fhir-proms-transformer` | WPAS XML → FHIR R4B PROMs bundles |
-| `hl7-core-reference-transformer` | RISP → MPI: translates six coded `PID` fields through WRDS |
+| `hl7-core-reference-transformer` | RISP → MPI and WDS → CDR: translates coded `PID` fields through WRDS or `lookup-service` |
 | `hl7-wds-transformer` | WDS → WIS: passes `A28`/`A31`, refuses the rest |
 | `hl7-lims-wrrs-transformer` | LIMS → WRRS classifier: publishes each `A31`/`A40` once per matching mapping type |
 | `lims-trrr-mapper` | LIMS → TRRR: maps `A31`/`A40` to stored-procedure parameters as JSON |
 | `wrds-service` | Client for WRDS `GetResultSet` (Welsh Reference Data Service) code translation |
+| `ihb-lookup` | Client for `lookup-service`, shared by the PIMS and core reference transformers: retries, Entra token, optional cache |
 | `hl7-sender` | MLLP egress; also builds `hl7-subscription-sender` |
 | `soap-sender` | SOAP egress (http, or https with mTLS); also builds `soap-subscription-sender` |
 | `db-sender` | One topic subscription in, one SQL Server stored procedure out (WRRS, WCRS, TRRR) |

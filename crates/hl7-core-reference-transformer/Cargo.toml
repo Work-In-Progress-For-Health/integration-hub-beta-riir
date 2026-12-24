@@ -22,6 +22,8 @@ hl7-2.workspace = true
 ihb-bus.workspace = true
 ihb-config.workspace = true
 ihb-fields.workspace = true
+ihb-lookup.workspace = true
+ihb-tls.workspace = true
 ihb-transformer.workspace = true
 ihb-validation.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
@@ -29,6 +31,8 @@ tracing.workspace = true
 wrds-service.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
+lookup-service.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
 
 [lints]

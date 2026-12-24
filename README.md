@@ -162,6 +162,7 @@ crates/
   ihb-transformer                 the transformer runtime and its trait
   ihb-sender                      the sender runtime, throttle and pipeline
   wrds-service                    WRDS GetResultSet SOAP client
+  ihb-lookup                      Lookup service client the transformers share
   hl7-server                      MLLP ingress, one deployment per flow      [bin]
   hl7-soap-server                 SOAP/HTTP ingress for the LIMS flow        [bin]
   hl7-rest-server                 REST ingress (RISP REST to HL7)            [bin]
@@ -170,7 +171,7 @@ crates/
   hl7-chemo-transformer           ChemoCare → MPI                            [bin]
   hl7-pims-transformer            PIMS → MPI                                 [bin]
   hl7-wds-transformer             WDS → WIS (passes A28/A31)                 [bin]
-  hl7-core-reference-transformer  RISP → MPI (WRDS PID translation)          [bin]
+  hl7-core-reference-transformer  RISP → MPI, WDS → CDR (PID codes)          [bin]
   hl7-lims-wrrs-transformer       LIMS → WRRS classifier                     [bin]
   lims-trrr-mapper                LIMS → TRRR stored-procedure JSON mapper   [bin]
   xml-fhir-proms-transformer      WPAS XML → FHIR PROMs bundles              [bin]

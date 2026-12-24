@@ -724,52 +724,27 @@ and the failure and carries **neither the source code nor the target code**
 (deviation: upstream interpolates both; the source of `PID-16`/`PID-22` is
 free text from a clinical message, `index.md` §0.8). These are the failures:
 
-1. the base URL is unset (`REFERENCE_DATA_API_BASE_URL`);
+1. the base URL is unset (`LOOKUP_SERVICE_URL`);
 2. the request fails, or every retry does;
-3. `404`: no mapping;
-4. any other non-`200` status;
+3. `404` with `key_not_found`: no mapping;
+4. any other status but `200`, or no token to ask with;
 5. a body that is not JSON, or has no string `value`;
 6. a non-blank target code that does not match the pattern above.
 
 §5.10.4 **The request** is
-`GET {base}/api/v1/lookup/pims_to_mpi_codes?key.code_type=<code_type>&key.pims_code=<code>`
-with both values percent-encoded (everything except `A-Za-z0-9-_.~`), sending
-`Accept: application/json` and, when `REFERENCE_DATA_API_KEY` is set,
-`X-API-Key`. The response `value` is trimmed. The base URL has trailing `/`
-removed. `http` and `https` are both accepted; `https` verifies against
-`ihb_tls`'s roots (`18-deployment.md` §4).
+`GET {base}/api/v1/lookup/pims_to_mpi_codes?key.code_type=<code_type>&key.pims_code=<code>`,
+made by the client of [`20-lookup-service.md`](20-lookup-service.md) §13, whose §13.2
+gives the variables, the older `REFERENCE_DATA_API_` names among them. The `value`
+is trimmed.
 
-§5.10.4a **Known gap, shared with the Python.** `X-API-Key` is not a credential
-the lookup service accepts (`20-lookup-service.md` §12: bearer or Easy Auth
-only), so with lookup auth on this client is refused. Reproduced, not
-introduced; see
-[`docs/upstream/pims-lookup-auth-mismatch.md`](../docs/upstream/pims-lookup-auth-mismatch.md).
+§5.10.4a **Signing in.** The lookup service takes a bearer token or Easy Auth and
+nothing else (`20-lookup-service.md` §12), so where its authentication is on this
+transformer needs `LOOKUP_SERVICE_AUDIENCE` and an identity with the `Lookup.Reader`
+role. Until upstream `#518` it could only send `X-API-Key`, which was a gap in both
+(`docs/upstream/pims-lookup-auth-mismatch.md`).
 
-§5.10.5 **Tuning**, all optional: `REFERENCE_DATA_API_TIMEOUT_SECONDS`
-(default `5`, a positive number), `REFERENCE_DATA_API_MAX_RETRIES` (default
-`3`, a whole number >= 0) and `REFERENCE_DATA_API_RETRY_BACKOFF_SECONDS`
-(default `0.5`, a number >= 0). A connection or read failure, or a status of
-`429`, `502`, `503` or `504`, is retried up to `MAX_RETRIES` times, sleeping
-`backoff * 2^(n-1)` before the n-th retry for n >= 2 and not at all before the
-first (`urllib3` 2.x `Retry.get_backoff_time`). **No ceiling is declared:** a wait
-that cannot be computed (`2^(n-1)` past `u32`, or a negative wait) **ends the
-retrying** as running out of retries does, rather than being capped
-(`rust-checked-arithmetic` RCA-DECL-3); `backoff_before` returns `None`. A
-chunk size in a chunked answer is read off the network and never added to; one
-that runs past the data is `the chunked answer was truncated`. A value that is set and
-unparseable is a startup configuration error, reported with the others
-(`02-configuration.md` §1.4).
-
-§5.10.6 **The call blocks the worker.** `Transformer::transform` is
-synchronous and a session is processed one message at a time, so the client is
-synchronous too (a `std` socket, with a deadline on connect, read and write).
-On a multi-threaded runtime it runs inside `block_in_place`, so the session
-lock renewal and the health check are not starved for the length of a retry
-sequence.
-
-§5.10.7 **Deviation.** Upstream's `urllib3` pool reuses connections; this
-client opens one per lookup, because at most four lookups happen per message
-and a message per session is the ceiling. Redirects are not followed.
+§5.10.5 Retries, the time allowed and the blocking of the worker are
+`20-lookup-service.md` §13.5.
 
 ### §5.11 Egress properties
 
@@ -919,7 +894,16 @@ not called. Otherwise exactly one `GetResultSet` (§9) is made, filtered on
 `type` and `ToCode`, `ExactMatch` true, against `WRDS_LOOKUP_TABLE_NAME`.
 Each field is then translated from the rows already fetched.
 
-§8.6 **A WRDS failure is a transform error** (§1.6, row 1): the message is
+§8.5a **Codes from the lookup service** (`CODE_TRANSLATION_SOURCE=lookup`, upstream
+`#530`). Each field that qualifies under §8.4 is one request to the client of
+[`20-lookup-service.md`](20-lookup-service.md) §13, for `LOOKUP_TABLE_NAME` with the
+positional key `(reference type, code)`. The table is for one pair of systems, so
+§8.5's `FromSystem` and `ToSystem` are not used. `key_not_found` clears the field, and
+so does a row whose value is blank, as §8.4 does for WRDS. **Every other failure is
+§8.6's, a missing table included:** a mistyped table name would otherwise clear the
+fields of every message.
+
+§8.6 **A lookup failure is a transform error** (§1.6, row 1): the message is
 abandoned and retried. A message is never forwarded with codes that were
 meant to be translated and were not. The error text names the failure class
 (timeout, HTTP status, fault, unparseable), never a field value.
@@ -929,7 +913,10 @@ meant to be translated and were not. The error text names the failure class
 
 | Variable | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `WRDS_ENDPOINT_URL` | url | — | **Required.** The SOAP POST endpoint. |
+| `CODE_TRANSLATION_SOURCE` | `wrds` or `lookup` | `wrds` | Where codes come from, in any case. Only the chosen one's variables are read |
+| `LOOKUP_TABLE_NAME` | string | — | **Required** for `lookup` |
+| `LOOKUP_SERVICE_URL` | url | — | **Required** for `lookup`. The client's other variables are in `20-lookup-service.md` §13.2 |
+| `WRDS_ENDPOINT_URL` | url | — | **Required** for `wrds`. The SOAP POST endpoint. |
 | `WRDS_TIMEOUT_SECONDS` | u64 | `30` | Whole-request timeout; positive. |
 | `WRDS_CLIENT_CERT_PATH` | path | *(unset)* | One PEM file holding the client certificate chain and its private key, for mTLS. |
 | `WRDS_LOOKUP_TABLE_NAME` | string | `FioranoCodeTranslation` | |
@@ -955,7 +942,10 @@ sets `A28,A31`; `Sex,Title`; systems `129` and `100`; and `370` for both targets
 (all six translated; unrelated fields untouched; one lookup with the right
 filters; all-empty skips the call; explicit null untouched; no row clears the
 field; no `PID` unchanged; out-of-scope passes through), plus a merge trigger
-whose `PID` is nested (§8.3), and a WRDS failure abandoning the message.
+whose `PID` is nested (§8.3), and a WRDS failure abandoning the message. For §8.5a,
+`tests/lookup.rs` runs WDS → CDR against the real `lookup-service` over a socket: codes
+translated, an unknown and a blank one cleared, a missing table and an unreachable
+service refused.
 
 ---
 

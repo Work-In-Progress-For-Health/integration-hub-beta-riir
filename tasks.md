@@ -1467,7 +1467,9 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       the reliability fixes (`#498` to `#508`), the per-flow core reference
       settings (`#523`) and the PROMs bundles (`#512`, `#514` to `#517`,
       `#532` to `#534`), topic ingress for `soap-sender` (`#531`) and
-      `rest-sender` with its CDR profile (`#503`). Next: core reference through
-      the lookup service (`#518`, `#530`), then the WDS to CDR flow in Compose.
+      `rest-sender` with its CDR profile (`#503`), core reference through the
+      lookup service (`#518`, `#530`) and the `wds-to-cdr` Compose profile. Next:
+      the dashboard (`#490` to `#493`, `#521`, `#522`, `#524`, `#526`, and WDS →
+      CDR on it), then the developer tools.
 - [ ] **W11** Hub team or PHW: do live PHW control ids end with the patient's NHS
       number, as the test messages do? Not confirmed (spec/04 §2.13).

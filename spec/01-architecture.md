@@ -54,6 +54,7 @@ validation profile.
 | PIMS → MPI | `pims-to-mpi` | 2579 | `hl7-server` | `…-pims-transformer-ingress` | `hl7-pims-transformer` | `…-mpi-sender-ingress` | MPI |
 | MPI → Topic (outbound) | `mpi-to-topic` | 2580 | `hl7-server` | topic `mpihl7input` | *(none)* | subscriptions of `mpihl7input` | Downstream systems |
 | WDS → MPI | `wds-to-mpi` | 2582 | `hl7-server` | *(none)* | *(none)* | `…-mpi-sender-ingress` (queue here; a topic upstream, §2.1.3) | MPI |
+| WDS → CDR | `wds-to-cdr` | 2582 (the same server) | `hl7-server` | topic `…-wds-hl7-output` (§2.1.5) | `hl7-core-reference-transformer` | topic `…-wds-cdr-output` | Care Data Repository, by `rest-sender` |
 | Mosaiq → MPI | `mosaiq-to-mpi` | 2583 | `hl7-server` | *(none)* | *(none)* | topic `…-mosaiq-mpi-sender-ingress` (§2.1.3) | MPI |
 | RISP → MPI | `risp-to-mpi` | 8080 | `hl7-rest-server` | topic `…-core-reference-transformer-ingress` | `hl7-core-reference-transformer` | topic `…-risp-mpi-sender-ingress` (§2.1.3) | MPI (and WRRS, topic `…-wrrs-outbound`) |
 | LIMS → MPI | `lims-to-mpi` | 8082 (container 8080) | `rest-server` (generic pipeline, SOAP adapter; §2.1.3a) | topic `…-lims-hl7-input` (§2.1.3a) | *(none)*; `wrrs-idupd-dbsender` and `lims-trrr-hl7-sender` are further subscribers | subscription `…-lims-mpi-sender-sub` (`lims-mpi-hl7-sender`) | MPI (and WRRS, TRRR) |
@@ -105,6 +106,16 @@ shared name is what `ihb-e2e`'s `phw_to_mpi` and `in_compose` fixtures and
 share a name in one namespace, so migrating it means rewriting both
 emulator-backed tests, which cannot be run without a broker. It is recorded
 in `docs/upstream-sync-2026-10.md` and left as a queue until it can be run.
+
+§2.1.5 **WDS → CDR** (upstream `#503`, `#530`). A second reader of what the WDS
+server publishes: the subscription `local-inthub-wds-cdr-transformer-sub`, whose
+filter is `sys.SessionId = 'wds' AND user.MessageType IN ('A28', 'A31')`. The
+transformer translates sex and title and readdresses the message to `370`
+([`09-transformers.md`](09-transformers.md) §8.5a, §8.7a), and `rest-sender` posts it
+([`10-senders.md`](10-senders.md) §8.9). Upstream's topic is
+`…-mpi-sender-ingress`. That is a queue here (§2.1.4), so locally this flow has the
+topic `local-inthub-wds-hl7-output` instead, and the WDS server publishes to one or
+the other. WDS → MPI and WDS → CDR at once needs §2.1.4's migration.
 
 §2.1.2 Ports 2575, 2577–2583 and 8080 are the deployment contract. A
 service MUST bind the port given by `PORT` and MUST NOT assume a default
@@ -253,6 +264,9 @@ an idle queue.
 | `local-inthub-mosaiq-mpi-sender-ingress` / `-sub` | topic / subscription | Mosaiq server → Mosaiq MPI sender (§2.1.3) |
 | `local-inthub-risp-mpi-sender-ingress` / `-sub` | topic / subscription | RISP transformer → RISP MPI sender (§2.1.3) |
 | `local-inthub-core-reference-transformer-ingress` / `-sub` | topic / subscription | RISP REST server → core-reference transformer |
+| `local-inthub-wds-hl7-output` / `local-inthub-wds-cdr-transformer-sub` | topic / subscription | WDS server → WDS CDR transformer (§2.1.5) |
+| `local-inthub-wds-cdr-output` / `local-inthub-wds-cdr-sender-sub` | topic / subscription | WDS CDR transformer → WDS CDR sender |
+| `local-inthub-cdr-mock-receiver` | queue | CDR mock's forwarding sink |
 | `local-inthub-wrrs-outbound` / `-sub` | topic / subscription | RISP REST server → WRRS |
 | `local-inthub-hl7-topic-mock-receiver` / `-verifier` | topic / subscription | Topic mock receiver's forwarding sink |
 | `local-inthub-messagestore` | queue, **no session** | All components → message store service |

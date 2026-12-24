@@ -1,9 +1,9 @@
-//! The WRDS settings, and what makes one flow differ from another.
+//! Where the codes come from, and what makes one flow differ from another.
 //!
 //! Implements `spec/09-transformers.md` §8.7 and §8.7a.
 //!
 //! Read separately from the transformer runtime's own configuration
-//! (`spec/02-configuration.md` §5), which knows nothing about WRDS. Every
+//! (`spec/02-configuration.md` §5), which knows nothing about either source. Every
 //! problem is reported at once (`spec/02-configuration.md` §1.4).
 
 use std::path::PathBuf;
@@ -11,11 +11,109 @@ use std::time::Duration;
 
 use ihb_config::{ConfigErrors, Reader};
 
-use crate::{FIELDS, SUPPORTED_TRIGGERS};
+use crate::{Codes, FIELDS, Lookup, SUPPORTED_TRIGGERS, Wrds};
 
 /// `WRDS_LOOKUP_TABLE_NAME`'s default (§8.7): the WRDS table that holds the
 /// source-to-MPI code translations.
 pub const DEFAULT_LOOKUP_TABLE: &str = "FioranoCodeTranslation";
+
+/// `CODE_TRANSLATION_SOURCE`: which service translates the codes (§8.7).
+///
+/// # Examples
+///
+/// ```
+/// use hl7_core_reference_transformer::config::Source;
+///
+/// let source = Source::from_pairs([
+///     ("CODE_TRANSLATION_SOURCE", "lookup"),
+///     ("LOOKUP_SERVICE_URL", "http://lookup-service:8080"),
+///     ("LOOKUP_TABLE_NAME", "wds_to_cdr_codes"),
+/// ])
+/// .expect("nothing of WRDS is asked for");
+///
+/// assert!(matches!(source, Source::Lookup(lookup) if lookup.table == "wds_to_cdr_codes"));
+/// ```
+#[derive(Debug, Clone)]
+pub enum Source {
+    /// `wrds`, the default.
+    Wrds(WrdsConfig),
+    /// `lookup`.
+    Lookup(LookupConfig),
+}
+
+impl Source {
+    /// Read from explicit pairs, for tests and examples.
+    ///
+    /// # Errors
+    ///
+    /// Every problem found, together.
+    pub fn from_pairs<I, K, V>(pairs: I) -> Result<Self, ConfigErrors>
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        let mut reader = Reader::from_pairs(pairs);
+        let source = Self::read_into(&mut reader);
+        reader.finish()?;
+        Ok(source)
+    }
+
+    /// Read the chosen source's variables, and only those, into `reader`
+    /// without calling [`Reader::finish`].
+    pub fn read_into(reader: &mut Reader) -> Self {
+        let name = reader.string_or("CODE_TRANSLATION_SOURCE", "wrds");
+        match name.to_ascii_lowercase().as_str() {
+            "wrds" => Self::Wrds(WrdsConfig::read_into(reader)),
+            "lookup" => Self::Lookup(LookupConfig::read_into(reader)),
+            _ => {
+                reader.invalid("CODE_TRANSLATION_SOURCE", "wrds or lookup", name);
+                // Read from nothing: the source is what is wrong, not its settings.
+                let nothing: [(&str, &str); 0] = [];
+                Self::Wrds(WrdsConfig::read_into(&mut Reader::from_pairs(nothing)))
+            }
+        }
+    }
+
+    /// The client for this source.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be built: a certificate or a CA bundle that cannot be used.
+    pub fn connect(&self) -> Result<Box<dyn Codes>, String> {
+        Ok(match self {
+            Self::Wrds(config) => {
+                Box::new(Wrds::from_config(config).map_err(|error| error.to_string())?)
+            }
+            Self::Lookup(config) => {
+                Box::new(Lookup::from_config(config).map_err(|error| error.to_string())?)
+            }
+        })
+    }
+}
+
+/// Everything the lookup source needs.
+#[derive(Debug, Clone)]
+pub struct LookupConfig {
+    /// `LOOKUP_TABLE_NAME`. **Required.**
+    pub table: String,
+    /// The shared client's settings (`spec/20-lookup-service.md` §13.2), of
+    /// which `LOOKUP_SERVICE_URL` is **required** here.
+    pub client: ihb_lookup::Config,
+}
+
+impl LookupConfig {
+    /// As [`WrdsConfig::read_into`].
+    pub fn read_into(reader: &mut Reader) -> Self {
+        // The client tolerates a missing URL; this service cannot do anything
+        // without one.
+        let _ = reader.required_string("LOOKUP_SERVICE_URL");
+        Self {
+            table: reader.required_string("LOOKUP_TABLE_NAME"),
+            client: ihb_lookup::Config::read(reader, ihb_lookup::Names::Lookup),
+        }
+    }
+}
 
 /// Everything the WRDS client needs.
 ///
@@ -274,6 +372,27 @@ mod tests {
         assert!(config.client_cert_path.is_none());
         assert_eq!(config.lookup_table, DEFAULT_LOOKUP_TABLE);
         assert!(config.local_fixture_path.is_none());
+    }
+
+    #[test]
+    fn only_the_chosen_source_is_asked_for() {
+        // spec/09-transformers.md §8.7.
+        let problems = |pairs: &[(&str, &str)]| {
+            Source::from_pairs(pairs.iter().copied())
+                .unwrap_err()
+                .to_string()
+        };
+        let text = problems(&[("CODE_TRANSLATION_SOURCE", " ")]);
+        assert!(text.contains("WRDS_ENDPOINT_URL"), "{text}");
+
+        let text = problems(&[("CODE_TRANSLATION_SOURCE", "Lookup")]);
+        assert!(text.contains("LOOKUP_SERVICE_URL"), "{text}");
+        assert!(text.contains("LOOKUP_TABLE_NAME"), "{text}");
+        assert!(!text.contains("WRDS_"), "{text}");
+
+        let text = problems(&[("CODE_TRANSLATION_SOURCE", "wrsd")]);
+        assert!(text.contains("wrds or lookup"), "{text}");
+        assert!(!text.contains("WRDS_ENDPOINT_URL"), "{text}");
     }
 
     #[test]

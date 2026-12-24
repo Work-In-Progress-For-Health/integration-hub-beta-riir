@@ -302,7 +302,9 @@ preloaded; it MUST equal `HEALTH_BOARD_MAPPING` in the ChemoCare transformer's
 upper-cased; illustrative data only). They are not served by default (§7.0).
 
 §7.5 **`local/lookup-seed/`** is what local Compose mounts at `/seed` and sets
-`LOOKUP_SEED_DIR` to. It holds one table, `pims_to_mpi_codes` (key columns
+`LOOKUP_SEED_DIR` to. It holds `wds_to_cdr_codes`, a few made-up rows so that the
+WDS → CDR flow can run (upstream has the real one uploaded by hand and it is not in
+their repository), and `pims_to_mpi_codes` (key columns
 `code_type`, `pims_code`; value column and default `mpi_code`; keys
 normalised `lower` and `upper`; preloaded), the PIMS to eMPI translation of
 `09-transformers.md` §5.10. A **blank** `mpi_code` is a row, not a gap: it
@@ -569,3 +571,75 @@ change, and stored as the uploader.
 
 §12.7 **Never logged**: a token, a key, a claim value, a header's contents.
 A rejected token logs the kind of failure only.
+
+---
+
+## §13 The client (`ihb-lookup`)
+
+Reference implementation: `Integration-Hub-Beta/shared_libs/lookup_client_lib/`
+(upstream `#518`). Implemented by `crates/ihb-lookup`, a library with no binary,
+used by `hl7-pims-transformer` ([`09-transformers.md`](09-transformers.md) §5.10)
+and `hl7-core-reference-transformer` (§8.5a there).
+
+§13.1 **The request** is `GET {base}/api/v1/lookup/{table}?{key}` with
+`Accept: application/json`. A key is `k=<value>` once per key column in the table's
+order, or `key.<column>=<value>` for each named column. Everything but
+`A-Za-z0-9-_.~` is percent-encoded. Redirects are not followed.
+
+§13.2 **Configuration.** All optional, except where a service says otherwise. A
+value that is set and cannot be used is a startup failure.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `LOOKUP_SERVICE_URL` | *(unset)* | The base URL, `http` or `https`. Unset fails the first lookup, not the start |
+| `LOOKUP_SERVICE_AUDIENCE` | *(unset)* | The Entra App ID URI to get a token for (§13.3) |
+| `AZURE_CLIENT_ID` | *(unset)* | A user-assigned identity to get it with, instead of the container's own |
+| `LOOKUP_SERVICE_TIMEOUT_SECONDS` | `2` | For each attempt; positive |
+| `LOOKUP_SERVICE_MAX_RETRIES` | `3` | After the first attempt |
+| `LOOKUP_SERVICE_RETRY_BACKOFF_SECONDS` | `0.5` | §13.5 |
+| `LOOKUP_CLIENT_CACHE_TTL_SECONDS` | `0` | §13.6; `0` is no cache |
+| `LOOKUP_CLIENT_CACHE_MAX_ENTRIES` | `1000` | §13.6; positive |
+
+The PIMS transformer also reads its older names when the new one is not set:
+`REFERENCE_DATA_API_BASE_URL`, `_TIMEOUT_SECONDS` (default `5` there),
+`_MAX_RETRIES` and `_RETRY_BACKOFF_SECONDS`; and `REFERENCE_DATA_API_KEY`, sent as
+`X-API-Key`, which the lookup service does not accept (§12).
+
+§13.3 **The token.** With an audience, each request carries
+`Authorization: Bearer` with a token of the container's managed identity for
+`{audience}/.default` (`ihb-identity`,
+[`12-message-store.md`](12-message-store.md) §5.4), kept until shortly before it
+expires. After a `401` the kept tokens are forgotten and one more is asked for; if it
+is a different one the request is sent once more. No token is an error, never a
+request without one. **Deviation:** with an audience the URL MUST be `https`, or the
+service does not start. Upstream sends the token over plain `http`; its own runbook
+uses `https`.
+
+§13.4 **The answer.** `200` with a string `value` is that value, unchanged; `""` is
+a value. A `404` whose `error` is `key_not_found` is its own error, so that a caller
+can treat it as an answer. Any other `404`, with `table_not_found` or no code at all,
+is a failure: a missing table or a proxy's page says nothing about the key. So is
+any other status, and a body that cannot be read. **No error has the key, the value,
+the token or the service's own text in it.**
+
+§13.5 **Retries.** A connection or read failure, and `429`, `502`, `503` and `504`,
+are retried. The wait before the n-th retry is `backoff * 2^(n-1)` for n >= 2 and
+nothing before the first (`urllib3` 2.x `Retry.get_backoff_time`). **No ceiling is
+declared:** a wait that cannot be computed (`2^(n-1)` past `u32`, or a negative one)
+ends the retrying, as running out of retries does (`rust-checked-arithmetic`
+RCA-DECL-3). A chunk size in a chunked answer is read off the network and never
+added to. The client is a blocking `std` socket with a deadline on connect, read and
+write; on a multi-threaded runtime it runs inside `block_in_place`, so that session
+lock renewal and the health check are not held up. **Deviation:** upstream's pool
+reuses connections; this opens one for each request, because a message needs at most
+six.
+
+§13.6 **The cache** is off unless a TTL is set, so that a change to a table is used by
+the next message. It holds values only, never a failure, and drops the one used
+longest ago when full.
+
+§13.7 **Tests.** Every clause above over a socket or as a unit, with a stand-in for
+the token source. `crates/hl7-core-reference-transformer/tests/lookup.rs` runs the
+client against the real `lookup-service` with `local/lookup-seed`, and the compose
+test `the_wds_flow_reaches_the_cdr_mock` runs both as containers. **Not run:** with a
+real managed identity, or against a deployed lookup service.

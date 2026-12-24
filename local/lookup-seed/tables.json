@@ -9,6 +9,16 @@
         "pims_code": {"case": "upper"}
       },
       "preload": true
+    },
+    "wds_to_cdr_codes": {
+      "description": "Made up for local testing: a few WDS to CDR codes, not the real table. A blank cdr_code clears the field",
+      "key_columns": ["code_type", "wds_code"],
+      "default_value_column": "cdr_code",
+      "key_normalisation": {
+        "code_type": {"case": "lower"},
+        "wds_code": {"case": "upper"}
+      },
+      "preload": true
     }
   }
 }

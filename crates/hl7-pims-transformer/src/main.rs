@@ -31,14 +31,15 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use hl7_pims_transformer::PimsTransformer;
-use hl7_pims_transformer::reference_data::{LookupClient, ReferenceDataConfig};
+use hl7_pims_transformer::reference_data::LookupClient;
+use ihb_lookup::{Config, Names};
 
 /// Build the reference-data client from the environment (§5.10.4), then run
 /// the shared receive loop around [`PimsTransformer`].
 ///
-/// A missing `REFERENCE_DATA_API_BASE_URL` does not stop start-up: it fails
-/// the first lookup instead, so a flow whose messages never carry the coded
-/// fields still runs (see `ReferenceDataConfig::base_url`).
+/// A missing `LOOKUP_SERVICE_URL` does not stop start-up: it fails the first
+/// lookup instead, so a flow whose messages never carry the coded fields still
+/// runs (see [`Config::base_url`]).
 fn main() -> ExitCode {
     // Before Tokio spawns any thread; see `ihb_fields::timestamp`.
     ihb_fields::timestamp::capture_local_offset();
@@ -53,7 +54,7 @@ fn main() -> ExitCode {
 
     // §5.10.5. Read before the loop starts so a bad setting stops the
     // service with every problem listed, like the loop's own configuration.
-    let config = match ReferenceDataConfig::from_env() {
+    let config = match Config::from_env(Names::OrReferenceData) {
         Ok(config) => config,
         Err(errors) => {
             eprintln!("hl7-pims-transformer: configuration is not usable:\n{errors}");

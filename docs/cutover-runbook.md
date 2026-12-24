@@ -105,7 +105,7 @@ are running.
 ### Step 1 — confirm the deviations (§7.2.1)
 
 Before anything is deployed. [`deviation-sign-off.md`](deviation-sign-off.md)
-is the pack: all thirty-two deviations from
+is the pack: all thirty-three deviations from
 [`plan.md` §9](../plan.md#9-deliberate-deviations-from-the-python), each
 with what the Python does, what the Rust does instead, and a row to record
 who confirmed it and when.

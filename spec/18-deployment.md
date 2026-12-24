@@ -316,8 +316,9 @@ delivering to `mpi-hl7-topic-mock-receiver`; none of them starts the shared
 (`01-architecture.md` §2.1.3). The Paris server service and env file are
 `cav-paris-hl7-server` (upstream `9e797ac`), and its `MICROSERVICE_ID` is
 `cav_paris_hl7_server`. `risp-to-mpi` holds only its sender here: the REST
-server and the core-reference transformer have no Compose service yet, so
-nothing publishes to it locally.
+server and its core-reference transformer have no Compose service yet, so
+nothing publishes to it locally. `wpas-to-proms` and `wds-to-cdr` (§5.2.4) are
+upstream's too.
 
 §5.2 The `.env` files are copied from `Integration-Hub-Beta/local/`
 **unchanged**. If one needs changing, §1.1 has been violated. (The queue to
@@ -368,6 +369,14 @@ feed; run one profile at a time (the emulator's connection quota, `14-buswatch.m
 §5.3 `local/ServiceBusEmulatorConfig.json` and
 `local/sample_messages/` are copied across unchanged and are the fixtures of
 [`17-testing-and-quality.md`](17-testing-and-quality.md) §4.4.1.
+
+§5.2.4 The `wds-to-cdr` profile starts `wds-hl7-server` (port 2582),
+`wds-cdr-coreref-transformer`, `lookup-service`, `wds-cdr-sender` (the `rest-sender`
+image) and `cdr-mock-receiver` (the `http-mock-receiver` image, port 8086). The
+server's topic is set in Compose and not in `wds-hl7-server.env`, which keeps the
+queue of §5.2 (`01-architecture.md` §2.1.5). The test
+`the_wds_flow_reaches_the_cdr_mock` sends an `A28` in at 2582 and reads it, translated
+and readdressed, from what the mock forwards.
 
 §5.4 A profile is started with `podman compose --profile <name> up` and MUST
 reach a healthy state with no manual step.

@@ -459,7 +459,14 @@ const LOCAL_READERS: &[(&str, &[&str])] = &[
             "rest-server",
         ],
     ),
-    ("local/lookup-seed/", &["lookup-service"]),
+    (
+        "local/lookup-seed/",
+        &[
+            "hl7-core-reference-transformer",
+            "ihb-e2e",
+            "lookup-service",
+        ],
+    ),
 ];
 
 /// The crates a `local/` path selects. Anything not in [`LOCAL_READERS`] is

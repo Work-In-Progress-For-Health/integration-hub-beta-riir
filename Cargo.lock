@@ -1367,12 +1367,16 @@ dependencies = [
 name = "hl7-core-reference-transformer"
 version = "0.2.2"
 dependencies = [
+ "axum",
  "hl7-2",
  "ihb-bus",
  "ihb-config",
  "ihb-fields",
+ "ihb-lookup",
+ "ihb-tls",
  "ihb-transformer",
  "ihb-validation",
+ "lookup-service",
  "tokio",
  "tracing",
  "wrds-service",
@@ -1437,6 +1441,7 @@ dependencies = [
  "ihb-bus",
  "ihb-config",
  "ihb-fields",
+ "ihb-lookup",
  "ihb-runtime",
  "ihb-tls",
  "ihb-transformer",
@@ -1445,7 +1450,6 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
- "tokio-rustls",
  "tracing",
 ]
 
@@ -1885,6 +1889,20 @@ dependencies = [
  "azure-token-lite",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "ihb-lookup"
+version = "0.2.2"
+dependencies = [
+ "ihb-config",
+ "ihb-identity",
+ "ihb-runtime",
+ "ihb-tls",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

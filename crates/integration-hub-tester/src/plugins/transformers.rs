@@ -3,7 +3,7 @@
 //! Implements `spec/integration-hub-tester-component-preview.md` §4.1 to §4.4.
 
 use hl7_chemo_transformer::Chemo;
-use hl7_core_reference_transformer::{CoreReference, Rows, SUPPORTED_TRIGGERS};
+use hl7_core_reference_transformer::{CoreReference, Rows, SUPPORTED_TRIGGERS, Wrds};
 use hl7_phw_transformer::Phw;
 use hl7_pims_transformer::Pims;
 use ihb_transformer::Transformer;
@@ -282,7 +282,8 @@ impl Plugin for CoreReferencePlugin {
                 format!("{shown} is out of scope - passed through unchanged"),
             ));
         }
-        let mut transformer = CoreReference::new(DemoRows, "FioranoCodeTranslation".to_string());
+        let mut transformer =
+            CoreReference::new(Wrds::new(DemoRows, "FioranoCodeTranslation".to_string()));
         let out = transformer.transform(&message).map_err(|e| e.to_string())?;
         Ok(Outcome::accepted(
             display(&out.to_er7()),

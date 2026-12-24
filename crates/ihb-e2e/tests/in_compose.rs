@@ -276,6 +276,7 @@ const ALL_PROFILES: &[&str] = &[
     "lims-to-trrr-mllp",
     "mpi-to-topic",
     "wpas-to-proms",
+    "wds-to-cdr",
     "dashboard",
     "replay",
 ];
@@ -628,8 +629,7 @@ async fn the_lims_soap_flow_reaches_its_topic() {
 ///
 /// `wpas-rest-server` → topic → `proms-fhir-transformer` → queue →
 /// `fhir-sender` (the `rest-sender` image) → `promptly-mock-receiver`, which
-/// forwards what it accepted
-/// to a plain queue (`spec/11-mock-receivers.md` §3.10.1). The assertion is
+/// forwards what it accepted to a queue (`spec/11-mock-receivers.md` §3.10.1). The assertion is
 /// taken **there**, so it proves the Bundle was delivered through the whole
 /// `$process-message` exchange (the sender completes a message only after the
 /// poll ends in a non-error outcome), not merely that something was queued.
@@ -666,48 +666,115 @@ async fn the_wpas_flow_reaches_the_promptly_mock() {
         "the WPAS ingress did not accept the message:\n{response}"
     );
 
-    // Each hop waits out its own receive window on a cold queue, so this
-    // takes minutes (CLAUDE.md), not seconds.
-    // A session queue (`spec/01-architecture.md` §4.1 allows two that are
-    // not), and the session may not exist until the first message does.
+    let text = arrival(&bus, MOCK_QUEUE, MOCK_SESSION, &marker)
+        .await
+        .unwrap_or_else(|| {
+            panic!(
+                "the WPAS ingress accepted the message but {marker} never reached the Promptly \
+                 mock's queue {MOCK_QUEUE}"
+            )
+        });
+    assert!(
+        text.contains("\"resourceType\":\"Bundle\"")
+            || text.contains("\"resourceType\": \"Bundle\""),
+        "what reached the mock is not a FHIR Bundle:\n{text}"
+    );
+
+    let _ = bus.close().await;
+    tear_down();
+}
+
+/// The first message on a mock's session queue that contains `marker`, waiting
+/// for it to come through the containers.
+///
+/// Each hop waits out its own receive window on a cold queue, so this takes
+/// minutes (CLAUDE.md), not seconds. The queue has sessions
+/// (`spec/01-architecture.md` §4.1 allows two that have not), and the session may
+/// not exist until the first message does.
+async fn arrival(bus: &LiveBus, queue: &str, session: &str, marker: &str) -> Option<String> {
     let mut opened = None;
     for _ in 0..120 {
-        if let Ok(receiver) = bus.session_receiver(MOCK_QUEUE, MOCK_SESSION).await {
+        if let Ok(receiver) = bus.session_receiver(queue, session).await {
             opened = Some(receiver);
             break;
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
     let receiver = opened.expect("the mock's queue session became available");
-    let mut arrived = false;
+    let mut arrived = None;
     for _ in 0..6 {
         let batch = receiver.receive(50).await.expect("receiving works");
         for message in &batch {
             let text = String::from_utf8_lossy(&message.body);
-            if text.contains(&marker) {
-                assert!(
-                    text.contains("\"resourceType\":\"Bundle\"")
-                        || text.contains("\"resourceType\": \"Bundle\""),
-                    "what reached the mock is not a FHIR Bundle:\n{text}"
-                );
-                arrived = true;
+            if text.contains(marker) {
+                arrived = Some(text.into_owned());
             }
             receiver
                 .settle(message, Outcome::Accepted)
                 .await
                 .expect("settling works");
         }
-        if arrived {
+        if arrived.is_some() {
             break;
         }
     }
-
-    assert!(
-        arrived,
-        "the WPAS ingress accepted the message but {marker} never reached the Promptly mock's queue {MOCK_QUEUE}"
-    );
-
     let _ = receiver.close().await;
+    arrived
+}
+
+/// The WDS → CDR flow, through the containers to the CDR mock.
+///
+/// `wds-hl7-server` → topic → `wds-cdr-coreref-transformer`, which asks
+/// `lookup-service` → topic → `wds-cdr-sender` (the `rest-sender` image) →
+/// `cdr-mock-receiver`, which forwards what it stored to a queue
+/// (`spec/11-mock-receivers.md` §3.11). The assertion is taken there, so the
+/// message was unwrapped from the CDR's JSON envelope by something other than
+/// the sender that wrapped it.
+///
+/// What this reaches that nothing else does: `rest-sender` on a topic
+/// subscription, the `sys.SessionId` and `user.MessageType` filter of
+/// `spec/18-deployment.md` §5.2.4, and the core reference transformer in a
+/// container at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_wds_flow_reaches_the_cdr_mock() {
+    /// `local/docker-compose.yml`: `wds-hl7-server`'s published port.
+    const WDS_PORT: u16 = 2582;
+    /// `EGRESS_QUEUE_NAME` in `local/cdr-mock-receiver.env`.
+    const MOCK_QUEUE: &str = "local-inthub-cdr-mock-receiver";
+    /// `EGRESS_SESSION_ID` in `local/cdr-mock-receiver.env`.
+    const MOCK_SESSION: &str = "wds-to-cdr";
+
+    tear_down();
+    bring_up("wds-to-cdr");
+
+    let endpoint = Endpoint::from_config(Some(EMULATOR), None).expect("the endpoint parses");
+    let bus = connect_when_ready(&endpoint).await;
+
+    let marker = marker("wds");
+    let message = format!(
+        "MSH|^~\\&|129|129|100|100|20260101000000||ADT^A28^ADT_A05|{marker}|P|2.5|||NE|NE\r\
+         EVN||20260101000000\r\
+         PID|1||1000000001^^^NHS^NH||TEST^TEST^^^DOCTOR||20000101|1|||||||EN\r\
+         PV1|1|N\r"
+    );
+    let ack = send_mllp(WDS_PORT, &message).await;
+    assert!(ack.contains("MSA|AA|"), "the server refused it:\n{ack}");
+
+    let text = arrival(&bus, MOCK_QUEUE, MOCK_SESSION, &marker)
+        .await
+        .unwrap_or_else(|| {
+            panic!(
+                "the WDS server accepted the message but {marker} never reached the CDR mock's \
+                 queue {MOCK_QUEUE}"
+            )
+        });
+    // Codes from local/lookup-seed/wds_to_cdr_codes.csv; the language is not one
+    // of this flow's types (`spec/09-transformers.md` §8.7a).
+    assert!(text.contains("|TEST^TEST^^^Dr|"), "the title:\n{text}");
+    assert!(text.contains("|20000101|M|"), "the sex:\n{text}");
+    assert!(text.contains("|EN"), "the language:\n{text}");
+    assert!(text.contains("|129|129|370|370|"), "the address:\n{text}");
+
     let _ = bus.close().await;
     tear_down();
 }

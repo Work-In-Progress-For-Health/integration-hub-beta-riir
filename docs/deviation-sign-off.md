@@ -66,6 +66,7 @@ messages converted before it.
 | 30 | A lookup CSV that ends inside a quoted field is refused | `lookup-service` | Safety tightening |
 | 31 | BusWatch clears only the queues it lists | `buswatch` | Safety tightening |
 | 32 | The REST sender records no message and no receiver's sentence | `rest-sender` | Safety tightening |
+| 33 | A lookup token is sent only over `https` | `hl7-pims-transformer`, `hl7-core-reference-transformer` | Fails earlier and louder |
 
 **Every container is covered.** Deviations 4, 5, 7 and 28 apply to *all* of
 them, so a container that no other row names still has those to fill in before
@@ -724,6 +725,23 @@ answer whose `expires_in` is not a number is refused, not given the default.
 text from Promptly or the CDR, since it will not be in the Hub's logs.
 
 Evidence: [`spec/10-senders.md`](../spec/10-senders.md) §8.2a, §8.3, §8.6, §8.9.3.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 33 — A lookup token is sent only over `https`
+
+**Python.** Sends the Entra token to whatever `LOOKUP_SERVICE_URL` names.
+
+**Rust.** With `LOOKUP_SERVICE_AUDIENCE` set and an `http` URL, does not start.
+
+**What is being decided.** Nothing, if the deployed URL is the `https` one that the
+Hub's own runbook uses.
+
+Evidence: [`spec/20-lookup-service.md`](../spec/20-lookup-service.md) §13.3.
 
 | Confirmed by | Date | Decision |
 |---|---|---|

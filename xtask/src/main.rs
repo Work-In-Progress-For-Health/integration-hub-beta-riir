@@ -96,6 +96,7 @@ const MEMBERS: &[&str] = &[
     "db-sender",
     "rest-sender",
     "wrds-service",
+    "ihb-lookup",
     "hl7-core-reference-transformer",
     "hl7-rest-server",
     "rest-server",

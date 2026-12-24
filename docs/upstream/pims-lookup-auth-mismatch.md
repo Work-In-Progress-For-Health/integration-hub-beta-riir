@@ -1,6 +1,13 @@
 # Upstream report — the PIMS transformer cannot authenticate to the lookup service
 
-**Status: not filed.** Verified against `integration-hub-beta` at `438cda2`
+**Status: fixed upstream by `#518` (2026-12-14), and here on 2026-12-24.** Not filed;
+the Hub team chose the first option below. With `LOOKUP_SERVICE_AUDIENCE` set, the
+transformer gets an Entra token with its managed identity
+([`spec/20`](../../spec/20-lookup-service.md) §13.3). `X-API-Key` is still sent when
+`REFERENCE_DATA_API_KEY` is set, and still not accepted. Not run against a deployed
+service. The rest of this page is as it was found.
+
+Verified against `integration-hub-beta` at `438cda2`
 (2026-11-02) on 2026-11-04 by reading the source; the two components were not
 run against each other with auth on.
 
@@ -49,5 +56,5 @@ identity), and that belongs to the Hub team.
 
 | Decision | |
 | --- | --- |
-| Chosen option | |
-| Decided by, on | |
+| Chosen option | The transformer acquires an Entra token |
+| Decided by, on | Hub team, upstream `#518`, 2026-12-14 |
