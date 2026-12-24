@@ -170,10 +170,10 @@ fn malformed(error: &hl7_2_from_xml_into_er7::xml::Error) -> ValidationError {
     use hl7_2_from_xml_into_er7::xml::Error;
     let reason = match error {
         Error::NoRootElement => "no root element found".to_string(),
-        Error::Unclosed(_) => "an element is never closed".to_string(),
-        Error::Mismatched { .. } => "a closing tag does not match its opening tag".to_string(),
         // The reader's own fixed wording, and an offset.
         Error::Malformed(reason, at) => format!("{reason} at byte {at}"),
+        // Two older variants, which carry tag names and are no longer returned.
+        _ => "the document is not well-formed".to_string(),
     };
     ValidationError::xml(format!("malformed XML: {reason}"))
 }

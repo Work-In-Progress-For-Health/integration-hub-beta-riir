@@ -1448,6 +1448,13 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       have been reached (spec/12 §5.11), and four settings printed a password that was
       in a URL (spec/02 §1.11). Found by comparing the credentials and the SOAP and
       OAuth settings. **Done 2026-12-24.**
+- [x] **U5 · Dependencies updated 2026-12-24**, with `cargo update`, here and in
+      `fuzz`. The XML reader no longer quotes an element's name in an error, so
+      `ihb-validation::convert` has two cases fewer. U1 and U3 still hold.
+- [ ] **U6 · Rust 1.101**, released 2026-12-22. Waits on the image
+      `rust:1.101.0-bookworm`, which did not exist on 2026-12-24: the images are built
+      by the compiler the gate runs (spec/18 §2.5.1). Move `rust-toolchain.toml`,
+      `docker/Dockerfile` and the MSRV, to 1.99, together.
 - [ ] **W20a** Hub team: read each live container's settings and added certificates
       before its cutover (runbook §1.5).
 - [ ] **W19a** Hub team: pin each Python revision by digest before its cutover
