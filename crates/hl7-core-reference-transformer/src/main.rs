@@ -28,7 +28,7 @@
 use std::process::ExitCode;
 
 use hl7_core_reference_transformer::CoreReference;
-use hl7_core_reference_transformer::config::WrdsConfig;
+use hl7_core_reference_transformer::config::{FlowConfig, WrdsConfig};
 
 /// The name this reports itself as.
 const NAME: &str = "hl7-core-reference-transformer";
@@ -43,6 +43,7 @@ fn main() -> ExitCode {
 
     let mut reader = ihb_config::Reader::from_env();
     let config = WrdsConfig::read_into(&mut reader);
+    let flow = FlowConfig::read_into(&mut reader);
     let runtime_config = ihb_transformer::config::Config::read_into(&mut reader);
     if let Err(errors) = reader.finish() {
         eprintln!("{NAME}: configuration is not usable:\n{errors}");
@@ -52,7 +53,7 @@ fn main() -> ExitCode {
     // Built before the runtime: loading the mTLS certificate is the failure
     // we want at start (see the module doc).
     let transformer = match CoreReference::from_config(&config) {
-        Ok(transformer) => transformer,
+        Ok(transformer) => transformer.with_flow(flow),
         Err(error) => {
             eprintln!("{NAME}: {error}");
             return ExitCode::FAILURE;

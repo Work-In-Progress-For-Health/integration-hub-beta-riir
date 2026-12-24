@@ -43,9 +43,10 @@ use hl7_2::Message;
 use ihb_transformer::{TransformError, Transformer};
 use wrds_service::{Row, to_code};
 
-use crate::config::WrdsConfig;
+use crate::config::{FlowConfig, WrdsConfig};
 
-/// Trigger events this transformer acts on (§8.1): `MSH-9.2`, trimmed.
+/// Trigger events this transformer acts on (§8.1): `MSH-9.2`, trimmed, unless
+/// `SUPPORTED_TRIGGER_EVENTS` names others (§8.7a).
 ///
 /// Anything else is returned unchanged with no WRDS call. The ingress queue
 /// is expected to carry nothing else, so this is defence in depth, not the
@@ -116,6 +117,8 @@ pub struct CoreReference<R = wrds_service::Client> {
     source: R,
     /// `WRDS_LOOKUP_TABLE_NAME`: the WRDS table the `GetResultSet` runs against.
     lookup_table: String,
+    /// What this flow changes (§8.7a).
+    flow: FlowConfig,
 }
 
 impl CoreReference {
@@ -139,18 +142,48 @@ impl CoreReference {
 impl<R: Rows> CoreReference<R> {
     /// A transformer over any source of rows, for tests and alternative
     /// back ends. `lookup_table` is passed to every [`Rows::fetch`].
-    pub const fn new(source: R, lookup_table: String) -> Self {
+    pub fn new(source: R, lookup_table: String) -> Self {
         Self {
             source,
             lookup_table,
+            flow: FlowConfig::default(),
         }
     }
 
-    /// Translate the six fields of one message (§8.2–§8.5).
+    /// The same transformer for another flow (§8.7a).
+    #[must_use]
+    pub fn with_flow(mut self, flow: FlowConfig) -> Self {
+        self.flow = flow;
+        self
+    }
+
+    /// Translate one message, then readdress it (§8.7a).
     ///
-    /// Returns the *re-parsed flat* message on every path past the trigger
-    /// check, not a clone of the input; the trigger check returns the input
-    /// itself so an out-of-scope message is byte-identical (§8.1).
+    /// The address is written last because the lookup reads `MSH-5.1`, and on
+    /// every path past the trigger check, whether or not there was anything to
+    /// translate.
+    ///
+    /// # Errors
+    ///
+    /// As [`CoreReference::translate`].
+    fn map(&self, message: &Message) -> Result<Message, TransformError> {
+        let Some(mut out) = self.translate(message)? else {
+            return Ok(message.clone()); // §8.1 — not ours; untouched.
+        };
+        if let Some(app) = &self.flow.receiving_app {
+            out.set("MSH-5.1", app)?;
+        }
+        if let Some(facility) = &self.flow.receiving_facility {
+            out.set("MSH-6.1", facility)?;
+        }
+        Ok(out)
+    }
+
+    /// Translate the coded fields of one message (§8.2–§8.5); `None` when its
+    /// trigger is out of scope (§8.1).
+    ///
+    /// What comes back is the *re-parsed flat* message, not a clone of the
+    /// input, which an out-of-scope message has to be.
     ///
     /// # Errors
     ///
@@ -158,7 +191,7 @@ impl<R: Rows> CoreReference<R> {
     /// [`TransformError::Rejected`] for an in-scope message about more than one
     /// patient (§2.2.4), and when the WRDS lookup fails (§8.6). The
     /// text names the failure class, never a field value.
-    fn map(&self, message: &Message) -> Result<Message, TransformError> {
+    fn translate(&self, message: &Message) -> Result<Option<Message>, TransformError> {
         // §8.3 — flat, so `PID` is found whatever structure carried it. The
         // Python's `.pid` shortcut returned an empty proxy for the nested
         // `PATIENT` group of an A40 (`ADT_A39`), so every field read empty.
@@ -167,8 +200,8 @@ impl<R: Rows> CoreReference<R> {
 
         let trigger = ihb_fields::read(&flat, "MSH-9.2");
         tracing::info!(trigger = trigger.trim(), "processing a message");
-        if !SUPPORTED_TRIGGERS.contains(&trigger.trim()) {
-            return Ok(message.clone()); // §8.1 — not ours; untouched.
+        if !self.flow.triggers.iter().any(|ours| ours == trigger.trim()) {
+            return Ok(None);
         }
 
         // §2.2.4 — `set` below reaches the first `PID` only, so a second
@@ -181,22 +214,28 @@ impl<R: Rows> CoreReference<R> {
 
         if !flat.segments().any(|segment| segment.name == "PID") {
             tracing::warn!("PID segment not found, skipping mapping");
-            return Ok(flat);
+            return Ok(Some(flat));
         }
 
         // §8.4 — an empty field, or the explicit null, takes no part.
         let wanted: Vec<(&str, &str, String)> = FIELDS
             .iter()
+            .filter(|(_, kind)| self.flow.translates(kind))
             .filter(|(path, _)| !ihb_fields::is_explicit_null(&flat, path))
             .map(|(path, kind)| (*path, *kind, ihb_fields::read(&flat, path)))
             .filter(|(_, _, value)| !value.is_empty())
             .collect();
         if wanted.is_empty() {
-            return Ok(flat); // §8.5 — no call at all.
+            return Ok(Some(flat)); // §8.5 — no call at all.
         }
 
-        let from_system = ihb_fields::read(&flat, "MSH-3.1");
-        let to_system = ihb_fields::read(&flat, "MSH-5.1");
+        let system = |configured: &Option<String>, path: &str| {
+            configured
+                .clone()
+                .unwrap_or_else(|| ihb_fields::read(&flat, path))
+        };
+        let from_system = system(&self.flow.from_system, "MSH-3.1");
+        let to_system = system(&self.flow.to_system, "MSH-5.1");
         tracing::info!(
             from_system,
             to_system,
@@ -218,7 +257,7 @@ impl<R: Rows> CoreReference<R> {
             // §8.4 — no match, or an empty `ToCode`, clears the field.
             flat.set(path, &to_code(&rows, &value, kind))?;
         }
-        Ok(flat)
+        Ok(Some(flat))
     }
 }
 
@@ -386,6 +425,69 @@ mod tests {
                 "100".to_string()
             )]
         );
+    }
+
+    /// WDS → CDR, as upstream's `wds-cdr-coreref-transformer.env` sets it.
+    fn wds_to_cdr() -> FlowConfig {
+        FlowConfig::from_pairs([
+            ("WRDS_FROM_SYSTEM", "129"),
+            ("WRDS_TO_SYSTEM", "100"),
+            ("TARGET_RECEIVING_APP", "370"),
+            ("TARGET_RECEIVING_FACILITY", "370"),
+            ("SUPPORTED_TRIGGER_EVENTS", "A28,A31"),
+            ("SUPPORTED_REFERENCE_TYPES", "Sex,Title"),
+        ])
+        .unwrap()
+    }
+
+    fn run_wds(fake: &Fake, input: &str) -> Message {
+        let parsed = ihb_validation::parse(input).unwrap();
+        CoreReference::new(fake, "T".to_string())
+            .with_flow(wds_to_cdr())
+            .transform(&parsed)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_flow_translates_only_its_types_with_its_systems_and_readdresses() {
+        // §8.7a.
+        let fake = Fake::with(rows());
+        let out = run_wds(&fake, &all_populated());
+
+        assert_eq!(read(&out, "PID-8"), "M");
+        assert_eq!(read(&out, "PID-5.5"), "Mr");
+        for (path, original) in [
+            ("PID-15.1", "EN"),
+            ("PID-16.1", "11"),
+            ("PID-17.1", "22"),
+            ("PID-22.1", "33"),
+        ] {
+            assert_eq!(read(&out, path), original, "{path}");
+        }
+        assert_eq!(
+            *fake.calls.lock().unwrap(),
+            [("T".to_string(), "129".to_string(), "100".to_string())]
+        );
+        assert_eq!(read(&out, "MSH-5.1"), "370");
+        assert_eq!(read(&out, "MSH-6.1"), "370");
+        assert_eq!(read(&out, "MSH-3.1"), "349");
+    }
+
+    #[test]
+    fn a_flow_readdresses_even_with_nothing_to_translate_but_not_out_of_scope() {
+        // §8.7a. Only a language, which this flow does not translate.
+        let fake = Fake::failing();
+        let only_language = message("ADT^A28", &[(1, "1"), (15, "EN^English")]);
+        let no_pid = "MSH|^~\\&|349|349|100|100|2025||ADT^A28|1|P|2.5\rEVN|A28";
+        for input in [only_language.as_str(), no_pid] {
+            let out = run_wds(&fake, input);
+            assert_eq!(read(&out, "MSH-5.1"), "370", "{input}");
+        }
+
+        let merge = message("ADT^A40", &[(1, "1"), (8, "1")]);
+        let out = run_wds(&fake, &merge);
+        assert_eq!(read(&out, "MSH-5.1"), "100");
+        assert!(fake.calls.lock().unwrap().is_empty());
     }
 
     #[test]

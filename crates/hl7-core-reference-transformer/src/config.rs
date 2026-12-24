@@ -1,6 +1,6 @@
-//! The WRDS settings.
+//! The WRDS settings, and what makes one flow differ from another.
 //!
-//! Implements `spec/09-transformers.md` §8.7.
+//! Implements `spec/09-transformers.md` §8.7 and §8.7a.
 //!
 //! Read separately from the transformer runtime's own configuration
 //! (`spec/02-configuration.md` §5), which knows nothing about WRDS. Every
@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ihb_config::{ConfigErrors, Reader};
+
+use crate::{FIELDS, SUPPORTED_TRIGGERS};
 
 /// `WRDS_LOOKUP_TABLE_NAME`'s default (§8.7): the WRDS table that holds the
 /// source-to-MPI code translations.
@@ -112,6 +114,124 @@ impl WrdsConfig {
     }
 }
 
+/// What one flow changes about the mapping (`spec/09-transformers.md` §8.7a).
+///
+/// The default is RISP → MPI: every reference type, the message's own systems,
+/// and no readdressing. WDS → CDR sets all of it.
+///
+/// # Examples
+///
+/// ```
+/// use hl7_core_reference_transformer::config::FlowConfig;
+///
+/// let flow = FlowConfig::from_pairs([
+///     ("SUPPORTED_REFERENCE_TYPES", "sex, Title"),
+///     ("TARGET_RECEIVING_APP", "370"),
+/// ])
+/// .expect("both are valid");
+///
+/// assert!(flow.translates("Sex"));
+/// assert!(!flow.translates("Religion"));
+/// assert_eq!(flow.receiving_app.as_deref(), Some("370"));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowConfig {
+    /// `SUPPORTED_TRIGGER_EVENTS`; defaults to [`SUPPORTED_TRIGGERS`].
+    pub triggers: Vec<String>,
+    /// `SUPPORTED_REFERENCE_TYPES`; `None` is all of [`FIELDS`].
+    pub reference_types: Option<Vec<&'static str>>,
+    /// `WRDS_FROM_SYSTEM`, instead of `MSH-3.1`.
+    pub from_system: Option<String>,
+    /// `WRDS_TO_SYSTEM`, instead of `MSH-5.1`.
+    pub to_system: Option<String>,
+    /// `TARGET_RECEIVING_APP`: what `MSH-5.1` becomes.
+    pub receiving_app: Option<String>,
+    /// `TARGET_RECEIVING_FACILITY`: what `MSH-6.1` becomes.
+    pub receiving_facility: Option<String>,
+}
+
+impl Default for FlowConfig {
+    fn default() -> Self {
+        Self {
+            triggers: SUPPORTED_TRIGGERS.map(str::to_string).to_vec(),
+            reference_types: None,
+            from_system: None,
+            to_system: None,
+            receiving_app: None,
+            receiving_facility: None,
+        }
+    }
+}
+
+impl FlowConfig {
+    /// Read from explicit pairs, for tests and examples.
+    ///
+    /// # Errors
+    ///
+    /// Every problem found, together.
+    pub fn from_pairs<I, K, V>(pairs: I) -> Result<Self, ConfigErrors>
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        let mut reader = Reader::from_pairs(pairs);
+        let config = Self::read_into(&mut reader);
+        reader.finish()?;
+        Ok(config)
+    }
+
+    /// Read every flow variable into `reader` without calling
+    /// [`Reader::finish`], as [`WrdsConfig::read_into`] does.
+    pub fn read_into(reader: &mut Reader) -> Self {
+        let mut config = Self::default();
+        let triggers = reader.list("SUPPORTED_TRIGGER_EVENTS");
+        if !triggers.is_empty() {
+            config.triggers = triggers;
+        }
+        config.reference_types = read_reference_types(reader);
+        config.from_system = reader.optional_string("WRDS_FROM_SYSTEM");
+        config.to_system = reader.optional_string("WRDS_TO_SYSTEM");
+        config.receiving_app = reader.optional_string("TARGET_RECEIVING_APP");
+        config.receiving_facility = reader.optional_string("TARGET_RECEIVING_FACILITY");
+        config
+    }
+
+    /// Whether the field of this WRDS type is translated.
+    #[must_use]
+    pub fn translates(&self, kind: &str) -> bool {
+        self.reference_types
+            .as_ref()
+            .is_none_or(|kinds| kinds.contains(&kind))
+    }
+}
+
+/// `SUPPORTED_REFERENCE_TYPES`, in any case, as the names [`FIELDS`] uses.
+///
+/// A name that is not one of them stops the service: it would otherwise leave
+/// a field untranslated without saying so.
+fn read_reference_types(reader: &mut Reader) -> Option<Vec<&'static str>> {
+    let names = reader.list("SUPPORTED_REFERENCE_TYPES");
+    if names.is_empty() {
+        return None;
+    }
+    let mut kinds = Vec::with_capacity(names.len());
+    for name in names {
+        match FIELDS
+            .iter()
+            .find(|(_, kind)| kind.eq_ignore_ascii_case(&name))
+        {
+            Some((_, kind)) => kinds.push(*kind),
+            None => reader.invalid(
+                "SUPPORTED_REFERENCE_TYPES",
+                "Sex, Title, Language, Marital Status, Religion or Ethnicity",
+                name,
+            ),
+        }
+    }
+    Some(kinds)
+}
+
 /// Whether `url` uses `http://` or `https://` and includes a valid host
 /// without embedded credentials.
 fn valid_http_url(url: &str) -> bool {
@@ -154,6 +274,34 @@ mod tests {
         assert!(config.client_cert_path.is_none());
         assert_eq!(config.lookup_table, DEFAULT_LOOKUP_TABLE);
         assert!(config.local_fixture_path.is_none());
+    }
+
+    #[test]
+    fn a_flow_with_nothing_set_is_risp_to_mpi() {
+        // spec/09-transformers.md §8.7a — a list of nothing is nothing set.
+        let blank = FlowConfig::from_pairs([
+            ("SUPPORTED_TRIGGER_EVENTS", " , "),
+            ("SUPPORTED_REFERENCE_TYPES", ","),
+            ("TARGET_RECEIVING_APP", " "),
+        ])
+        .unwrap();
+        assert_eq!(blank, FlowConfig::default());
+        assert_eq!(blank.triggers, SUPPORTED_TRIGGERS);
+        assert!(FIELDS.iter().all(|(_, kind)| blank.translates(kind)));
+    }
+
+    #[test]
+    fn an_unknown_reference_type_is_refused() {
+        // spec/09-transformers.md §8.7a.
+        let errors =
+            FlowConfig::from_pairs([("SUPPORTED_REFERENCE_TYPES", "Sex,Titel")]).unwrap_err();
+        let text = errors.to_string();
+        assert!(text.contains("SUPPORTED_REFERENCE_TYPES"), "{text}");
+        assert!(text.contains("Titel"), "{text}");
+
+        let flow =
+            FlowConfig::from_pairs([("SUPPORTED_REFERENCE_TYPES", "MARITAL STATUS")]).unwrap();
+        assert_eq!(flow.reference_types, Some(vec!["Marital Status"]));
     }
 
     #[test]
