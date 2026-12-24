@@ -469,7 +469,8 @@ impl Config {
     ///
     /// The two refusals this module's documentation names.
     pub fn read(reader: &mut Reader) -> Result<Self, ConfigErrors> {
-        let port = reader.integer_or("PORT", 8000_u16);
+        // The port of the Python's image (`spec/18-deployment.md` §2.8.1).
+        let port = reader.integer_or("PORT", 8080_u16);
         let listen = ihb_config::socket_address(reader, "HOST", "127.0.0.1", port);
 
         let tenant_id = reader.optional_string("AZURE_TENANT_ID");
@@ -882,9 +883,9 @@ mod tests {
         assert!(errors.to_string().contains("HOST"), "{errors}");
 
         for (host, listen) in [
-            ("0.0.0.0", "0.0.0.0:8000"),
-            ("localhost", "127.0.0.1:8000"),
-            ("  ", "127.0.0.1:8000"),
+            ("0.0.0.0", "0.0.0.0:8080"),
+            ("localhost", "127.0.0.1:8080"),
+            ("  ", "127.0.0.1:8080"),
         ] {
             assert_eq!(
                 with(&[("HOST", host)]).unwrap().listen.to_string(),

@@ -71,13 +71,34 @@ which was a defect, what is refused here only is refused on purpose:
 | Setting | Refused |
 | --- | --- |
 | `DB_PORT`, `DB_CONNECTION_TIMEOUT`, `DB_COMMAND_TIMEOUT`, `HEALTH_CHECK_PORT`, `MAX_BATCH_SIZE` of `db-sender` | `0`, which the Python takes for "not set", and a negative number |
-| `MAX_BATCH_SIZE` of `lims-trrr-mapper`, `DEFAULT_IS_PRIORITY` | a negative number |
+| `MAX_BATCH_SIZE` of a transformer | `0` and a negative number (§5.1) |
+| `DEFAULT_IS_PRIORITY`, and every number of the dashboard and BusWatch | a negative number |
+| `BUSWATCH_PEEK_COUNT`, `BUSWATCH_DETAIL_SEARCH_LIMIT` | `0` |
+| `ALARM_BACKGROUND_EVAL_INTERVAL_SECONDS` | less than 30, which the Python raises to 30 |
+| `ALERT_EMAIL_ENABLED`, `ALARM_BACKGROUND_EVAL_ENABLED` | neither a yes nor a no |
 | `DB_ENCRYPT`, `SQL_ENCRYPT`, and the two `…_TRUST_SERVER_CERTIFICATE` | anything but yes, no, true, false, 1 or 0. ODBC also knows `Mandatory`, `Optional` and `Strict` |
 | a queue, topic, session or workflow name of a server | spaces alone (§1.1) |
 | `PORT` | not a number, which the Python finds out later |
 
-The comparison is of what is accepted, not of what it then does. The dashboard,
-`lookup-service` and BusWatch were not in it.
+§1.10.1 **What both accept and read differently.** The values were then compared, field
+by field: 48,525 of them, from the same cases, and 260 more cases for the dashboard,
+`lookup-service` and BusWatch, for which only whether each side noticed a change was
+compared. Every environment file as it stands is read alike. Changed, these are not:
+
+| Setting | Python | Here |
+| --- | --- | --- |
+| any text with spaces at its ends | usually keeps them | trimmed (§1.2) |
+| `INGRESS_ACCEPT_ANY_SESSION`, `MESSAGE_STORE_ENABLED`, **blank** | **yes**: only `false` is no | no (§1.1) |
+| the same, `0`, `no` or `off` | yes | no (§1.5) |
+| `ALERT_EMAIL_ENABLED`, `ALARM_BACKGROUND_EVAL_ENABLED`, `COSMOS_DISABLE_SSL_VERIFY`, `1` or `yes` | no: only `true` is yes | yes (§1.5) |
+| `ALARM_BACKGROUND_EVAL_ENABLED`, blank | no | yes, its default |
+| `DB_SERVER` of `db-sender-trrr`, unset | `TES06SRVSQLNOD1` | `localhost` ([`10-senders.md`](10-senders.md) §7.10) |
+| `PORT` of `rest-server`, `0` | `8080` | a free port, as the tests use |
+
+It found a transformer that accepted a batch size of `0` (§5.1), and a dashboard that
+listened where nothing could reach it ([`18-deployment.md`](18-deployment.md) §2.8.1).
+The credentials, and the settings of the SOAP senders and of `REST_AUTH_MODE=oauth`,
+were not compared.
 
 ---
 
@@ -237,7 +258,8 @@ package (`[DEFAULT] MAX_BATCH_SIZE = 100`). In Rust it is an environment
 variable with the same default. An unparseable value MUST fail at startup
 rather than silently falling back to `1` as the Python did — a batch size of
 1 in production is a 100× throughput regression that would be attributed to
-Rust.
+Rust. So MUST `0`, for the reason of [`10-senders.md`](10-senders.md) §2.3.1. It was
+accepted here until 2026-12-24.
 
 §5.2 Topic transports were added upstream in `transformer_base_lib`
 (`bfe8878`, 10 Sep 2026). Ingress is **either** `INGRESS_QUEUE_NAME`, **or**
@@ -409,8 +431,8 @@ log-only) replaces `EGRESS_QUEUE_NAME`. `spec/11-mock-receivers.md` §5.
 | `BUSWATCH_QUEUE_NAMES` | csv | *(unset)* | Blank means discover queues. |
 | `BUSWATCH_PEEK_COUNT` | usize | `25` | Messages peeked per queue. |
 | `BUSWATCH_DETAIL_SEARCH_LIMIT` | usize | `250` | Messages scanned when resolving a sequence number. |
-| `HOST` | string | `127.0.0.1` | Where the page binds. Loopback by default: [`14-buswatch.md`](14-buswatch.md) §1.2 means this is not a page to expose by accident. The container image overrides it to `0.0.0.0`. |
-| `PORT` | u16 | `8000` | The container image overrides it to `8080`, which is what the Python's `Dockerfile` exposes. |
+| `HOST` | string | `127.0.0.1` | Where the page binds. Loopback by default: [`14-buswatch.md`](14-buswatch.md) §1.2 means this is not a page to expose by accident. The container image overrides it to `0.0.0.0` ([`18-deployment.md`](18-deployment.md) §2.8.1). |
+| `PORT` | u16 | `8080` | The port of the Python's image. |
 | `BUSWATCH_MAX_PARALLEL_QUEUE_FETCHES` | usize | `2` | Queues refreshed at once ([`14-buswatch.md`](14-buswatch.md) §3.3). The Python's spelling, kept for the same reason `SERVICEBUS_CONNECTION_STRING` is. Bounded because the emulator's connection quota is what an unbounded fan-out exhausts. |
 
 §9.1.1 BusWatch MUST start with no queues configured and none discovered,
@@ -421,6 +443,8 @@ is a developer wondering why.
 
 | Variable | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `HOST` | string | `127.0.0.1` | The container image overrides it to `0.0.0.0` ([`18-deployment.md`](18-deployment.md) §2.8.1). |
+| `PORT` | u16 | `8080` | The port of the Python's image. |
 | `AZURE_TENANT_ID` | string | *(unset)* | |
 | `AZURE_CLIENT_ID` | string | *(unset)* | |
 | `AZURE_CLIENT_SECRET` | secret | *(unset)* | |

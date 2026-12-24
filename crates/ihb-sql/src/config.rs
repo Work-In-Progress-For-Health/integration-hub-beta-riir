@@ -101,7 +101,7 @@ impl SqlConfig {
     ///
     /// Every problem found, together.
     pub fn from_env() -> Result<Self, ConfigErrors> {
-        Self::read(&mut Reader::from_env())
+        Self::finished(Reader::from_env())
     }
 
     /// Read from explicit pairs, for tests and examples.
@@ -115,7 +115,12 @@ impl SqlConfig {
         K: Into<String>,
         V: Into<String>,
     {
-        let mut reader = Reader::from_pairs(pairs);
+        Self::finished(Reader::from_pairs(pairs))
+    }
+
+    /// [`SqlConfig::read`] with nothing left unreported. `from_env` once
+    /// dropped its reader, and with it every problem but a credential.
+    fn finished(mut reader: Reader) -> Result<Self, ConfigErrors> {
         let config = Self::read(&mut reader)?;
         reader.finish()?;
         Ok(config)

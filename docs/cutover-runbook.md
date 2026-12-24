@@ -158,7 +158,11 @@ az containerapp exec --name "$app" --resource-group "$rg" \
 
 1. Compare the first with the table in
    [`spec/02-configuration.md`](../spec/02-configuration.md) §1.10. A value in it
-   stops the Rust service at startup, with a message that names the setting.
+   stops the Rust service at startup, with a message that names the setting. A value
+   in the table of §1.10.1 does not stop it, and is read differently. Look above
+   all for `MESSAGE_STORE_ENABLED` and `INGRESS_ACCEPT_ANY_SESSION` **set to
+   nothing**: the Python takes that for yes, and the Rust for no. For the first, the
+   log then warns that no message will be stored.
 2. If the second lists a certificate, the Rust image does not have it. Mount it as a
    PEM file and name it in `SSL_CERT_FILE`, or connections to the systems that use it
    will be refused ([`spec/18-deployment.md`](../spec/18-deployment.md) §4).

@@ -234,9 +234,13 @@ impl Config {
             // §5.1 — an unparseable value fails at startup rather than
             // falling back to 1 as the Python did. A silent batch size of 1
             // is a hundredfold throughput regression that would be blamed
-            // on the rewrite. `integer_or` implements §1.6, which is
-            // exactly that rule.
-            max_batch_size: reader.integer_or("MAX_BATCH_SIZE", DEFAULT_MAX_BATCH_SIZE),
+            // on the rewrite.
+            //
+            // Nor zero: a service that asks for no messages receives none, for
+            // ever, with its health check green (`spec/10-senders.md` §2.3.1).
+            max_batch_size: reader
+                .optional_positive_integer("MAX_BATCH_SIZE")
+                .unwrap_or(DEFAULT_MAX_BATCH_SIZE),
             health_check,
             connection_string: reader.optional_secret("SERVICE_BUS_CONNECTION_STRING"),
             namespace: reader.optional_string("SERVICE_BUS_NAMESPACE"),
@@ -470,8 +474,10 @@ mod tests {
         // spec/02-configuration.md §5.1 — the whole point of the clause.
         // The Python fell back to 1, which is a 100x throughput regression
         // that presents as "the Rust rewrite is slow".
-        let errors = with(&[("MAX_BATCH_SIZE", "lots")]).unwrap_err();
-        assert!(errors.to_string().contains("MAX_BATCH_SIZE"), "{errors}");
+        for unusable in ["lots", "0", "-1"] {
+            let errors = with(&[("MAX_BATCH_SIZE", unusable)]).unwrap_err();
+            assert!(errors.to_string().contains("MAX_BATCH_SIZE"), "{errors}");
+        }
 
         assert_eq!(with(&[]).unwrap().max_batch_size, DEFAULT_MAX_BATCH_SIZE);
         assert_eq!(

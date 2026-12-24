@@ -42,7 +42,7 @@ pub const DEFAULT_PARALLELISM: usize = 2;
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Where the HTTP listener binds, from `HOST` and `PORT` (default
-    /// `127.0.0.1:8000`, the safe direction for a tool that shows unredacted
+    /// `127.0.0.1:8080`, the safe direction for a tool that shows unredacted
     /// bodies: §1.2). A `HOST` that is not an address is an error (§2.4).
     pub listen: SocketAddr,
     /// `SERVICEBUS_CONNECTION_STRING` — note the spelling (§2).
@@ -86,7 +86,8 @@ impl Config {
 
     /// The shared body of the two constructors.
     fn read(mut reader: Reader) -> Result<Self, ConfigErrors> {
-        let port = reader.integer_or("PORT", 8000_u16);
+        // The port of the Python's image (`spec/18-deployment.md` §2.8.1).
+        let port = reader.integer_or("PORT", 8080_u16);
         let listen = ihb_config::socket_address(&mut reader, "HOST", "127.0.0.1", port);
 
         let config = Self {
@@ -462,9 +463,9 @@ mod tests {
         assert!(errors.to_string().contains("HOST"), "{errors}");
 
         for (host, listen) in [
-            ("0.0.0.0", "0.0.0.0:8000"),
-            ("localhost", "127.0.0.1:8000"),
-            (" ", "127.0.0.1:8000"),
+            ("0.0.0.0", "0.0.0.0:8080"),
+            ("localhost", "127.0.0.1:8080"),
+            (" ", "127.0.0.1:8080"),
         ] {
             let config = Config::from_pairs([("HOST", host)]).unwrap();
             assert_eq!(config.listen.to_string(), listen, "{host:?}");

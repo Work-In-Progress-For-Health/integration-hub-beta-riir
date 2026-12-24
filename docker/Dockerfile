@@ -77,6 +77,11 @@ USER 5678:5678
 # restarts it. An environment variable still overrides this.
 ENV HEALTH_CHECK_HOST=0.0.0.0
 
+# spec/18-deployment.md §2.8.1 — the same for the servers and the two pages.
+# The Python's dashboard and BusWatch have `0.0.0.0` in their image's command,
+# so a live container has no setting for it and would not gain one at cutover.
+ENV HOST=0.0.0.0
+
 # §4.2 — there is deliberately NO `COPY ca-certs/*.crt` and no
 # `update-ca-certificates` here, which is what the Python images do and
 # what makes their base an OS image rather than a distroless one.

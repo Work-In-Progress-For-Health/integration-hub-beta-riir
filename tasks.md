@@ -1440,6 +1440,10 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       started, where the Python defaults them (spec/02 §5.0). Found by giving both
       implementations every Python environment file, 4,158 variations (§1.10).
       **Done 2026-12-24.**
+- [x] **W21** The dashboard image could not be reached with the settings the live one
+      has: it listened on the container's own loopback (spec/18 §2.8.1). And a
+      transformer accepted a batch size of zero (spec/02 §5.1). Found by comparing the
+      values both implementations read (§1.10.1). **Done 2026-12-24.**
 - [ ] **W20a** Hub team: read each live container's settings and added certificates
       before its cutover (runbook §1.5).
 - [ ] **W19a** Hub team: pin each Python revision by digest before its cutover

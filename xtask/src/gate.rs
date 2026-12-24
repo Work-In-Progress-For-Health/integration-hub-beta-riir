@@ -1300,6 +1300,16 @@ mod tests {
     }
 
     #[test]
+    fn the_image_listens_where_the_platform_can_reach_it() {
+        // `spec/18-deployment.md` §2.8, §2.8.1.
+        let root = crate::workspace_root().unwrap();
+        let dockerfile = std::fs::read_to_string(root.join("docker/Dockerfile")).unwrap();
+        for setting in ["ENV HEALTH_CHECK_HOST=0.0.0.0", "ENV HOST=0.0.0.0"] {
+            assert!(dockerfile.lines().any(|line| line == setting), "{setting}");
+        }
+    }
+
+    #[test]
     fn pre_push_stamp_matches_and_invalidates_cleanly() {
         let dir = std::env::temp_dir().join(format!("ihb-stamp-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

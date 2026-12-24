@@ -111,6 +111,15 @@ container is unreachable from the orchestrator, so the service reports
 unhealthy while working perfectly and the platform restarts it. An
 environment variable still overrides the image default.
 
+§2.8.1 **It sets `HOST=0.0.0.0` for the same reason**, and the dashboard and BusWatch
+listen on `8080` unless told otherwise. The Python's images have both in their command
+(`gunicorn … --bind 0.0.0.0:8080`), so a live container has no setting for either.
+Until 2026-12-24 this image set neither, though
+[`02-configuration.md`](02-configuration.md) §9.1 said it did. Run as it was, the
+dashboard logged that it was listening on `127.0.0.1:8000` and could not be reached
+from outside its container. The Compose file sets both, which is why no local run
+showed it. Test: `the_image_listens_where_the_platform_can_reach_it`.
+
 ---
 
 ## §3 Health probes
