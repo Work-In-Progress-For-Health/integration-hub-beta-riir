@@ -398,7 +398,13 @@ async fn a_trace_crosses_a_queue() {
     let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
         .with_simple_exporter(exporter.clone())
         .build();
-    let subscriber = ihb_telemetry::otel::subscriber("off".parse().unwrap(), Some(&provider));
+    let subscriber = ihb_telemetry::otel::subscriber(
+        "off".parse().unwrap(),
+        Some(&ihb_telemetry::export::Providers {
+            traces: provider,
+            ..Default::default()
+        }),
+    );
     let _guard = tracing::subscriber::set_default(subscriber);
 
     let bus = bus().await;

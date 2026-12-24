@@ -43,6 +43,7 @@
 
 pub mod clock;
 pub mod events;
+pub mod export;
 pub mod metrics;
 pub mod otel;
 pub mod redact;

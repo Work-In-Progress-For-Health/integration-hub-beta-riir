@@ -908,7 +908,7 @@ and gate-checked except where noted.
   `#447`) — [`spec/16`](spec/16-proms-transformer.md) §10.6, verified against
   a golden regenerated from the Python.
 - [x] `#452` (no Rust counterpart), `#457` (release pipeline only, none here).
-- [ ] **Upstream, 3–13 Nov, not yet ported:** `mock_db_receiver` (`#446`), a
+- [x] **Upstream, 3–13 Nov, not ported on purpose:** `mock_db_receiver` (`#446`), a
   Python-only SQL mock for the WRRS database (superseded locally by SQL Edge;
   the tester's four `TEMP` PROMs samples were ported in `5030d57`,
   [`spec/integration-hub-tester-component-preview.md`](spec/integration-hub-tester-component-preview.md) §4.5).
@@ -956,7 +956,8 @@ and gate-checked except where noted.
   and the profiles `lims-to-trrr`, `-update`, `-merge`, `-mllp`; build
   pipeline. Unit and doc tests pass; gate green; the four compose profiles run
   against the emulator and SQL Edge on 2026-11-29 (`docs/upstream-sync-2026-10.md`).
-- [ ] **Open:** nothing here has run against a real Service Bus or SQL Server.
+- [ ] **Open:** nothing here has run against Azure's own Service Bus or SQL. The
+  emulator and SQL Edge are what the live tiers use (A9).
 - [x] **`#466`, `#468`, `#472`, `#475`/`#469`/`#478`/`#480`, `#471`/`#481`, `#482`**
   ported where the Rust has a counterpart; see `docs/upstream-sync-2026-10.md`
   §"23–27 November" and the skips recorded in `spec/15` §10.7 and
@@ -1174,12 +1175,11 @@ the fix unblocks.
       tests start first (`.config/nextest.toml`). `Tier::Stack` runs the live
       tests alone, with a drift check, and Clippy compiles them in tier 1
       ([`spec/21`](spec/21-local-ci.md) §8.1.2).
-- [ ] **A9 · Live tiers** (`--tier stack`, with `db-sender`'s 11, passed
-      2026-12-24; `--tier flows` is left): run `cargo xtask gate --tier stack` and
-      `--tier flows` with Podman up, one Compose profile at a time
-      (`spec/14` §6.1), and `cargo test -p db-sender --features sqlserver` for
-      the new TRRR 100/101-byte boundary test (Codex 12-07 #4). Confirm the
-      deployed `spProcessIdUpdate` parameter widths with the Hub team.
+- [x] **A9 · Live tiers.** Both passed on 2026-12-24 at `e173b19`: `--tier stack`
+      (54 tests, `db-sender`'s TRRR 100/101-byte boundary among them) and `--tier
+      flows` (six Compose flows, 30 minutes, every image built from that commit).
+- [ ] **A9a** Confirm the deployed `spProcessIdUpdate` parameter widths with the Hub
+      team (Codex 12-07 #4).
 
 ## Update run, 2026-12-10
 
@@ -1309,8 +1309,8 @@ the fix unblocks.
 - [x] **Version bump**: workspace version `0.2.0 -> 0.2.1`. Nothing is
       published to `crates.io`: all 40 crates declare `publish = false`, and
       release artifacts ship only via hosted `pipeline-ado/` (`spec/21` §4.1).
-- [ ] **Not run locally**: Podman Tier 2 (`stack`: emulator + SQL Edge) and
-      Tier 3 (`flows`: Compose profiles) container suites.
+- [x] **Not run locally then**: Podman Tier 2 and Tier 3 container suites. Run
+      2026-12-24 (A9).
 
 ## Checked arithmetic (`rust-checked-arithmetic`)
 
@@ -1402,8 +1402,15 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       by whole name (spec/15 §3.4.5, §3.5). Not run against Azure. (F7)
 - [x] **W4** Call trace propagation from the services. No log record is
       exported, and no message id (spec/04 §4.7). **Done 2026-12-24**, run with
-      two services, the emulator and a real collector. Not run against Azure
-      Monitor, which needs a collector there: deviation 35. (F27)
+      two services, the emulator and a real collector. (F27)
+- [x] **W4a** Export audit events and metrics. They only ever reached the
+      container's log, and the dashboard and its alarms read them from Application
+      Insights, so a flow would have gone silent there at its cutover. **Done
+      2026-12-24** (spec/04 §6.6), checked with the collector's Azure Monitor
+      exporter and a stand-in for Azure. (F27)
+- [ ] **W4b** Hub team: a collector must be running before the first cutover, with
+      an identity that may write to Application Insights (runbook §1.3, deviation
+      35). Then check that events, metrics and traces arrive in the workspace.
 - [ ] **W5** Hub team: may PIMS send `PI` before `NI`; should a multi-patient
       `A40` be split; should a PROMs booking with no time be sent; does any
       receiver alter `MSH-10` in `MSA-2` (sign-off pack, 15, 18, 20, 21). Also:

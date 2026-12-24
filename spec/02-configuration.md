@@ -72,10 +72,10 @@ Python are replaced by environment variables — see §7.
 | `PEER_SERVICE` | string | — | **Required** for services that emit metrics. Metric dimension and the message store's default `TargetSystem`. |
 | `HEALTH_CHECK_HOST` | string | `127.0.0.1` | Health-check bind address (§2.2). |
 | `HEALTH_CHECK_PORT` | u16 | `9000` | Health-check port. Absent means the default; see [`05-health-check.md`](05-health-check.md) §2. |
-| `APPLICATIONINSIGHTS_CONNECTION_STRING` | string | *(unset)* | Blank or absent disables telemetry export entirely. |
-| `INSIGHTS_UAMI_CLIENT_ID` | string | *(unset)* | Client id of a user-assigned managed identity for telemetry ingestion. Absent uses the ambient credential. |
+| `APPLICATIONINSIGHTS_CONNECTION_STRING` | string | *(unset)* | Blank or absent disables telemetry export entirely. Its value is the collector's to use, not the service's. |
+| `INSIGHTS_UAMI_CLIENT_ID` | string | *(unset)* | **Accepted and ignored.** The collector has the credential ([`04-observability.md`](04-observability.md) §6.4). |
 | `OTEL_SERVICE_NAME` | string | `MICROSERVICE_ID` | Set only if absent or blank. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | URL | *(unset)* | The OpenTelemetry collector that traces go to, over gRPC, for example `http://localhost:4317` for a sidecar. `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` does the same. Absent disables traces ([`04-observability.md`](04-observability.md) §6.3.5). Rust-only addition. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | URL | *(unset)* | The OpenTelemetry collector that audit events, metrics and traces go to, over gRPC, for example `http://localhost:4317` for a sidecar. **Needed as well as the connection string**: without it nothing is exported ([`04-observability.md`](04-observability.md) §6.3.5). Rust-only addition. |
 | `HL7_LOG_REDACTION_ENABLED` | bool (§1.5) | `true` | `false` logs full payloads. Never `false` in an environment holding real patient data. |
 | `AZURE_MONITOR_OWNER` | string | — | **Accepted and ignored.** See [`plan.md` §9.4](../plan.md#9-deliberate-deviations-from-the-python). |
 | `SSL_CERT_FILE` | path | *(unset)* | PEM bundle of additional trusted roots. |

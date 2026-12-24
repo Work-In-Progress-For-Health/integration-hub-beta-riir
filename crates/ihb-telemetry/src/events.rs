@@ -37,6 +37,10 @@ use crate::redact::redact_hl7;
 /// (`spec/04-observability.md` §1.2.1).
 pub const EVENT_MESSAGE: &str = "Integration Hub Event";
 
+/// The `tracing` target of an event, which is how the exporter knows one
+/// (`spec/04-observability.md` §6.5).
+pub(crate) const TARGET: &str = "ihb_telemetry::events";
+
 /// What happened to a message.
 ///
 /// The serialised spellings are the contract
@@ -413,6 +417,7 @@ impl EventLogger {
         macro_rules! emit_at {
             ($level:ident) => {
                 tracing::$level!(
+                    target: TARGET,
                     otel_trace_id = %otel_trace_id,
                     otel_span_id = %otel_span_id,
                     workflow_id = %event.workflow_id,

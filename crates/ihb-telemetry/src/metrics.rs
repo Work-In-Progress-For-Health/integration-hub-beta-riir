@@ -29,7 +29,12 @@
 //! metrics.retry_delay_seconds(5.0, "local-inthub-phw-transformer-ingress", 1);
 //! ```
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
+
+use opentelemetry::KeyValue;
+
+use crate::export::{self, Instruments};
 
 /// The counter incremented when a component takes in a message.
 pub const MESSAGES_RECEIVED: &str = "messages_received";
@@ -51,6 +56,14 @@ pub const MESSAGES_RETRY_ATTEMPT: &str = "messages_retry_attempt";
 /// The histogram recording how long a failing receive will wait before its
 /// next attempt. Unit: seconds.
 pub const RETRY_DELAY_SECONDS: &str = "retry_delay_seconds";
+
+/// Dimensions that are different for every message, which are logged and not
+/// exported (§3.4.3).
+///
+/// Each would be a time series of its own. And `message_id` is `MSH-10`, which
+/// can hold an NHS number (§2.13). The `MESSAGE_FAILED` event beside the metric
+/// names the message.
+const OF_ONE_MESSAGE: [&str; 2] = ["message_id", "correlation_id"];
 
 /// The dimension values every metric carries, from configuration.
 ///
@@ -131,6 +144,8 @@ pub type Extra<'a> = (&'a str, &'a str);
 pub struct Metrics {
     /// The four standard dimensions, shared by every measurement.
     dimensions: Arc<Dimensions>,
+    /// Instruments of a test's own, instead of the process's.
+    instruments: Option<Arc<Instruments>>,
 }
 
 impl Metrics {
@@ -155,7 +170,46 @@ impl Metrics {
     pub fn with_dimensions(dimensions: Dimensions) -> Self {
         Self {
             dimensions: Arc::new(dimensions),
+            instruments: None,
         }
+    }
+
+    /// These metrics, reporting to `provider` whatever the process does.
+    #[must_use]
+    pub fn reporting_to(self, provider: &opentelemetry_sdk::metrics::SdkMeterProvider) -> Self {
+        Self {
+            instruments: Some(Arc::new(Instruments::new(provider))),
+            ..self
+        }
+    }
+
+    /// Where a measurement goes, or `None` when it is only logged (§3.3).
+    ///
+    /// Asked each time, so it does not matter whether this was made before
+    /// [`crate::otel::configure`] was called.
+    fn instruments(&self) -> Option<&Instruments> {
+        self.instruments
+            .as_deref()
+            .or_else(|| export::instruments())
+    }
+
+    /// The dimensions of one exported measurement (§3.2.1, §3.4.3).
+    fn exported(&self, extra: &[Extra<'_>]) -> Vec<KeyValue> {
+        let mut all = BTreeMap::from([
+            ("workflow_id", self.dimensions.workflow_id.as_str()),
+            ("microservice_id", self.dimensions.microservice_id.as_str()),
+            ("health_board", self.dimensions.health_board.as_str()),
+            ("peer_service", self.dimensions.peer_service.as_str()),
+        ]);
+        all.extend(
+            extra
+                .iter()
+                .copied()
+                .filter(|(name, _)| !OF_ONE_MESSAGE.contains(name)),
+        );
+        all.into_iter()
+            .map(|(name, value)| KeyValue::new(name.to_string(), value.to_string()))
+            .collect()
     }
 
     /// The dimensions every measurement from this instance carries.
@@ -205,10 +259,11 @@ impl Metrics {
     /// `name` MUST be a constant, and `extra` MUST NOT be derived from
     /// message content (`spec/04-observability.md` §3.2.2).
     pub fn count(&self, name: &str, value: u64, extra: &[Extra<'_>]) {
-        // Until an exporter is wired up (spec/04 §6.3, task P1.6), a metric
-        // is a log line in the shape the Python used when export was
-        // disabled. That is not a placeholder: it is what §3.3.1 requires
-        // for a local run, and it is what the tests assert on.
+        if let Some(instruments) = self.instruments() {
+            instruments.count(name, value, &self.exported(extra));
+            return;
+        }
+        // §3.3.1 — with no exporter it is a log line, in the Python's shape.
         tracing::info!(
             metric = name,
             value,
@@ -225,6 +280,10 @@ impl Metrics {
     ///
     /// As [`Metrics::count`], including the rule about `extra`.
     pub fn record(&self, name: &str, value: f64, extra: &[Extra<'_>]) {
+        if let Some(instruments) = self.instruments() {
+            instruments.record(name, value, &self.exported(extra));
+            return;
+        }
         tracing::info!(
             metric = name,
             value,
@@ -307,6 +366,49 @@ mod tests {
         metrics.retry_delay_seconds(5.0, "a-queue", 1);
         metrics.count("custom_counter", 2, &[("reason", "probe")]);
         metrics.record("custom_histogram", 1.5, &[]);
+    }
+
+    #[test]
+    fn a_metric_is_exported_with_its_dimensions_and_no_message_id() {
+        // `spec/04-observability.md` §3.4.
+        let memory = opentelemetry_sdk::metrics::InMemoryMetricExporter::default();
+        let provider = opentelemetry_sdk::metrics::SdkMeterProvider::builder()
+            .with_periodic_exporter(memory.clone())
+            .build();
+        let metrics =
+            Metrics::new("phw-to-mpi", "phw_hl7_sender", "PHW", "MPI").reporting_to(&provider);
+
+        metrics.message_sent();
+        metrics.message_sent();
+        metrics.retry_delay_seconds(5.0, "a-queue", 1);
+        metrics.count(
+            MESSAGES_NACK_AR,
+            1,
+            &[
+                ("ack_code", "AR"),
+                ("message_id", "4444444444"),
+                ("correlation_id", "3f6d"),
+            ],
+        );
+        provider.force_flush().unwrap();
+
+        let exported = format!("{:?}", memory.get_finished_metrics().unwrap());
+        for expected in [
+            "messages_sent",
+            "value: 2",
+            "retry_delay_seconds",
+            "a-queue",
+            "messages_nack_ar",
+            "ack_code",
+            "phw-to-mpi",
+            "phw_hl7_sender",
+            "PHW",
+            "MPI",
+        ] {
+            assert!(exported.contains(expected), "no {expected} in {exported}");
+        }
+        assert!(!exported.contains("4444444444"), "{exported}");
+        assert!(!exported.contains("3f6d"), "{exported}");
     }
 
     #[test]

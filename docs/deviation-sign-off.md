@@ -68,7 +68,7 @@ messages converted before it.
 | 32 | The REST sender records no message and no receiver's sentence | `rest-sender` | Safety tightening |
 | 33 | A lookup token is sent only over `https` | `hl7-pims-transformer`, `hl7-core-reference-transformer` | Fails earlier and louder |
 | 34 | Replay does not send a delivered message again | `message-replay-job` | Fixes a Python defect |
-| 35 | Traces need a collector, and carry no message id or log record | *(all)* | Safety tightening |
+| 35 | Telemetry goes through a collector, and names no message in a trace or metric | *(all)* | **Needs a collector before the first cutover** |
 
 **Every container is covered.** Deviations 4, 5, 7, 28 and 35 apply to *all* of
 them, so a container that no other row names still has those to fill in before
@@ -772,23 +772,29 @@ Evidence: [`spec/13-message-replay.md`](../spec/13-message-replay.md) §3.1.1, �
 
 ---
 
-## 35 — Traces need a collector, and carry no message id or log record
+## 35 — Telemetry goes through a collector, and names no message in a trace or metric
 
-**Python.** Sends traces to Application Insights directly, given its connection
-string. Each names the message id, which can be `MSH-10`. The trace of a message
-begins at the first service that takes it from a queue.
+**Python.** Sends audit events, metrics and traces to Application Insights
+directly, given its connection string. Traces and the NACK metrics name the message
+id, which can be `MSH-10`. Every log line and exception goes there too. The trace of
+a message begins at the first service that takes it from a queue.
 
 **Rust.** Sends them to an OpenTelemetry collector, named by
-`OTEL_EXPORTER_OTLP_ENDPOINT`. Without that setting there are no traces, and one
-error at startup says so. They name the `CorrelationId` and not the message id,
-which can hold an NHS number. No log line and no error text goes with them. The
-trace begins at the server that receives the message.
+`OTEL_EXPORTER_OTLP_ENDPOINT`, which sends them on. **Without a collector the
+dashboard shows nothing for a Rust service and its silence alarms go off.** Traces
+and metrics do not name the message id, which can hold an NHS number; the audit
+events do, as in the Python. Other log lines and exceptions stay in the container's
+log, so the dashboard's Exceptions page is empty for a Rust service. Audit events are
+sent whatever `LOG_LEVEL` is. The trace begins at the server that receives the
+message.
 
-**What is being decided.** Who runs the collector (a sidecar is enough), or that
-there will be no traces. And that no saved Application Insights query looks for
-`messaging.message_id`.
+**What is being decided.** Who runs the collector (a sidecar for each container is
+enough) and with which identity: it must exist **before the first cutover**. Whether
+anyone relies on the Exceptions page. And that no saved query looks for
+`messaging.message_id`, or for `message_id` on a metric.
 
-Evidence: [`spec/04-observability.md`](../spec/04-observability.md) §4.7, §6.3.5.
+Evidence: [`spec/04-observability.md`](../spec/04-observability.md) §3.4, §4.7, §6.3.5,
+§6.6.
 
 | Confirmed by | Date | Decision |
 |---|---|---|

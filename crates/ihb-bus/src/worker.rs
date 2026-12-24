@@ -389,17 +389,17 @@ pub async fn run<S: Source, H: Handler>(
     watcher: &Watcher,
 ) -> Finished {
     let finished = receive(source, handler, limit, metrics, watcher).await;
-    flush_traces().await;
+    flush_telemetry().await;
     finished
 }
 
-/// Export the traces of the last messages, which are still waiting for their
-/// batch to fill (`spec/04-observability.md` §4.7.6).
+/// Export the audit events, metrics and traces of the last messages, which are
+/// still waiting for their batch to fill (`spec/04-observability.md` §6.3.6).
 ///
 /// [`run`] does this. A service with no receive loop calls it when it stops.
-pub async fn flush_traces() {
-    if let Err(error) = tokio::task::spawn_blocking(ihb_telemetry::otel::flush).await {
-        tracing::warn!(%error, "the last traces were not exported");
+pub async fn flush_telemetry() {
+    if let Err(error) = tokio::task::spawn_blocking(ihb_telemetry::export::flush).await {
+        tracing::warn!(%error, "the last telemetry was not exported");
     }
 }
 
@@ -1180,7 +1180,13 @@ mod tests {
         let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
             .with_simple_exporter(exporter.clone())
             .build();
-        let subscriber = ihb_telemetry::otel::subscriber("off".parse().unwrap(), Some(&provider));
+        let subscriber = ihb_telemetry::otel::subscriber(
+            "off".parse().unwrap(),
+            Some(&ihb_telemetry::export::Providers {
+                traces: provider,
+                ..Default::default()
+            }),
+        );
         let _guard = tracing::subscriber::set_default(subscriber);
 
         let broker = Broker::with(&["a", "b"]);

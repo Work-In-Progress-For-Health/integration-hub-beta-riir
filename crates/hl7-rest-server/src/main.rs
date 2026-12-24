@@ -157,7 +157,7 @@ async fn run() -> ExitCode {
 
     let served = serve(listen, handler, None, shutdown.watcher()).await;
 
-    ihb_bus::worker::flush_traces().await;
+    ihb_bus::worker::flush_telemetry().await;
 
     match served {
         Ok(()) => {

@@ -212,7 +212,7 @@ async fn run(local_offset_found: bool) -> ExitCode {
     // documentation for why this is not §8.2's literal order.
     health.stop().await;
 
-    ihb_bus::worker::flush_traces().await;
+    ihb_bus::worker::flush_telemetry().await;
 
     match served {
         Ok(()) => {

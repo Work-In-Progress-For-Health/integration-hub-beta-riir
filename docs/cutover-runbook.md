@@ -27,7 +27,7 @@ change record.
 
 ---
 
-## 1. Two things to know before the first container
+## 1. Three things to know before the first container
 
 ### 1.1 There is no "deploy alongside taking no traffic" without a change
 
@@ -97,6 +97,27 @@ Ordering is the part that differs by queue:
 It is still not a *traffic shift*, and this runbook should not pretend
 otherwise: what you actually control is how many replicas of each revision
 are running.
+
+### 1.3 The collector comes first
+
+A Rust service cannot write to Application Insights itself. It sends its audit
+events, metrics and traces to an OpenTelemetry collector, and the collector sends
+them on. With none, a service that is working well looks silent: the dashboard shows
+nothing for it, and the alarms for "nothing received" and "nothing sent" go off.
+
+Before the first container:
+
+1. Run a collector that has the `azure_monitor` exporter (the `contrib` build has
+   it), with the connection string the containers have now, and an identity that may
+   write to that Application Insights. A sidecar in each container app is enough.
+2. Set `OTEL_EXPORTER_OTLP_ENDPOINT` on each Rust container, `http://localhost:4317`
+   for a sidecar. Leave `APPLICATIONINSIGHTS_CONNECTION_STRING` as it is: it is what
+   turns export on.
+3. Check with the query in §3.2 that the Rust revision's events arrive. A service
+   whose collector is not named logs one error at startup that says so.
+
+Details: [`spec/04-observability.md`](../spec/04-observability.md) §6.6, and deviation
+35.
 
 ---
 

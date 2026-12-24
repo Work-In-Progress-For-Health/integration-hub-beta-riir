@@ -52,7 +52,8 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use opentelemetry_sdk::propagation::TraceContextPropagator;
-use opentelemetry_sdk::trace::SdkTracerProvider;
+
+use crate::export::{self, Exporter, Otlp, Providers};
 
 /// The trace id and span id written on a record when no span is active.
 ///
@@ -300,7 +301,7 @@ fn normalise_level(value: &str, fallback: &str) -> String {
 /// There is no Azure Monitor exporter for Rust, so this exports over OTLP
 /// to whatever `OTEL_EXPORTER_OTLP_ENDPOINT` names — a collector, not
 /// Application Insights directly, which does not ingest raw OTLP. The
-/// exporter sits behind [`TraceExporter`] so an Azure-native one can
+/// exporter sits behind [`Exporter`] so an Azure-native one can
 /// replace it without touching a call site (§6.3).
 ///
 /// Two things worth knowing before changing this function:
@@ -334,7 +335,7 @@ pub fn configure(config: &Config) -> Outcome {
 
 /// [`configure`], with the exporter named explicitly.
 ///
-/// §6.3's seam made usable: a test passes its own [`TraceExporter`] and a
+/// §6.3's seam made usable: a test passes its own [`Exporter`] and a
 /// future Azure-native exporter is a different argument here rather than an
 /// edit to every `main`.
 ///
@@ -343,12 +344,12 @@ pub fn configure(config: &Config) -> Outcome {
 /// An exporter that refuses to build must not stop the process (§6.2):
 ///
 /// ```
-/// use ihb_telemetry::otel::{Config, TraceExporter, configure_with};
-/// use opentelemetry_sdk::trace::SdkTracerProvider;
+/// use ihb_telemetry::export::{Exporter, Providers};
+/// use ihb_telemetry::otel::{Config, configure_with};
 ///
 /// struct Broken;
-/// impl TraceExporter for Broken {
-///     fn build(&self, _: &str) -> Result<SdkTracerProvider, String> {
+/// impl Exporter for Broken {
+///     fn build(&self, _: &str) -> Result<Providers, String> {
 ///         Err("the collector is not reachable".into())
 ///     }
 ///     fn describe(&self) -> &'static str { "broken" }
@@ -369,7 +370,7 @@ pub fn configure(config: &Config) -> Outcome {
 /// assert!(outcome.export_enabled);
 /// assert!(!outcome.tracing_installed);
 /// ```
-pub fn configure_with(config: &Config, exporter: &dyn TraceExporter) -> Outcome {
+pub fn configure_with(config: &Config, exporter: &dyn Exporter) -> Outcome {
     let filter = filter_directive(config);
     let export_enabled = config
         .connection_string
@@ -402,7 +403,8 @@ pub fn configure_with(config: &Config, exporter: &dyn TraceExporter) -> Outcome 
         tracing::error!(
             %error,
             exporter = exporter.describe(),
-            "could not initialise trace export; continuing without it \
+            "could not initialise telemetry export; continuing without it: audit \
+             events and metrics are in this log only, and there are no traces \
              (spec/04-observability.md §6.2)"
         );
     }
@@ -429,87 +431,6 @@ pub fn configure_with(config: &Config, exporter: &dyn TraceExporter) -> Outcome 
     }
 }
 
-/// Where traces are sent.
-///
-/// `spec/04-observability.md` §6.3's seam. There is no Azure Monitor
-/// exporter for Rust, so this ships an OTLP one — but the call sites know
-/// only this trait, so an Azure-native exporter can replace it later
-/// without touching them.
-///
-/// The trait is deliberately tiny: building a provider is the only thing
-/// that differs between exporters, and everything downstream of it is
-/// `opentelemetry`'s own API.
-pub trait TraceExporter {
-    /// Build a tracer provider, or explain why not.
-    ///
-    /// # Errors
-    ///
-    /// A string describing the failure. §6.2 makes this non-fatal — the
-    /// caller logs it and continues with export disabled — so there is no
-    /// typed error to match on.
-    fn build(&self, service_name: &str) -> Result<SdkTracerProvider, String>;
-
-    /// What to call this exporter in a log line.
-    fn describe(&self) -> &'static str;
-}
-
-/// The OTLP exporter (§6.3).
-///
-/// Sends over gRPC to whatever `OTEL_EXPORTER_OTLP_ENDPOINT` names, which
-/// in this estate is a collector sidecar rather than Application Insights
-/// directly: App Insights does not ingest raw OTLP, which is the whole
-/// reason [`plan.md` §8] lists this as a gap.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Otlp;
-
-impl TraceExporter for Otlp {
-    fn build(&self, service_name: &str) -> Result<SdkTracerProvider, String> {
-        use opentelemetry_otlp::WithExportConfig as _;
-
-        // §6.3.5 — the crate's default is a collector on this machine, and in a
-        // container there is none: every span would be made, kept, and dropped.
-        if !collector_is_named(|name| std::env::var(name).ok()) {
-            return Err("OTEL_EXPORTER_OTLP_ENDPOINT names no collector".to_string());
-        }
-
-        let exporter = opentelemetry_otlp::SpanExporter::builder()
-            .with_tonic()
-            .with_timeout(EXPORT_TIMEOUT)
-            .build()
-            .map_err(|error| format!("building the OTLP span exporter: {error}"))?;
-
-        Ok(SdkTracerProvider::builder()
-            .with_batch_exporter(exporter)
-            .with_resource(
-                opentelemetry_sdk::Resource::builder_empty()
-                    .with_service_name(service_name.to_owned())
-                    .build(),
-            )
-            .build())
-    }
-
-    fn describe(&self) -> &'static str {
-        "OTLP/gRPC"
-    }
-}
-
-/// Whether the environment names a collector for traces (§6.3.5).
-fn collector_is_named(lookup: impl Fn(&str) -> Option<String>) -> bool {
-    [
-        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-        "OTEL_EXPORTER_OTLP_ENDPOINT",
-    ]
-    .into_iter()
-    .filter_map(lookup)
-    .any(|endpoint| !endpoint.trim().is_empty())
-}
-
-/// How long an export attempt may take.
-///
-/// Short on purpose: an exporter that blocks is an exporter that turns a
-/// telemetry problem into a service problem, which §6.2 forbids.
-const EXPORT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-
 /// The `tracing` target of the spans that are exported (§4.7.4).
 ///
 /// A target of its own, so that a filter can tell them from every other span,
@@ -524,22 +445,20 @@ fn is_work(metadata: &tracing::Metadata<'_>) -> bool {
 /// The service's name, for the names of its spans.
 static SERVICE: OnceLock<String> = OnceLock::new();
 
-/// What [`flush`] flushes.
-static PROVIDER: OnceLock<SdkTracerProvider> = OnceLock::new();
-
-/// The subscriber: the log, and the traces when there is a `provider`.
+/// The subscriber: the log, and with `providers` the traces and audit events.
 ///
-/// Two layers that share nothing. `filter`, which is `LOG_LEVEL`, says what is
-/// logged and has no say in what is traced: at `ERROR`, which is most services'
-/// default, it would drop every span. And the trace layer takes [`Work`]'s spans
-/// alone, so what is logged is not exported (§4.7.4).
+/// Layers that share nothing. `filter`, which is `LOG_LEVEL`, says what is
+/// logged and has no say in what is exported: at `ERROR`, which is most
+/// services' default, it would drop every span and most of the audit trail. And
+/// what is exported is [`Work`]'s spans and the events of [`crate::events`]
+/// alone, never another log record (§4.7.4, §6.5).
 ///
 /// Public for a test that must see both, through
 /// `tracing::subscriber::with_default`. A service calls [`configure`].
 #[must_use]
 pub fn subscriber(
     filter: tracing_subscriber::EnvFilter,
-    provider: Option<&SdkTracerProvider>,
+    providers: Option<&Providers>,
 ) -> impl tracing::Subscriber + Send + Sync + use<> {
     use opentelemetry::trace::TracerProvider as _;
     use tracing_subscriber::Layer as _;
@@ -556,20 +475,29 @@ pub fn subscriber(
     // The filter is outside the `Option`: a layer that is absent and has no
     // filter counts as one that wants everything, and every span would then be
     // made for nobody (§4.7.3).
-    let exporting = provider.is_some();
-    let traces = provider
-        .map(|provider| {
+    let exporting = providers.is_some();
+    let traces = providers
+        .map(|providers| {
             // Without what is the same on every span: the line of this file.
             tracing_opentelemetry::layer()
                 .with_location(false)
                 .with_threads(false)
                 .with_target(false)
                 .with_tracked_inactivity(false)
-                .with_tracer(provider.tracer("ihb"))
+                .with_tracer(providers.traces.tracer("ihb"))
         })
         .with_filter(filter_fn(move |metadata| exporting && is_work(metadata)));
 
-    tracing_subscriber::registry().with(log).with(traces)
+    let events = providers
+        .map(|providers| export::Events::new(&providers.logs))
+        .with_filter(filter_fn(move |metadata| {
+            exporting && metadata.is_event() && metadata.target() == crate::events::TARGET
+        }));
+
+    tracing_subscriber::registry()
+        .with(log)
+        .with(traces)
+        .with(events)
 }
 
 /// Install a subscriber, reporting whether this call was the one that did.
@@ -581,7 +509,7 @@ pub fn subscriber(
 /// `tracing::subscriber::with_default`, which sets a thread-local dispatcher
 /// that takes precedence over whatever is installed globally — so this does
 /// not fight the test suite.
-fn install_subscriber(filter: &str, provider: Option<SdkTracerProvider>) -> bool {
+fn install_subscriber(filter: &str, providers: Option<Providers>) -> bool {
     use tracing_subscriber::EnvFilter;
     use tracing_subscriber::util::SubscriberInitExt as _;
 
@@ -592,11 +520,11 @@ fn install_subscriber(filter: &str, provider: Option<SdkTracerProvider>) -> bool
     let usable = parsed.is_some();
     let env_filter = parsed.unwrap_or_else(|| EnvFilter::new("info"));
 
-    let installed = subscriber(env_filter, provider.as_ref()).try_init().is_ok();
-    if let Some(provider) = provider {
-        opentelemetry::global::set_tracer_provider(provider.clone());
-        // A second call's provider is dropped, as its subscriber was (§4.1).
-        let _ = PROVIDER.set(provider);
+    let installed = subscriber(env_filter, providers.as_ref())
+        .try_init()
+        .is_ok();
+    if let Some(providers) = providers {
+        export::install(providers);
     }
     if !usable {
         tracing::warn!(
@@ -605,18 +533,6 @@ fn install_subscriber(filter: &str, provider: Option<SdkTracerProvider>) -> bool
         );
     }
     installed
-}
-
-/// Send the spans that are still waiting to be exported.
-///
-/// For the end of a process: they are sent in batches, and the last batch,
-/// which holds what happened just before the stop, would otherwise be lost.
-/// Blocks for up to five seconds, the export timeout, so call it on a blocking thread
-/// (`tokio::task::spawn_blocking`): the exporter needs the runtime meanwhile.
-pub fn flush() {
-    if let Some(Err(error)) = PROVIDER.get().map(SdkTracerProvider::force_flush) {
-        tracing::warn!(%error, "the last traces could not be exported");
-    }
 }
 
 /// Inject the current trace context into a property map.
@@ -893,7 +809,7 @@ fn correlation_id(properties: &BTreeMap<String, String>) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use opentelemetry::trace::Status;
-    use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
+    use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
 
     use super::*;
 
@@ -975,8 +891,8 @@ mod tests {
     /// without a collector or a runtime.
     struct Never;
 
-    impl TraceExporter for Never {
-        fn build(&self, _: &str) -> Result<SdkTracerProvider, String> {
+    impl Exporter for Never {
+        fn build(&self, _: &str) -> Result<Providers, String> {
             Err("no exporter in tests".into())
         }
         fn describe(&self) -> &'static str {
@@ -1139,7 +1055,11 @@ mod tests {
             .with_simple_exporter(exporter.clone())
             .build();
         let filter = tracing_subscriber::EnvFilter::new("error");
-        tracing::subscriber::with_default(subscriber(filter, Some(&provider)), work);
+        let providers = Providers {
+            traces: provider,
+            ..Providers::default()
+        };
+        tracing::subscriber::with_default(subscriber(filter, Some(&providers)), work);
         exporter.get_finished_spans().unwrap()
     }
 
@@ -1257,18 +1177,6 @@ mod tests {
             let sent = tokio_test::block_on(work.run(async { inject(&received) }));
             assert_eq!(sent, received);
         });
-    }
-
-    #[test]
-    fn traces_need_a_collector_that_is_named() {
-        // §6.3.5.
-        let named = |name: &'static str, value: &'static str| {
-            collector_is_named(|asked| (asked == name).then(|| value.to_string()))
-        };
-        assert!(named("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c:4317"));
-        assert!(named("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://c:4317"));
-        assert!(!named("OTEL_EXPORTER_OTLP_ENDPOINT", " "));
-        assert!(!named("OTHER", "http://c:4317"));
     }
 
     #[test]

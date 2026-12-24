@@ -177,7 +177,7 @@ async fn run() -> ExitCode {
 
     health.stop().await;
 
-    ihb_bus::worker::flush_traces().await;
+    ihb_bus::worker::flush_telemetry().await;
 
     match served {
         Ok(()) => {

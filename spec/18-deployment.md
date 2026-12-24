@@ -591,3 +591,7 @@ attribute and by the container app revision name — not by a changed
 continue to fire unchanged. They are written against the names frozen in
 [`04-observability.md`](04-observability.md), which is why those names are
 frozen.
+
+§8.4 An OpenTelemetry collector that sends to Application Insights MUST be running
+before the first container is cut over: without one §8.1 and §8.3 do not hold
+([`04-observability.md`](04-observability.md) §6.6).

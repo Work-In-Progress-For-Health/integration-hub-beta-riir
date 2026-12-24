@@ -311,6 +311,24 @@ Integration Hub Metric (local log): {key}={value}, attributes: {…}
 
 so local runs and tests can assert on metric emission without a collector.
 
+### §3.4 When export is enabled
+
+§3.4.1 Every instrument of §3.1 is sent to the collector of §6.3.5, once a
+minute, and is not logged.
+
+§3.4.2 **Temporality MUST be delta.** A cumulative counter is sent every minute
+whether it moved or not. The dashboard's "last sent" alarm reads the newest
+`messages_sent` row ([`15-dashboard.md`](15-dashboard.md) §5.4), so with a
+cumulative counter it would never go off, and the throughput chart, which adds the
+rows up, would count each message again every minute. Checked 2026-12-24 with a
+two-second interval: a flow with one message and then twenty idle seconds sent each
+counter once.
+
+§3.4.3 The `message_id` and `correlation_id` of §3.1.3 are **not exported**
+(deviation 35). Each value would be a time series of its own, and `message_id` is
+`MSH-10`, which can hold an NHS number (§2.13). The `MESSAGE_FAILED` event sent at
+the same moment names the message.
+
 ---
 
 ## §4 Tracing
@@ -410,8 +428,8 @@ can quote the message.
 §4.7.4 **What is exported is those spans and nothing else.** The trace layer has a
 filter of its own, which takes them alone:
 
-- **No log record is exported.** `tracing-opentelemetry` attaches every event to
-  the span it is written in. A log line is allowed by §2 for the log; nobody has
+- **No log record is attached to a span.** `tracing-opentelemetry` attaches every
+  event to the span it is written in. A log line is allowed by §2 for the log; nobody has
   allowed it for a trace, so none goes there. No other crate's span goes either
   (§4.4).
 - `LOG_LEVEL` has no say in it. With one filter for both, at `ERROR`, most
@@ -421,8 +439,7 @@ filter of its own, which takes them alone:
 (`Handler::takes_batches`; `message-store-service`) has no span. Its one call is
 the work of many messages, each with a trace of its own.
 
-§4.7.6 Spans are exported in batches, so the last MUST be flushed when a service
-stops. The wait is bounded by the export timeout (5 s), and a failure is a warning.
+§4.7.6 The last spans are flushed when a service stops (§6.3.6).
 
 §4.7.7 **Proven on 2026-12-24** (F27; until then no service called any of this).
 `hl7-server` and `hl7-phw-transformer`, at `LOG_LEVEL=ERROR` for the second, against
@@ -430,8 +447,8 @@ the Service Bus emulator and an OpenTelemetry collector: one trace, the
 transformer's span the child of the server's, and the sample message's control id,
 which has the test NHS number in it, in neither. With a collector that refuses
 connections the message was still acknowledged and both services stopped cleanly.
-`a_trace_crosses_a_queue` in `ihb-bus` repeats the join in the stack tier. **Not
-proven: ingestion by Azure Monitor**, which needs a collector there (§6.3.5).
+`a_trace_crosses_a_queue` in `ihb-bus` repeats the join in the stack tier. What
+Azure Monitor would be sent is in §6.6.
 
 ---
 
@@ -470,7 +487,7 @@ exporter is logged at error and the process continues with export disabled.
 `ihb-telemetry` MUST keep the exporter behind a trait so an Azure-native
 exporter can replace it without touching a call site.
 
-§6.3.1 The trait is `ihb_telemetry::otel::TraceExporter` and the
+§6.3.1 The trait is `ihb_telemetry::export::Exporter` and the
 implementation is `Otlp`. `configure` uses the latter; `configure_with`
 takes any of them, which is how the tests exercise §6.2's failure path
 without a collector.
@@ -488,24 +505,56 @@ batch pipeline spawns onto it. `configure` must therefore be called from
 inside the runtime, which every service's `main` already does. A test that
 wants the decision without the transport uses `configure_with` and a fake.
 
-§6.3.5 The collector is named by `OTEL_EXPORTER_OTLP_ENDPOINT`, or by
-`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. With neither, traces are off and one error
-at startup says so (§6.2). The exporter's own default is a collector on
-`localhost`; in a container there is none, and every span would be made, kept and
-dropped. **`APPLICATIONINSIGHTS_CONNECTION_STRING` alone therefore sends no
-traces**, where in the Python it was enough.
+§6.3.5 The collector is named by `OTEL_EXPORTER_OTLP_ENDPOINT`. Without it
+nothing is exported, and one error at startup says so (§6.2). The exporter's own
+default is a collector on `localhost`; in a container there is none, and everything
+would be made, kept and dropped. **`APPLICATIONINSIGHTS_CONNECTION_STRING` alone
+therefore sends nothing**, where in the Python it was enough.
+
+§6.3.6 Everything is exported in batches, so the last MUST be flushed when a
+service stops. The wait is bounded by the export timeout (5 s, for all three
+signals together), and a failure is a warning.
 
 §6.3.4 `Outcome` carries `export_enabled` **and** `tracing_installed`. They
 differ exactly when export was asked for and could not be set up — the case
 §6.2 makes non-fatal, and therefore the case an operator would otherwise
 have no way to see.
 
-§6.4 The credential for telemetry ingestion is a user-assigned managed
-identity when `INSIGHTS_UAMI_CLIENT_ID` is set, and the ambient credential
-otherwise.
+§6.4 The credential for ingestion belongs to the collector, which is what talks to
+Azure Monitor. In the Python the service had it: a user-assigned managed identity
+when `INSIGHTS_UAMI_CLIENT_ID` was set, and the ambient credential otherwise. A
+service here ignores that variable, and its identity is the one to give the
+collector.
 
 §6.5 Exactly one component initialises export. The Python's
 `AZURE_MONITOR_OWNER` arbitration between `event_logger_lib`,
 `metric_sender_lib` and `otel_lib` has no Rust counterpart: `ihb-telemetry`
 initialises once, from `configure_otel`, and the variable is accepted and
 ignored.
+
+§6.6 **What is exported: audit events, metrics, and the spans of §4.7.** Nothing
+else that is logged.
+
+| Signal | Table | Who reads it |
+| --- | --- | --- |
+| Audit events (§1), whatever `LOG_LEVEL` is | `AppTraces` | The dashboard's messages, trace page and alarms 1 and 3; the alert rules |
+| Metrics (§3) | `AppMetrics` | The dashboard's throughput and retry delays, and alarm 2 |
+| Spans (§4.7) | `AppRequests` | People |
+
+§6.6.1 **Until 2026-12-24 only the log had them.** Events and metrics were written to
+the container's log and went nowhere else, so every one of those panels would have
+been empty after a cutover, and the alarms for silence would have gone off for each
+flow as it moved (the rest of F27; found when the trace export was tried).
+
+§6.6.2 **Proven as far as Azure's door.** `hl7-server` and `hl7-phw-transformer`,
+the Service Bus emulator, the OpenTelemetry collector with its `azure_monitor`
+exporter, and in place of Application Insights a server that prints what it is sent.
+The message text is `Integration Hub Event`; `workflow_id`, `event_type`,
+`microservice_id` and the metric dimensions are properties, which is where the
+dashboard's queries look (`crates/dashboard/src/kql.rs`); the role name is the
+service's; and both services' events have one operation id. Azure itself was not
+reached, so the collector's credential and the workspace are unproven.
+
+§6.6.3 **`AppExceptions` stays empty.** The Python's logger sends every logged
+exception there. An error here is in the container's log, so the dashboard's
+Exceptions page says nothing about a Rust service.

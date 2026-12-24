@@ -666,10 +666,11 @@ The rest were added by the fixes to the 2026-12-22 audit. Each is set out in
     what was not delivered, and refuses a second job on the same batch.
     [`spec/13-message-replay.md`](spec/13-message-replay.md) §3.1.1, §5.4,
     §6.1.1.
-35. **Traces need a collector, and carry no message id or log record.** Sends
-    them to the collector in `OTEL_EXPORTER_OTLP_ENDPOINT`; names the
-    `CorrelationId`, not `MSH-10`; starts the trace at the ingress.
-    [`spec/04-observability.md`](spec/04-observability.md) §4.7, §6.3.5.
+35. **Telemetry goes through a collector, and names no message in a trace or
+    metric.** Sends audit events, metrics and traces to the collector in
+    `OTEL_EXPORTER_OTLP_ENDPOINT`, and no other log line; starts the trace at
+    the ingress. [`spec/04-observability.md`](spec/04-observability.md) §3.4,
+    §4.7, §6.3.5, §6.6.
 
 ---
 

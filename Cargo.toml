@@ -144,9 +144,9 @@ anyhow = "1"
 # --- observability ---------------------------------------------------------
 tracing = { version = "0.1", default-features = false, features = ["std", "attributes"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "env-filter", "smallvec", "ansi"] }
-opentelemetry = { version = "0.33", default-features = false, features = ["trace", "metrics"] }
-opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "metrics", "rt-tokio"] }
-opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "metrics", "grpc-tonic"] }
+opentelemetry = { version = "0.33", default-features = false, features = ["trace", "metrics", "logs"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "metrics", "logs", "rt-tokio"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "metrics", "logs", "grpc-tonic"] }
 # Bridges `tracing` spans into the OTel tracer, so `spec/04` §4.5 ids are
 # the real ones. 0.28 is the release that targets opentelemetry 0.27.
 tracing-opentelemetry = { version = "0.34", default-features = false }
