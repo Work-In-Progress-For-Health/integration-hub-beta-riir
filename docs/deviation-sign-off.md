@@ -67,6 +67,7 @@ messages converted before it.
 | 31 | BusWatch clears only the queues it lists | `buswatch` | Safety tightening |
 | 32 | The REST sender records no message and no receiver's sentence | `rest-sender` | Safety tightening |
 | 33 | A lookup token is sent only over `https` | `hl7-pims-transformer`, `hl7-core-reference-transformer` | Fails earlier and louder |
+| 34 | Replay does not send a delivered message again | `message-replay-job` | Fixes a Python defect |
 
 **Every container is covered.** Deviations 4, 5, 7 and 28 apply to *all* of
 them, so a container that no other row names still has those to fill in before
@@ -742,6 +743,28 @@ Evidence: [`spec/10-senders.md`](../spec/10-senders.md) §8.2a, §8.3, §8.6, §
 Hub's own runbook uses.
 
 Evidence: [`spec/20-lookup-service.md`](../spec/20-lookup-service.md) §13.3.
+
+| Confirmed by | Date | Decision |
+|---|---|---|
+| | | |
+
+---
+
+## 34 — Replay does not send a delivered message again
+
+**Python.** When part of a page fails, sends the whole page again, and then marks
+all of it `Failed` for the next run to send. Two jobs on one replay batch both send
+its messages.
+
+**Rust.** Marks what was delivered `Loaded`, and retries or fails only the rest. A
+second job on the same batch exits 1 and says another is running. A timed-out send
+can still be delivered twice, and is still logged as such.
+
+**What is being decided.** That nobody runs two jobs on one batch on purpose. The
+job's database user needs to run `sp_getapplock`, which SQL Server allows everyone
+unless it has been taken away.
+
+Evidence: [`spec/13-message-replay.md`](../spec/13-message-replay.md) §3.1.1, §5.4, §6.1.1.
 
 | Confirmed by | Date | Decision |
 |---|---|---|

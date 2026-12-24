@@ -454,6 +454,10 @@ fn detail_of(queue: &str, message: &Peeked) -> MessageDetail {
 /// a body that is not UTF-8: BusWatch is a developer tool, and "not text"
 /// is information.
 fn text_of(message: &Peeked) -> String {
+    // Otherwise it reads as a message of no bytes, which is something else.
+    if let Some(error) = &message.body_error {
+        return format!("[body unreadable: {error}]");
+    }
     message
         .text()
         .unwrap_or_else(|| format!("[{} bytes, not valid UTF-8]", message.body.len()))
@@ -520,6 +524,10 @@ mod tests {
     fn a_body_that_is_not_text_says_so_rather_than_vanishing() {
         // §5.4 shows this raw, and "not text" is information a developer
         // debugging an encoding problem needs.
+        let mut unreadable = peeked(b"");
+        unreadable.body_error = Some("not binary data".to_string());
+        assert_eq!(text_of(&unreadable), "[body unreadable: not binary data]");
+
         let rendered = text_of(&peeked(&[0xff, 0xfe, 0x00]));
 
         assert_eq!(rendered, "[3 bytes, not valid UTF-8]");

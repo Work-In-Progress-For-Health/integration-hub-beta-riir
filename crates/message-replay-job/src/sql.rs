@@ -29,6 +29,24 @@ FROM Batch b
 JOIN monitoring.Message m ON m.Id = b.MessageId
 ORDER BY b.ReplayId;";
 
+/// Hold a replay batch for this session, waiting at most ten seconds (§3.1.1).
+///
+/// `READPAST` does not keep two jobs apart: it skips rows that are locked, and
+/// nothing holds a lock between the fetch and the mark, which is when the rows
+/// are being sent. The server lets go when the session ends, so a job that dies
+/// needs no clearing up. The wait covers its own last session, after a
+/// reconnect, taking a moment to end.
+pub const HOLD_SQL: &str = "DECLARE @held INT;
+EXEC @held = sp_getapplock @Resource = @P1, @LockMode = 'Exclusive',
+    @LockOwner = 'Session', @LockTimeout = 10000;
+SELECT @held AS Held;";
+
+/// The name [`HOLD_SQL`] holds for a replay batch.
+#[must_use]
+pub fn lock_name(batch_id: uuid::Uuid) -> String {
+    format!("ihb-replay:{batch_id}")
+}
+
 /// The status of a replay row (§2.1).
 ///
 /// Exactly these three, case-sensitive. A `Failed` row is picked up again
@@ -64,6 +82,11 @@ pub const MAX_IDENTIFIERS_PER_STATEMENT: usize = ihb_sql::MAX_PARAMETERS - 1;
 
 /// The mark statement for `count` identifiers (§6.1).
 ///
+/// # `Loaded` is final
+///
+/// A row that was sent cannot become `Failed` (§6.1.1): that would send it
+/// again.
+///
 /// # The `IN` list is placeholders, never values
 ///
 /// §6.2 says so explicitly, and it is the one place in this workspace where
@@ -93,7 +116,7 @@ pub fn mark_sql(count: usize) -> String {
     format!(
         "UPDATE monitoring.MessageReplayQueue \
          SET Status = @P1, ProcessedAt = SYSUTCDATETIME() \
-         WHERE ReplayId IN ({});",
+         WHERE ReplayId IN ({}) AND (@P1 = 'Loaded' OR Status <> 'Loaded');",
         placeholders.join(", ")
     )
 }
@@ -153,7 +176,7 @@ mod tests {
 
         assert!(sql.contains("SET Status = @P1"), "{sql}");
         assert!(sql.contains("IN (@P2, @P3, @P4)"), "{sql}");
-        assert_eq!(sql.matches("@P").count(), 4, "the status plus three ids");
+        assert_eq!(sql.matches("@P").count(), 5, "the status twice, three ids");
         assert!(sql.contains("SYSUTCDATETIME()"), "{sql}");
     }
 
@@ -168,7 +191,8 @@ mod tests {
         // And a full statement is exactly at the limit, not over it.
         let full = mark_sql(MAX_IDENTIFIERS_PER_STATEMENT);
         assert_eq!(
-            full.matches("@P").count() + ihb_sql::DRIVER_PARAMETERS,
+            // Less one: the status is one parameter, named twice.
+            full.matches("@P").count() - 1 + ihb_sql::DRIVER_PARAMETERS,
             ihb_sql::SERVER_PARAMETER_LIMIT
         );
     }

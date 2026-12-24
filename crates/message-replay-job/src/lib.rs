@@ -41,7 +41,7 @@ pub mod page;
 pub mod retry;
 pub mod sql;
 
-pub use job::{JobError, fetch, mark, send};
+pub use job::{JobError, fetch, mark, replay};
 pub use page::{Row, message_for};
 pub use retry::{SendFailure, classify};
 pub use sql::{FETCH_SQL, MAX_IDENTIFIERS_PER_STATEMENT, Status, mark_sql};

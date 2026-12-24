@@ -36,8 +36,7 @@ use ihb_bus::connection::Endpoint;
 use ihb_bus::live::LiveBus;
 use ihb_config::Reader;
 use ihb_sql::{SqlConfig, SqlConnection};
-use message_replay_job::job::{fetch, log_page, mark, mark_failed, send};
-use message_replay_job::sql::Status;
+use message_replay_job::job::{fetch, log_page, replay};
 use uuid::Uuid;
 
 fn main() -> ExitCode {
@@ -222,21 +221,14 @@ async fn run_with_bus(bus: &LiveBus, config: &Config) -> ExitCode {
 
         log_page(page_number, config.batch_id, &page);
 
-        if let Err(error) = send(&sink, &page).await {
-            tracing::error!(%error, "the replay job could not send a page");
-            // §5.2.1 and §5.2.2 — mark the page `Failed` so a re-run picks
-            // it up (§2.2), and do not let a failure doing so mask this
-            // error.
-            mark_failed(&mut sql, &page).await;
-            return ExitCode::FAILURE;
-        }
-
-        match mark(&mut sql, &page, Status::Loaded).await {
+        // §5.2.1 — what did not go is `Failed` by the time this returns, so a
+        // re-run picks it up (§2.2).
+        match replay(&mut sql, &sink, &page).await {
             Ok(count) => {
                 tracing::info!("Batch {page_number}: {count} records marked as Loaded");
             }
             Err(error) => {
-                tracing::error!(%error, "the replay job could not mark a page");
+                tracing::error!(%error, "the replay job could not replay a page");
                 return ExitCode::FAILURE;
             }
         }

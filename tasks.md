@@ -1133,33 +1133,20 @@ above or carried below with what it needs, so nothing depends on the files.
 Ordered by clinical risk first (a duplicate or a silent loss), then by how much
 the fix unblocks.
 
-- [ ] **A1 · High · Replay can deliver a confirmed part of a page twice**
-      (Codex 12-03 #5). The live sender flushes a fitting group before the
-      rest of the SQL page; an error on a later group returns only an error,
-      and the job retries, or marks failed, the whole page. Switch
-      `message-replay-job` `job.rs`/`main.rs` to `LiveBus::send_batch_tracked`
-      (already in `ihb-bus`) and checkpoint the confirmed prefix `Loaded`
-      before retrying or failing only the unconfirmed suffix. Keep the
-      duplicate warning for an indeterminate send. Test: a page split into two
-      groups, the second failing definitely, then a restart; count deliveries
-      per replay id. [`spec/13`](spec/13-message-replay.md) §§4–5.
-- [ ] **A2 · High when jobs overlap · Two replay workers can send the same rows**
-      (Codex 12-03 #6). The fetch is a read-only `SELECT … READPAST`; a second
-      job on the same `ReplayBatchId` can fetch before the first marks, and a
-      failed worker can overwrite another's `Loaded`. Guard `mark_sql` in
-      `crates/message-replay-job/src/sql.rs` with
-      `AND (@P1 = 'Loaded' OR Status <> 'Loaded')`, and hold a session-scoped
-      `sp_getapplock` keyed `ihb-replay:{batch_id}` for the job, verified
-      after any connection replacement. Test two jobs on one pending page
-      (`--features sqlserver`): one delivery per row; unrelated batches still
-      proceed. [`spec/13`](spec/13-message-replay.md) §§3.1, 6.1.
-- [ ] **A3 · High for non-standard AMQP bodies · finish `body_error`**
-      (Codex 12-03 #7). The senders and transformers now refuse a message
-      whose body could not be decoded. Still open: `message-store-service`
-      (`src/batch.rs` `build_all`) must defer such a message rather than store
-      an empty payload, and `buswatch` (`src/live.rs` `text_of`) should render
-      a structural `[body unreadable: …]`. Test: zero stored rows for the
-      message, and a deferred settlement.
+- [x] **A1 · High · Replay can deliver a confirmed part of a page twice**
+      (Codex 12-03 #5). **Done 2026-12-24:** what was delivered is `Loaded` before
+      the rest is retried or failed ([`spec/13`](spec/13-message-replay.md) §5.4,
+      deviation 34). Worse than recorded: a message too large to send had the rows
+      in front of it delivered again by every re-run.
+- [x] **A2 · High when jobs overlap · Two replay workers can send the same rows**
+      (Codex 12-03 #6). **Done 2026-12-24:** a job holds its batch with
+      `sp_getapplock`, taken again before every fetch, and `Loaded` is final
+      ([`spec/13`](spec/13-message-replay.md) §§3.1.1, 6.1.1). 9 tests pass against
+      a real SQL Server, and 3 of them fail with the fixes taken out.
+- [x] **A3 · finish `body_error`** (Codex 12-03 #7). **Done 2026-12-24.** The
+      store never kept an empty payload: the empty body failed as bad JSON and the
+      batch was abandoned. It now gives the real reason, and `buswatch` shows
+      `[body unreadable: …]`.
 - [x] **A4 · CI is red on GitHub before it starts** (testing audit). The
       hosted tier-1 gate failed after 62 s because `cargo-nextest` was not
       installed. **Done 2026-12-10:** `.github/workflows/gate.yml` installs

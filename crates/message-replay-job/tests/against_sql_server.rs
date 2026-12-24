@@ -35,7 +35,7 @@ use ihb_bus::message::Outgoing;
 use ihb_bus::retry::Disposition;
 use ihb_bus::sink::MessageSink;
 use ihb_sql::{SqlConfig, SqlConnection};
-use message_replay_job::job::{fetch, mark, mark_failed, send};
+use message_replay_job::job::{JobError, fetch, mark, replay};
 use message_replay_job::sql::Status;
 use uuid::Uuid;
 
@@ -265,7 +265,8 @@ async fn a_batch_is_fetched_in_order_sent_and_marked_loaded() {
         page[4].raw_payload
     );
 
-    send(&sink, &page).await.expect("the send works");
+    let marked = replay(&mut sql, &sink, &page).await.expect("it works");
+    assert_eq!(marked, 5);
     assert_eq!(bus.all_sent(QUEUE).len(), 5);
 
     // §4.1.1 — the original correlation id crossed intact.
@@ -281,10 +282,6 @@ async fn a_batch_is_fetched_in_order_sent_and_marked_loaded() {
         "{replayed:?}"
     );
 
-    let marked = mark(&mut sql, &page, Status::Loaded)
-        .await
-        .expect("the mark works");
-    assert_eq!(marked, 5);
     assert_eq!(count_with(&mut sql, batch_id, Status::Loaded).await, 5);
 
     // §1.3 — and a second fetch finds nothing, so the job would finish.
@@ -300,10 +297,10 @@ async fn a_send_failure_leaves_the_rows_failed() {
     let page = fetch(&mut sql, batch_id, 100).await.unwrap();
     assert_eq!(page.len(), 3);
 
-    let error = send(&Refusing, &page).await.expect_err("the sink refuses");
+    let error = replay(&mut sql, &Refusing, &page)
+        .await
+        .expect_err("the sink refuses");
     assert!(error.to_string().contains("refusing"), "{error}");
-
-    mark_failed(&mut sql, &page).await;
 
     assert_eq!(count_with(&mut sql, batch_id, Status::Failed).await, 3);
     assert_eq!(count_with(&mut sql, batch_id, Status::Loaded).await, 0);
@@ -318,8 +315,7 @@ async fn a_rerun_picks_the_failed_rows_up_again() {
 
     // First run: everything fails.
     let page = fetch(&mut sql, batch_id, 100).await.unwrap();
-    let _ = send(&Refusing, &page).await;
-    mark_failed(&mut sql, &page).await;
+    let _ = replay(&mut sql, &Refusing, &page).await;
     assert_eq!(count_with(&mut sql, batch_id, Status::Failed).await, 4);
 
     // Second run: the same rows come back, because §3's fetch selects
@@ -335,8 +331,9 @@ async fn a_rerun_picks_the_failed_rows_up_again() {
         "and they are the same rows, in the same order"
     );
 
-    send(&sink, &again).await.expect("this time it works");
-    mark(&mut sql, &again, Status::Loaded).await.unwrap();
+    replay(&mut sql, &sink, &again)
+        .await
+        .expect("this time it works");
 
     assert_eq!(count_with(&mut sql, batch_id, Status::Loaded).await, 4);
     assert_eq!(count_with(&mut sql, batch_id, Status::Failed).await, 0);
@@ -392,4 +389,98 @@ async fn an_empty_mark_is_a_no_op() {
     let (mut sql, _) = seeded(0).await;
 
     assert_eq!(mark(&mut sql, &[], Status::Loaded).await.unwrap(), 0);
+}
+
+/// A sink that takes this many messages, then refuses the rest.
+struct TakesOnly {
+    inner: FakeSender,
+    left: std::sync::atomic::AtomicUsize,
+}
+
+impl MessageSink for TakesOnly {
+    async fn send(&self, message: Outgoing) -> Result<(), BusError> {
+        use std::sync::atomic::Ordering;
+        if self
+            .left
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_err()
+        {
+            return Refusing.send(message).await;
+        }
+        self.inner.send(message).await
+    }
+
+    fn entity(&self) -> &str {
+        QUEUE
+    }
+}
+
+#[tokio::test]
+async fn a_rerun_sends_only_what_the_first_run_did_not() {
+    // §5.4 — the page failed after two of its five were delivered. Every
+    // message arrives once over the two runs.
+    let (mut sql, batch_id) = seeded(5).await;
+    let bus = FakeBus::new();
+    let sink = TakesOnly {
+        inner: bus.sender(QUEUE),
+        left: 2.into(),
+    };
+
+    let page = fetch(&mut sql, batch_id, 100).await.unwrap();
+    replay(&mut sql, &sink, &page).await.unwrap_err();
+    assert_eq!(count_with(&mut sql, batch_id, Status::Loaded).await, 2);
+    assert_eq!(count_with(&mut sql, batch_id, Status::Failed).await, 3);
+
+    let again = fetch(&mut sql, batch_id, 100).await.unwrap();
+    assert_eq!(again.len(), 3);
+    replay(&mut sql, &bus.sender(QUEUE), &again).await.unwrap();
+
+    let sent: Vec<String> = bus
+        .all_sent(QUEUE)
+        .iter()
+        .map(|message| message.properties["CorrelationId"].clone())
+        .collect();
+    let expected: Vec<String> = (0..5).map(|n| format!("correlation-{n}")).collect();
+    assert_eq!(sent, expected, "each once, and in order");
+}
+
+#[tokio::test]
+async fn a_loaded_row_never_becomes_failed() {
+    // §6.1.1.
+    let (mut sql, batch_id) = seeded(2).await;
+    let page = fetch(&mut sql, batch_id, 100).await.unwrap();
+
+    mark(&mut sql, &page[..1], Status::Loaded).await.unwrap();
+    mark(&mut sql, &page, Status::Failed).await.unwrap();
+
+    assert_eq!(count_with(&mut sql, batch_id, Status::Loaded).await, 1);
+    assert_eq!(count_with(&mut sql, batch_id, Status::Failed).await, 1);
+
+    // The other way is what a re-run does.
+    mark(&mut sql, &page, Status::Loaded).await.unwrap();
+    assert_eq!(count_with(&mut sql, batch_id, Status::Loaded).await, 2);
+}
+
+#[tokio::test]
+async fn a_second_job_on_the_same_batch_is_refused() {
+    // §3.1.1 — it would fetch the rows the first is sending, and send them too.
+    let (mut first, batch_id) = seeded(3).await;
+    let (_, other_batch) = seeded(1).await;
+    let mut second = connection();
+
+    assert_eq!(fetch(&mut first, batch_id, 1).await.unwrap().len(), 1);
+    assert_eq!(
+        fetch(&mut second, batch_id, 1).await.unwrap_err(),
+        JobError::AlreadyRunning(batch_id)
+    );
+
+    // Another batch is nothing to do with it, and the first job goes on.
+    assert_eq!(fetch(&mut second, other_batch, 1).await.unwrap().len(), 1);
+    assert_eq!(fetch(&mut first, batch_id, 1).await.unwrap().len(), 1);
+
+    // When the first ends, or loses its connection, the batch is free.
+    first.discard();
+    assert_eq!(fetch(&mut second, batch_id, 1).await.unwrap().len(), 1);
 }

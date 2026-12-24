@@ -117,10 +117,6 @@ pub trait MessageSink: Send + Sync {
         }
     }
 
-    /// The queue or topic this sends to.
-    ///
-    /// For error messages and log lines. A failure that does not say where
-    /// it was going is not much of a failure report.
     /// Send several messages as one unit, returning the confirmed prefix count on
     /// partial failure (`spec/13-message-replay.md` §5.3).
     ///
@@ -156,6 +152,9 @@ pub trait MessageSink: Send + Sync {
         }
     }
 
-    /// The queue or topic name this sink targets.
+    /// The queue or topic this sends to.
+    ///
+    /// For error messages and log lines. A failure that does not say where
+    /// it was going is not much of a failure report.
     fn entity(&self) -> &str;
 }

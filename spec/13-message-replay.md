@@ -70,6 +70,14 @@ are read.
 §3.1 `READPAST` skips locked rows so two workers on the same batch do not
 block each other.
 
+§3.1.1 **Only one job replays a batch at a time** (deviation 34). `READPAST` does
+not keep two apart: nothing is locked between the fetch and the mark, which is
+when the rows are being sent, so a second job fetched the same rows and sent them
+too. Before each fetch the job takes a session-owned `sp_getapplock` named
+`ihb-replay:{batch id}`, waiting at most ten seconds. If another session holds it,
+the job sends nothing, says so at error, and exits 1. The server releases it when
+the session ends, so a job that dies leaves nothing to clear up.
+
 §3.2 `TOP (?)` is `REPLAY_BATCH_SIZE`, parameterised.
 
 §3.3 Ordering is by `ReplayId` throughout, so replay preserves the order in
@@ -111,11 +119,9 @@ replay. `WorkflowID` is not restored, because the store has no column for it.
 
 §4.2 The page is sent as a batch, split by size per
 [`03-message-bus.md`](03-message-bus.md) §3.3. The implementation calls
-`MessageSink::send_batch`, whose `LiveSender` override is a real Service Bus
+`MessageSink::send_batch_tracked`, whose `LiveSender` override is a real Service Bus
 batch; a failed attempt therefore delivers nothing from the batch it failed
-in, and the §5.2 retry cannot re-send rows that already arrived. (An earlier
-revision sent rows one at a time and could. Found in the 2026-10 upstream
-sync, corrected 2026-11-04.)
+in. A page can be several such batches: see §5.4.
 
 §4.3 **Redirecting a topic-fed sender to the priority queue** (upstream
 `8c1d012`, `docs/MESSAGE_REPLAY.md`). A sender reads either a queue or a
@@ -150,7 +156,7 @@ failure logs at error and aborts the job with exit code 1.
 | Send timeout | Retry, and log at warn that the broker outcome is unknown and the retry **may produce duplicates** |
 | Anything else | Retry, logged at warn |
 
-§5.2.1 A second send failure marks the page `Failed` and aborts.
+§5.2.1 A second send failure marks what was not sent `Failed` (§5.4) and aborts.
 
 §5.2.2 A failure to mark a page `Failed` is logged at warn and does not mask
 the original error.
@@ -158,6 +164,19 @@ the original error.
 §5.3 The duplicate warning in §5.2 is important and MUST be preserved
 verbatim in substance: a timed-out send may already have reached the broker,
 and the operator needs to know that the replay could double-deliver.
+
+§5.4 **A row that was sent is `Loaded`, whatever happened after it** (deviation
+34). A page over the Service Bus size limit goes as several batches, and one can
+fail after others were delivered. The delivered rows are marked `Loaded` first;
+the retry sends only the rest; and only what was never confirmed is marked
+`Failed`. If the delivered rows cannot be marked, nothing more is sent, nothing is
+marked `Failed`, and the log says a re-run will send them again.
+
+*Evidence:* until 2026-12-24 the retry sent the page again from its first row, and
+a failed page was marked `Failed` whole. A message too large to send fails its page
+on every run, so each re-run (§2.2) delivered the rows in front of it once more.
+The Python does the same (`message_sender_client.py :: send_message_batch` keeps
+its count to itself when it raises).
 
 ---
 
@@ -168,10 +187,13 @@ and the operator needs to know that the replay could double-deliver.
 ```sql
 UPDATE monitoring.MessageReplayQueue
 SET Status = ?, ProcessedAt = SYSUTCDATETIME()
-WHERE ReplayId IN (?, ?, …);
+WHERE ReplayId IN (?, ?, …) AND (? = 'Loaded' OR Status <> 'Loaded');
 ```
 
-with one placeholder per identifier.
+with one placeholder per identifier, and the status bound once.
+
+§6.1.1 **`Loaded` is final.** The second condition is not in the Python. Without it
+a late `Failed` could undo a `Loaded`, and the next run would send the row again.
 
 §6.2 The `IN` list is built from parameter placeholders, never from
 interpolated values. The row count per statement MUST respect the TDS
@@ -216,6 +238,10 @@ is not retried and that a timeout is.
 rows is fetched in `ReplayId` order, sent, and marked `Loaded`; a send
 failure leaves them `Failed`; a re-run picks the `Failed` rows up again
 (§2.2).
+
+§8.4.1 The same, for a page that fails part-way: over the run and its re-run every
+message is sent once (§5.4). A second session on the same batch is refused
+(§3.1.1). A `Loaded` row stays `Loaded` (§6.1.1).
 
 §8.5 Integration: the job exits 0 when there is nothing to do, and 1 on an
 unrecoverable failure.

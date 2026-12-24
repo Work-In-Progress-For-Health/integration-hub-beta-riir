@@ -65,6 +65,11 @@ pub fn build_all(batch: &[Incoming]) -> Result<Vec<Record>, String> {
     batch
         .iter()
         .map(|message| {
+            // An unreadable body arrives empty, and would be called bad JSON
+            // (`spec/index.md` §0.8).
+            if let Some(body_error) = &message.body_error {
+                return Err(format!("could not read a message body: {body_error}"));
+            }
             let body = std::str::from_utf8(&message.body)
                 .map_err(|_| "the message body is not valid UTF-8".to_string())?;
             build(body).map_err(|error| {
@@ -198,6 +203,23 @@ mod tests {
         let batch = bus.receive(QUEUE, 1);
 
         assert!(build_all(&batch).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_body_that_could_not_be_read_is_not_called_bad_json() {
+        // spec/index.md §0.8 — the batch is abandoned either way, and the
+        // reason decides where somebody looks: at the sender's AMQP library,
+        // or at the document.
+        let mut batch = received(&[document("a"), document("b")]).await;
+        batch[1].body = Vec::new();
+        batch[1].body_error = Some("AMQP body could not be read as binary data".to_string());
+
+        let error = build_all(&batch).unwrap_err();
+
+        assert!(
+            error.contains("could not be read as binary data"),
+            "{error}"
+        );
     }
 
     #[test]
