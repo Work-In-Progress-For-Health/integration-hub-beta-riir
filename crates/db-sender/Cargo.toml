@@ -23,7 +23,7 @@ name = "db-sender-trrr"
 path = "src/bin/db-sender-trrr.rs"
 
 [features]
-# Tests that need a SQL Server (`podman compose -f local/docker-compose.yml up -d sqledge`).
+# Tests that need a SQL Server (`podman-compose -f local/docker-compose.yml up -d sqledge`).
 sqlserver = []
 
 [dependencies]

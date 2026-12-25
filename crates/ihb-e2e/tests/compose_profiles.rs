@@ -93,3 +93,44 @@ fn only_its_own_profile_starts_the_queue_mock() {
     assert_eq!(mock.profiles, ["queue-mock-receiver"]);
     assert!(profiles(&all).len() > 15);
 }
+
+/// `spec/21-local-ci.md` §6.3: `podman-compose` runs a check of one word through
+/// a shell, which our images do not have, so each names its port as well.
+#[test]
+fn every_health_check_names_the_port_it_checks() {
+    let mut checked = 0;
+    for service in services(&local("docker-compose.yml")) {
+        // An image that is not ours has its own.
+        if !service.health_check.contains("health-probe") {
+            continue;
+        }
+        checked += 1;
+        let words: Vec<_> = service
+            .health_check
+            .trim_matches(['[', ']'])
+            .split(", ")
+            .map(|word| word.trim_matches('"'))
+            .collect();
+        let [_, program, port] = words[..] else {
+            panic!("{}: {}", service.name, service.health_check);
+        };
+        assert_eq!(program, "/usr/local/bin/health-probe", "{}", service.name);
+        // `9000` is `ihb_health::DEFAULT_PORT`, and the env files say no other.
+        for file in &service.env_files {
+            if file == ".secrets" {
+                continue;
+            }
+            for (key, value) in settings(&local(file)) {
+                assert!(
+                    key != "HEALTH_CHECK_PORT" || value == port,
+                    "{} listens on {value} and is checked on {port}",
+                    service.name
+                );
+            }
+        }
+    }
+    assert!(
+        checked > 40,
+        "only {checked} checks found: is the file read?"
+    );
+}

@@ -4,7 +4,7 @@
 # Overlay this on the main file to replace one Rust service with its Python
 # counterpart:
 #
-#   podman compose -f local/docker-compose.yml -f local/docker-compose.mixed.yml \
+#   podman-compose -f local/docker-compose.yml -f local/docker-compose.mixed.yml \
 #     --profile phw-to-mpi up -d
 #
 # Only the image changes. The `.env` file, the queue names, the session ids

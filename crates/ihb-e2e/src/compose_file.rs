@@ -13,6 +13,8 @@ pub struct Service {
     pub env_files: Vec<String>,
     /// The profiles that start it. Empty means every profile does.
     pub profiles: Vec<String>,
+    /// Its health check's `test`, as written. Empty means it has none.
+    pub health_check: String,
 }
 
 /// The services of a compose file, in order.
@@ -48,8 +50,15 @@ pub fn services(text: &str) -> Vec<Service> {
             }
             4 => list = body.trim_end_matches(':'),
             6 if in_services => {
-                let (Some(service), Some(item)) = (found.last_mut(), body.strip_prefix("- "))
-                else {
+                let Some(service) = found.last_mut() else {
+                    continue;
+                };
+                if list == "healthcheck"
+                    && let Some(test) = body.strip_prefix("test: ")
+                {
+                    service.health_check = test.to_string();
+                }
+                let Some(item) = body.strip_prefix("- ") else {
                     continue;
                 };
                 let item = item.trim_matches('"');

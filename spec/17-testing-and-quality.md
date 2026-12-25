@@ -509,7 +509,7 @@ before failing — naming a test that was entirely healthy rather than the
 missing container.
 
 `require_emulator` in `crates/ihb-bus/tests/emulator.rs` does a two-second
-TCP connect first and fails with the `podman compose` line that fixes it.
+TCP connect first and fails with the `podman-compose` line that fixes it.
 The suite now reports the real problem in about a second.
 
 A TCP connect proves the port is *open*, not that the broker is *ready* —

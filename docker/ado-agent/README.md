@@ -22,9 +22,9 @@ drops it from its environment before the job starts.
 ## What it can and cannot do
 
 - It builds and tests the Rust workspace (the `CodeQuality` stage).
-- **It cannot run the `docker-build-push` stages.** Those need a container
-  engine inside the agent, which means mounting a socket into a container that
-  runs pipeline code. That is a privilege decision for the Hub team, not a
+- **It cannot run the `docker-build-push` stages.** Those build images
+  with Podman, and building one inside a container needs that container to have more
+  privilege than the default. That is a privilege decision for the Hub team, not a
   default (§11.4).
 - Offline agents from a crashed container stay listed in the pool until
   removed; `--replace` reuses the name, so a stable `AZP_AGENT_NAME` avoids a

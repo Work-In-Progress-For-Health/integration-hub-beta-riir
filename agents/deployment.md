@@ -18,7 +18,8 @@ match the Python images so a mounted volume's ownership does not change on
 cutover. Each image also carries `health-probe`, because a distroless image
 has no shell for Compose's healthcheck to use.
 
-**Podman, not Docker** (§5.0). On macOS the Podman VM shares only `$HOME`,
+**Podman, not Docker** (§5.0), and `podman-compose`, not `podman compose`, which
+runs Docker's Compose if it finds one (§5.0.6). On macOS the Podman VM shares only `$HOME`,
 so a bind mount from `/tmp` fails with `statfs: no such file or directory`.
 
 ## Certificates
@@ -38,7 +39,7 @@ and fail at handshake time instead (§4.7).
 ## The local stack
 
 ```sh
-podman compose -f local/docker-compose.yml --profile phw-to-mpi up -d
+podman-compose -f local/docker-compose.yml --profile phw-to-mpi up -d
 ```
 
 21 services, 9 profiles. Two things to know:
@@ -56,7 +57,7 @@ The stack also runs **mixed** — some containers Rust, some Python — which is
 what a cutover looks like:
 
 ```sh
-podman compose -f local/docker-compose.yml -f local/docker-compose.mixed.yml \
+podman-compose -f local/docker-compose.yml -f local/docker-compose.mixed.yml \
   --profile phw-to-mpi up -d
 ```
 

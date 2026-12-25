@@ -59,7 +59,8 @@ test can fail on a bug you have already fixed. Rebuild the one image
 or run `docker/build-all.sh`. It cost a 7-minute run when the `wpas-to-proms`
 test was added.
 
-**Podman, not Docker** (`spec/18-deployment.md` §5.0). On macOS the Podman
+**Podman, not Docker** (`spec/18-deployment.md` §5.0), and `podman-compose`, not
+`podman compose`, which may run Docker's (§5.0.6). On macOS the Podman
 VM only shares `$HOME`, so a bind mount from `/tmp` fails with
 `statfs: no such file or directory`.
 

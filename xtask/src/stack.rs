@@ -2,15 +2,13 @@
 //!
 //! Implements `spec/21-local-ci.md` §6. Three rules, each from a failure:
 //!
-//! - **Which Compose** (§6.2). `podman compose` hands the work to a Compose
-//!   provider and fails on some machines (`podman machine list` reports an
-//!   unknown state); the standalone `podman-compose` works there. The helper
-//!   tries both, uses the first that answers, and **says which**.
+//! - **Podman's own Compose** (§6.2). `podman-compose`, by name.
+//!   `podman compose` runs whatever provider it finds, Docker's first, and
+//!   containers one provider started are not removed by another.
 //! - **Wait on a real connection** (§6.1, `spec/17` §9.2.1e). The emulator
-//!   opens its port long before the broker will answer, and `podman-compose`
-//!   rewrites a `["CMD", "<path>"]` health check to `CMD-SHELL`, which a
-//!   distroless image cannot run (§6.3). So readiness here is a protocol
-//!   answer, never an open port or a container's health state: the AMQP
+//!   opens its port long before the broker will answer, and neither
+//!   of the two declares a health check. So readiness here is a protocol
+//!   answer, never an open port or a container's state: the AMQP
 //!   header echoed back by the broker, and a TDS pre-login reply from the
 //!   database. The broker answers before it has made its topics, so its log is
 //!   read for that last part (§6.4a).
@@ -24,7 +22,10 @@ use std::net::{SocketAddr, TcpStream};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
+
+/// The Compose in use (`spec/21` §6.2).
+const COMPOSE: &str = "podman-compose";
 
 /// The Compose file, relative to the workspace root.
 const COMPOSE_FILE: &str = "local/docker-compose.yml";
@@ -51,85 +52,19 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long `up` waits for each service before giving up.
 const READY_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Which Compose is in use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Compose {
-    /// `podman compose ...`.
-    Plugin,
-    /// `podman-compose ...`.
-    Standalone,
-}
-
-impl Compose {
-    /// The program and its leading arguments.
-    const fn prefix(self) -> (&'static str, &'static [&'static str]) {
-        match self {
-            Self::Plugin => ("podman", &["compose"]),
-            Self::Standalone => ("podman-compose", &[]),
-        }
-    }
-
-    /// What the log calls it.
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Plugin => "podman compose",
-            Self::Standalone => "podman-compose",
-        }
-    }
-}
-
-/// Pick a Compose from what answered (`spec/21` §6.2): the plugin is
-/// preferred because it is what the documentation and the hosted job use.
-const fn choose(plugin_works: bool, standalone_works: bool) -> Option<Compose> {
-    if plugin_works {
-        Some(Compose::Plugin)
-    } else if standalone_works {
-        Some(Compose::Standalone)
-    } else {
-        None
-    }
-}
-
-/// Does `program args... version` exit zero?
-fn answers(program: &str, args: &[&str]) -> bool {
-    Command::new(program)
-        .args(args)
-        .arg("version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-/// Detect a usable Compose and say which.
-fn detect() -> Result<Compose> {
-    let compose = choose(
-        answers("podman", &["compose"]),
-        answers("podman-compose", &[]),
-    )
-    .ok_or_else(|| {
-        anyhow!(
-            "neither `podman compose` nor `podman-compose` answers `version`; \
-             install one (spec/18 §5.0: Podman, not Docker)"
-        )
-    })?;
-    println!("compose: using `{}`", compose.name());
-    Ok(compose)
-}
-
 /// Run Compose with the project's file.
-fn run_compose(compose: Compose, args: &[&str]) -> Result<()> {
+fn run_compose(args: &[&str]) -> Result<()> {
     let root = crate::workspace_root()?;
-    let (program, lead) = compose.prefix();
-    let status = Command::new(program)
-        .args(lead)
+    let status = Command::new(COMPOSE)
         .args(["-f", COMPOSE_FILE])
         .args(args)
         .current_dir(&root)
         .status()
-        .with_context(|| format!("running {program}"))?;
+        .with_context(|| {
+            format!("running {COMPOSE}: is it installed? (spec/18 §5.0.6 says how)")
+        })?;
     if !status.success() {
-        bail!("`{} {}` failed", compose.name(), args.join(" "));
+        bail!("`{COMPOSE} {}` failed", args.join(" "));
     }
     Ok(())
 }
@@ -236,17 +171,16 @@ fn wait_for(what: &str, ready: impl Fn() -> bool) -> Result<()> {
 ///
 /// # Errors
 ///
-/// An unknown subcommand, no usable Compose, a Compose failure, or a
+/// An unknown subcommand, no `podman-compose`, a Compose failure, or a
 /// service that never answers.
 // See `gate::run` on `redundant_pub_crate` versus `unreachable_pub`.
 #[allow(clippy::redundant_pub_crate)]
 pub(crate) fn run(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("up") => {
-            let compose = detect()?;
             let mut up = vec!["up", "-d"];
             up.extend(SERVICES);
-            run_compose(compose, &up)?;
+            run_compose(&up)?;
             let (amqp, tds) = addresses();
             // The database first: the emulator waits on it (CLAUDE.md).
             wait_for("SQL Edge (TDS pre-login)", || tds_ready(tds))?;
@@ -259,10 +193,9 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             })
         }
         Some("down") => {
-            let compose = detect()?;
             // Best effort (`.github/workflows/gate.yml`): rootless Podman can
             // fail to kill its network process on the way down.
-            if let Err(error) = run_compose(compose, &["down", "--volumes"]) {
+            if let Err(error) = run_compose(&["down", "--volumes"]) {
                 eprintln!("warning: teardown failed: {error:#}");
             }
             Ok(())
@@ -280,7 +213,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
             if amqp && tds {
                 Ok(())
             } else {
-                Err(anyhow!("the stack is not ready; `cargo xtask stack up`"))
+                bail!("the stack is not ready; `cargo xtask stack up`")
             }
         }
         other => bail!("usage: cargo xtask stack <up|down|status> (got {other:?})"),
@@ -293,21 +226,6 @@ mod tests {
     use std::thread;
 
     use super::*;
-
-    #[test]
-    fn the_plugin_is_preferred_and_the_standalone_is_the_fallback() {
-        // spec/21 §6.2.
-        assert_eq!(choose(true, true), Some(Compose::Plugin));
-        assert_eq!(choose(true, false), Some(Compose::Plugin));
-        assert_eq!(choose(false, true), Some(Compose::Standalone));
-        assert_eq!(choose(false, false), None);
-    }
-
-    #[test]
-    fn the_standalone_is_invoked_without_the_compose_subcommand() {
-        assert_eq!(Compose::Plugin.prefix(), ("podman", &["compose"][..]));
-        assert_eq!(Compose::Standalone.prefix(), ("podman-compose", &[][..]));
-    }
 
     #[test]
     fn a_broker_still_making_its_topics_is_not_ready() {

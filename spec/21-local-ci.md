@@ -147,28 +147,22 @@ new date.
 §6.1 The stack helpers MUST wait on a real connection, never on a port
 (`17-testing-and-quality.md` §9.2.1e).
 
-§6.2 A helper that starts Compose MUST NOT assume `podman compose` works. On
-the machine this was written on it fails because `podman machine list`
-reports an unknown machine state; the standalone `podman-compose` works.
-The helper MUST detect which is usable, and say which it used.
+§6.2 **Compose is `podman-compose`, by name** (`18-deployment.md` §5.0.6), here, in
+the container tests and in the hosted job. Until 2026-12-25 the helper tried
+`podman compose` first, which runs whichever provider the machine has: the hosted
+job and the machine this was written on were both running Docker's.
 
-§6.3 `podman-compose` rewrites a single-argument `["CMD", "<path>"]`
-healthcheck to `CMD-SHELL`. The images are distroless and have no shell, so
-every service then reports unhealthy. A helper that waits on container
-health under `podman-compose` MUST wait on a connection instead (§6.1) or
-the healthcheck MUST be written so it survives the rewrite.
+§6.3 `podman-compose` turns a health check of one word, `["CMD", "<path>"]`, into
+`CMD-SHELL`. The images are distroless and have no shell, so every service then
+reports unhealthy while it works (seen again with 1.6.0 on 2026-12-25). So each
+check MUST name its port as well, which makes two words. Test:
+`every_health_check_names_the_port_it_checks`.
 
-§6.4 `cargo xtask stack up|down|status` is that helper (P10.5). `up` tries
-`podman compose` then `podman-compose`, prints which it used, starts only
-`sb-emulator` and `sqledge`, and waits until the database answers a TDS
-pre-login and the broker echoes the AMQP header (§6.1: a protocol answer,
-never a port or a health state; §6.3 is why not the latter). `down` is best
-effort. Tier 2 refuses to start unless both answer, with the command to run.
-Verified on 2026-11-17: `up` in 31 s on the machine where `podman compose`
-works; tier 2 then passed against it (781 s, including the `buswatch`
-emulator tests that flaked on the hosted runner). **Not verified:** the
-`podman-compose` fallback, because `podman compose` works here (the helper
-and its choice are unit-tested; the machine of §6.2 is not this one).
+§6.4 `cargo xtask stack up|down|status` is the helper. `up` starts only
+`sb-emulator` and `sqledge`, and waits until the database answers a TDS pre-login and
+the broker echoes the AMQP header (§6.1: a protocol answer, never a port or a health
+state; neither container has a health check). `down` is best effort. Tier 2 refuses to
+start unless both answer, with the command to run.
 
 §6.4a **A broker that answers has not finished starting.** The emulator speaks AMQP
 first and then makes its queues and topics, in the order of its configuration. *Seen
@@ -212,7 +206,8 @@ runner (`unix:///run/user/1001/podman/podman.sock`). The emulator tier has
 therefore had no hosted coverage. The fix is to start the user socket
 (`systemctl --user enable --now podman.socket`) or to use the Docker Compose
 that ships on the runner; either MUST be proven by a hosted run before this
-clause is closed.
+clause is closed. Since 2026-12-25 neither is needed: `podman-compose` (§6.2) calls
+`podman` itself and uses no socket.
 
 §8.1.1 **Getting past the socket exposed two more faults**, found by pushing
 and reading the next failure rather than by guessing, on 2026-11-04:
@@ -321,9 +316,9 @@ the free tier is one self-hosted parallel job (§5.3 says not to depend on that
 staying free).
 
 §11.3 The image carries Rust and the build tools, so it runs the `CodeQuality`
-stage. It does **not** run the `docker-build-push` stages: those need a
-container engine inside the agent, i.e. a socket mounted into a container that
-runs pipeline code. That is a privilege decision for the Hub team.
+stage. It does **not** run the `docker-build-push` stages: those build images, and
+this agent is itself a container. Podman needs no socket for that, but it does need
+the outer container to be given more privilege than the default. That is a privilege decision for the Hub team.
 
 §11.4 **Status: deferred (2026-11-17).** The image builds on `arm64` and refuses to start without its
 three variables, and the agent binary runs (`--version`). **It has not been

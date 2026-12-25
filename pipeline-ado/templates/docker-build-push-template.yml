@@ -1,4 +1,7 @@
-# Build one Rust service image and push it to ACR.
+# Build one Rust service image and push it to ACR, with Podman.
+#
+# The file keeps the Python's name so that the two can be compared; nothing in
+# it calls Docker (spec/18-deployment.md §6.9).
 #
 # This mirrors the Python repository's template of the same name, and the
 # mirroring is load-bearing. spec/18-deployment.md §6.3 requires the
@@ -51,7 +54,7 @@ jobs:
         name: ${{ parameters.POOL_NAME }}
 
     variables:
-      DOCKER_REGISTRY: ${{ parameters.acrName }}.azurecr.io
+      REGISTRY: ${{ parameters.acrName }}.azurecr.io
       IMAGE_NAME: ${{ parameters.appName }}
       FULL_SEMANTIC_VERSION: ${{ parameters.SEMANTIC_VERSION }}.$(Build.BuildId)
 
@@ -92,11 +95,22 @@ jobs:
         displayName: 'Generate Image Metadata'
 
       - script: |
-          echo "##[group]Setup Docker Buildx"
-          docker buildx create --name mybuilder --use --bootstrap
-          docker buildx inspect --bootstrap
+          echo "##[group]Set up Podman"
+          set -e
+          # A Microsoft-hosted Ubuntu image has it. A pool's own image may not.
+          if ! command -v podman &> /dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y podman
+          fi
+          PODMAN_VERSION=$(podman version --format '{{.Client.Version}}')
+          echo "Podman $PODMAN_VERSION"
+          # `docker/Dockerfile` uses `RUN --mount=type=cache`, which came with 4.
+          if [ "${PODMAN_VERSION%%.*}" -lt 4 ]; then
+            echo "##[error]Podman 4 or later is needed; ubuntu-24.04 has it"
+            exit 1
+          fi
           echo "##[endgroup]"
-        displayName: 'Setup Docker Buildx'
+        displayName: 'Set up Podman'
 
       - ${{ if eq(parameters.enableVulnerabilityScanning, true) }}:
         - script: |
@@ -122,84 +136,88 @@ jobs:
             echo "##[group]ACR Authentication"
             set -e
             az acr show --name ${{ parameters.acrName }} --query "name" -o tsv
-            az acr login --name ${{ parameters.acrName }}
+            # `az acr login` alone calls Docker. This asks for the token instead,
+            # with the user name Microsoft gives for it. The token goes in through
+            # stdin, so it is in no log and no process list, and into a file the
+            # agent deletes after the job.
+            TOKEN=$(az acr login --name ${{ parameters.acrName }} --expose-token \
+              --query accessToken --output tsv --only-show-errors)
+            podman login "$(REGISTRY)" \
+              --authfile "$(Agent.TempDirectory)/registry-auth.json" \
+              --username 00000000-0000-0000-0000-000000000000 \
+              --password-stdin <<< "$TOKEN"
             echo "##[endgroup]"
 
       - script: |
-          echo "##[group]Build Docker Image"
+          echo "##[group]Build Image"
           set -e
+          IMAGE="$(REGISTRY)/$(IMAGE_NAME)"
 
-          BUILD_CMD="docker buildx build"
-          BUILD_CMD="$BUILD_CMD --tag $(DOCKER_REGISTRY)/$(IMAGE_NAME):latest"
-          BUILD_CMD="$BUILD_CMD --tag $(DOCKER_REGISTRY)/$(IMAGE_NAME):$(Build.BuildId)-$(SHORT_SHA)"
-          BUILD_CMD="$BUILD_CMD --tag $(DOCKER_REGISTRY)/$(IMAGE_NAME):$(FULL_SEMANTIC_VERSION)"
+          # In the order they are pushed. A tag that others follow moves only
+          # once the build's own are there.
+          TAGS=("$(Build.BuildId)-$(SHORT_SHA)" "$(FULL_SEMANTIC_VERSION)")
           if [ -n "${{ parameters.releaseTag }}" ]; then
-            BUILD_CMD="$BUILD_CMD --tag $(DOCKER_REGISTRY)/$(IMAGE_NAME):${{ parameters.releaseTag }}"
+            TAGS+=("${{ parameters.releaseTag }}")
           fi
-          BUILD_CMD="$BUILD_CMD --label \"org.opencontainers.image.title=$(IMAGE_NAME)\""
-          BUILD_CMD="$BUILD_CMD --label \"org.opencontainers.image.description=Built by Azure DevOps\""
-          BUILD_CMD="$BUILD_CMD --label \"org.opencontainers.image.version=${SEMANTIC_VERSION:-v1.0.$(Build.BuildId)}\""
-          BUILD_CMD="$BUILD_CMD --label \"org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)\""
-          BUILD_CMD="$BUILD_CMD --label \"org.opencontainers.image.revision=$(Build.SourceVersion)\""
-          BUILD_CMD="$BUILD_CMD --label \"org.opencontainers.image.source=$(Build.Repository.Uri)\""
-          BUILD_CMD="$BUILD_CMD --file ${{ parameters.dockerfilePath }}"
+          TAGS+=("latest")
 
-          # Registry-based layer caching — avoids recompiling the whole
-          # dependency graph, which is the expensive half of a Rust build.
-          BUILD_CMD="$BUILD_CMD --cache-from type=registry,ref=$(DOCKER_REGISTRY)/$(IMAGE_NAME):buildcache"
-          BUILD_CMD="$BUILD_CMD --cache-to type=registry,ref=$(DOCKER_REGISTRY)/$(IMAGE_NAME):buildcache,mode=max"
+          # `--format docker`: the registry and Container Apps are given the
+          # manifest type they were given before.
+          BUILD=(podman build --format docker --pull=always)
+          for tag in "${TAGS[@]}"; do
+            BUILD+=(--tag "$IMAGE:$tag")
+          done
+          BUILD+=(--label "org.opencontainers.image.title=$(IMAGE_NAME)")
+          BUILD+=(--label "org.opencontainers.image.description=Built by Azure DevOps")
+          BUILD+=(--label "org.opencontainers.image.version=$(FULL_SEMANTIC_VERSION)")
+          BUILD+=(--label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)")
+          BUILD+=(--label "org.opencontainers.image.revision=$(Build.SourceVersion)")
+          BUILD+=(--label "org.opencontainers.image.source=$(Build.Repository.Uri)")
+          BUILD+=(--file "${{ parameters.dockerfilePath }}")
 
+          # No layer cache in the registry. The compile is one step after the
+          # whole source is copied in, so a change to any file rebuilds it, and
+          # what would be worth keeping is in cache mounts, which a registry
+          # cache does not hold.
           if [ -n "${{ parameters.buildArgs }}" ]; then
             IFS=',' read -ra ARGS <<< "${{ parameters.buildArgs }}"
             for arg in "${ARGS[@]}"; do
-              BUILD_CMD="$BUILD_CMD --build-arg $arg"
+              BUILD+=(--build-arg "$arg")
             done
           fi
-
-          BUILD_CMD="$BUILD_CMD --push"
-          BUILD_CMD="$BUILD_CMD ${{ parameters.buildContext }}"
+          BUILD+=("${{ parameters.buildContext }}")
 
           echo "Executing build command:"
-          echo "$BUILD_CMD"
-          eval $BUILD_CMD
+          printf '%q ' "${BUILD[@]}"
+          echo
+          "${BUILD[@]}"
+          echo "##[endgroup]"
 
+          echo "##[group]Push Image"
+          for tag in "${TAGS[@]}"; do
+            podman push --authfile "$(Agent.TempDirectory)/registry-auth.json" "$IMAGE:$tag"
+          done
           echo "##[section]Image built and pushed successfully"
           echo "##[endgroup]"
-        displayName: 'Build and Push Docker Image'
-        env:
-          DOCKER_CLI_EXPERIMENTAL: enabled
+        displayName: 'Build and Push Image'
 
       - ${{ if eq(parameters.enableVulnerabilityScanning, true) }}:
-        - task: AzureCLI@2
+        # The image just built, from a file: Trivy looks for credentials and for
+        # local images where Docker keeps them.
+        - script: |
+            echo "##[group]Container Vulnerability Scanning"
+            set -e
+            ARCHIVE="$(Agent.TempDirectory)/image.tar"
+            podman save --format docker-archive --output "$ARCHIVE" \
+              "$(REGISTRY)/$(IMAGE_NAME):$(Build.BuildId)-$(SHORT_SHA)"
+            trivy image --input "$ARCHIVE" \
+              --exit-code 0 \
+              --severity HIGH,CRITICAL \
+              --format table
+            rm -f "$ARCHIVE"
+            echo "##[endgroup]"
           displayName: 'Container Vulnerability Scanning'
           continueOnError: true
-          inputs:
-            azureSubscription: ${{ parameters.azureServiceConnection }}
-            scriptType: 'bash'
-            scriptLocation: 'inlineScript'
-            inlineScript: |
-              echo "##[group]Container Vulnerability Scanning"
-              IMAGE_TAG="$(DOCKER_REGISTRY)/$(IMAGE_NAME):$(Build.BuildId)-$(SHORT_SHA)"
-              SCAN_RESULT=$(az acr repository show-tags \
-                --name ${{ parameters.acrName }} \
-                --repository ${{ parameters.appName }} \
-                --query "[?contains(name, '$(Build.BuildId)')].name | [0]" -o tsv)
-              if [ -n "$SCAN_RESULT" ]; then
-                echo "✅ Image successfully pushed: $SCAN_RESULT"
-                if command -v trivy &> /dev/null; then
-                  trivy image --exit-code 0 \
-                    --severity HIGH,CRITICAL \
-                    --format table \
-                    $IMAGE_TAG || {
-                    echo "##[warning]Vulnerabilities found in container image"
-                  }
-                else
-                  echo "##[warning]Trivy not available - skipping container vulnerability scan"
-                fi
-              else
-                echo "##[warning]Image not found in registry - skipping vulnerability scan"
-              fi
-              echo "##[endgroup]"
 
       - ${{ if eq(parameters.enableImageSigning, true) }}:
         - script: |
@@ -306,7 +324,7 @@ jobs:
             "buildId": "$(Build.BuildId)",
             "sourceVersion": "$(Build.SourceVersion)",
             "buildDate": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
-            "registry": "$(DOCKER_REGISTRY)",
+            "registry": "$(REGISTRY)",
             "language": "rust",
             "tags": [
               "latest",

@@ -292,12 +292,22 @@ may be waited for.
 
 §5.0.3 Compose files stay in Compose format and keep the filename
 `docker-compose.yml`, because that is what every tool looks for and renaming
-it buys nothing. `podman compose` is a thin wrapper that runs whichever
-compose provider is installed against the Podman socket, so the same file
-works either way:
+it buys nothing:
 
 ```sh
-podman compose -f local/docker-compose.yml --profile phw-to-mpi up -d
+podman-compose -f local/docker-compose.yml --profile phw-to-mpi up -d
+```
+
+§5.0.6 **Compose is `podman-compose`, by name.** `podman compose` is not Compose:
+it runs whichever provider it finds, and prefers Docker's. On 2026-12-25, with no
+`docker` or `docker-compose` on the `PATH`, it still ran the one that Docker Desktop
+had left in `~/.docker/cli-plugins`, and that one could not remove containers that
+`podman-compose` had started: `down` reported success and left them running. So one
+tool is named everywhere. Version 1.6.0 is what is tested:
+
+```sh
+brew install podman podman-compose          # macOS
+pipx install podman-compose==1.6.0          # Linux
 ```
 
 §5.0.4 Images are built with `podman build` and run with `podman run`. The
@@ -338,7 +348,7 @@ kept PHW, ChemoCare, PIMS and WDS on the shared queue, `01-architecture.md`
 §2.1.4.)
 
 §5.2.1 **`compose down` only stops the profiles it is given.** A bare
-`podman compose down` leaves every profile-scoped container running and
+`podman-compose down` leaves every profile-scoped container running and
 reports success: it prints a network-removal line, exits zero, and the
 containers stay up.
 
@@ -347,6 +357,11 @@ check the container list rather than the exit code. `compose` also accepts
 a profile name that does not exist **without complaint**, so a typo in that
 list fails silently too — which is why the check is on `podman ps`, not on
 the command.
+
+**Do not use `podman rm --force --depend` instead**, though it is one command.
+`podman-compose` records which container needs which, and removing them with their
+dependents deadlocked Podman 6.2.1 on 2026-12-25: every later `podman` command on
+the machine hung, for every project, for nine minutes.
 
 This was found by `crates/ihb-e2e/tests/in_compose.rs`, whose
 one-profile-at-a-time rule it had quietly defeated: each run added to the
@@ -395,7 +410,7 @@ its sender and not the mock it delivers to, whatever §5.2.3 said, until
 2026-12-24. The container test had not noticed because it looked at the topic
 only; it now reads the message from the mock as well.
 
-§5.4 A profile is started with `podman compose --profile <name> up` and MUST
+§5.4 A profile is started with `podman-compose --profile <name> up` and MUST
 reach a healthy state with no manual step.
 
 §5.5 The stack MUST be runnable **mixed** — some containers Rust, some
@@ -408,7 +423,7 @@ queue names, the session ids and the network alias are the same ones the
 all-Rust run uses:
 
 ```sh
-podman compose -f local/docker-compose.yml -f local/docker-compose.mixed.yml \
+podman-compose -f local/docker-compose.yml -f local/docker-compose.mixed.yml \
   --profile phw-to-mpi up -d
 ```
 
@@ -522,6 +537,33 @@ release a build would have deleted what production was running. Test:
 
 **Deviation:** the Python's pattern leaves out `dte` and `load`, which its
 release also deploys to; they are protected here.
+
+§6.9 **An image is built, pushed and scanned with Podman**, and the agent needs no
+Docker. What the Python's template does with `docker buildx`, this does so:
+
+- *Agent:* Podman 4 or later, for the cache mounts in `docker/Dockerfile`. It is
+  installed if absent, and an older one stops the build and says so.
+- *Login:* `az acr login` calls Docker, so the token is asked for with
+  `--expose-token` and given to `podman login` through stdin, which is Microsoft's
+  documented way without Docker. It lasts three hours.
+- *Image:* the same tags, and `--format docker`, so the registry and Container Apps
+  are given the manifest type they were given before.
+- *Push:* the build's own tags first and `latest` last, stopping at the first that
+  fails, so no tag that others follow moves to an image that is not all there.
+- *Cache:* none in the registry. The Python's copies each requirement in before the
+  source; here the compile is one step after the whole source, so any change rebuilt
+  it, and the cache mounts were never in the registry's copy.
+- *Label:* `org.opencontainers.image.version` is the version pushed. It was always
+  `v1.0.<build>`, from a variable that nothing set.
+
+Tests: `an_image_is_built_once_and_pushed_under_each_tag`,
+`a_push_that_fails_moves_no_tag_after_it`.
+
+§6.9.1 **The scan had never scanned anything.** It first looked for the tag with a
+query for `name` in a list of plain strings, which `az` refuses (`In function
+contains(), invalid type for value: None`), and `continueOnError` hid that. It now
+scans the image just built, from a file, and asks the registry nothing. The Python's
+template has the same query, so its images are not scanned either.
 
 ---
 

@@ -14,7 +14,7 @@
 //! # Running them
 //!
 //! ```sh
-//! podman compose -f local/docker-compose.yml up -d sqledge
+//! podman-compose -f local/docker-compose.yml up -d sqledge
 //! MSSQL_SA_PASSWORD=... cargo test -p db-sender --features sqlserver --test against_sql_server
 //! ```
 //!

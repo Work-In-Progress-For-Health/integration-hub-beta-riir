@@ -138,31 +138,15 @@ jobs:
           printf 'MSSQL_SA_PASSWORD=%s\n' "${{ secrets.MSSQL_SA_PASSWORD || 'CI-only-Passw0rd!' }}" \
             > local/.secrets
 
-      # spec/21 §8.1 — this job failed in every run inspected here, at the
-      # next step, with "failed to connect to the docker API at
-      # unix:///run/user/1001/podman/podman.sock". `podman compose` hands
-      # the work to the runner's Docker Compose plugin, which talks to
-      # Podman over its API socket, and nothing had started that service:
-      # a runner has no user systemd session to socket-activate it.
-      #
-      # `podman system service` with no address listens on exactly the
-      # default path the error names, so no DOCKER_HOST needs setting.
-      - name: Start Podman's API service
+      # The runner has Podman and Docker's Compose. This is Podman's own, which
+      # needs neither Docker nor Podman's API service (spec/21 §6.2, §8.1).
+      - name: Install podman-compose
         run: |
-          podman system service --time=0 &
-          for _ in $(seq 1 30); do
-            if podman --remote info >/dev/null 2>&1 || [ -S "${XDG_RUNTIME_DIR}/podman/podman.sock" ]; then
-              echo "the Podman API socket is up at ${XDG_RUNTIME_DIR}/podman/podman.sock"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "the Podman API socket did not appear"
-          exit 1
+          pipx install podman-compose==1.6.0
+          podman-compose --version
 
-      # spec/21 §6 — `cargo xtask stack up` picks a working Compose, starts
-      # only the broker and the database (a bare `up -d` also starts
-      # `message-store-service`, which stole the event the in-process chain
+      # spec/21 §6 — `cargo xtask stack up` starts only the broker and the
+      # database (a bare `up -d` also starts `message-store-service`, which stole the event the in-process chain
       # waits for), and waits until each answers its protocol: the AMQP
       # header from the broker, a TDS pre-login from the database. An open
       # port is not a broker that answers, and the log line this job used to

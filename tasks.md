@@ -1448,6 +1448,15 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       have been reached (spec/12 §5.11), and four settings printed a password that was
       in a URL (spec/02 §1.11). Found by comparing the credentials and the SOAP and
       OAuth settings. **Done 2026-12-24.**
+- [x] **W23** Nothing here calls Docker any more. The Azure build template builds, pushes
+      and scans with Podman (spec/18 §6.9); the vulnerability scan in it had never
+      worked, here or in the Python (§6.9.1). Compose is `podman-compose` by name in
+      the helper, the container tests and the hosted job, because `podman compose` was
+      running Docker's (§5.0.6). **Done 2026-12-25.** The files keep the names
+      `Dockerfile` and `docker-compose.yml` (§5.0.3).
+- [ ] **W23a** Hub team: does an agent of `UKS-DHCW-IH-DEV-ADOManagedPool` have Podman 4
+      or later, or let a job install it with `sudo apt-get`? Run one build of a mock
+      receiver to find out: the template has not run in Azure DevOps.
 - [x] **U5 · Dependencies updated 2026-12-24**, with `cargo update`, here and in
       `fuzz`. The XML reader no longer quotes an element's name in an error, so
       `ihb-validation::convert` has two cases fewer. U1 and U3 still hold.

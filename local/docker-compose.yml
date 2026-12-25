@@ -1,11 +1,10 @@
 # Local development stack, run with Podman.
 #
-#   podman compose -f local/docker-compose.yml --profile <name> up -d
+#   podman-compose -f local/docker-compose.yml --profile <name> up -d
 #
 # See spec/18-deployment.md §5. The filename stays `docker-compose.yml`
-# because that is what every compose tool looks for; `podman compose` is a
-# thin wrapper that runs the installed compose provider against the Podman
-# socket.
+# because that is what every compose tool looks for. `podman-compose`, and not
+# `podman compose`, which may run Docker's (§5.0.6).
 #
 # Profiles arrive as their services do; see tasks.md P9.2. Today this is the
 # infrastructure the tests need: the Service Bus emulator and its backing
@@ -102,7 +101,7 @@ services:
       - ./message-store-service.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -128,7 +127,7 @@ services:
       - ./message-replay-job.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -157,7 +156,7 @@ services:
       - "2575:2575"
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -188,7 +187,7 @@ services:
       - "8082:8080"
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -224,7 +223,7 @@ services:
       - "2585:2585"
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -253,7 +252,7 @@ services:
       - ./phw-hl7-transformer.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -279,7 +278,7 @@ services:
       - ./mpi-hl7-sender.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -312,7 +311,7 @@ services:
       - ./paris-mpi-hl7-sender.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -340,7 +339,7 @@ services:
       - ./pms-mpi-hl7-sender.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -368,7 +367,7 @@ services:
       - ./pims-mpi-hl7-sender.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -394,7 +393,7 @@ services:
       - ./mosaiq-mpi-hl7-sender.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -423,7 +422,7 @@ services:
       - ./risp-mpi-hl7-sender.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -453,7 +452,7 @@ services:
       - ./.secrets
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -484,7 +483,7 @@ services:
       - "127.0.0.1:8084:8080"
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -512,7 +511,7 @@ services:
       - ./proms-fhir-transformer.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -541,7 +540,7 @@ services:
       - ./fhir-sender.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -617,7 +616,7 @@ services:
     ports:
       - "2582:2582"
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -644,7 +643,7 @@ services:
     env_file:
       - ./wds-cdr-coreref-transformer.env
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -673,7 +672,7 @@ services:
     env_file:
       - ./wds-cdr-sender.env
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -735,7 +734,7 @@ services:
       - ./lims-mpi-hl7-sender.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -767,7 +766,7 @@ services:
       - ./.secrets
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -798,7 +797,7 @@ services:
       - ./.secrets
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -828,7 +827,7 @@ services:
       - ./.secrets
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -859,7 +858,7 @@ services:
       - ./cav-pms-trrr-merge-mapper.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -886,7 +885,7 @@ services:
       - ./.secrets
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -928,7 +927,7 @@ services:
       - ./lims-trrr-nhsid-mapper.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -950,7 +949,7 @@ services:
       - ./lims-trrr-merge-mapper.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -980,7 +979,7 @@ services:
       - ./.secrets
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1010,7 +1009,7 @@ services:
       - ./.secrets
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1039,7 +1038,7 @@ services:
       - ./.secrets
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1068,7 +1067,7 @@ services:
       - ./.secrets
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1097,7 +1096,7 @@ services:
       - ./.secrets
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1126,7 +1125,7 @@ services:
       - ./.secrets
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1156,7 +1155,7 @@ services:
       - ./lims-trrr-hl7-sender.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1186,7 +1185,7 @@ services:
       - "2576:2576"
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1216,7 +1215,7 @@ services:
       - ./mpi-hl7-topic-mock-receiver.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1253,7 +1252,7 @@ services:
       - "2577:2577"
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1281,7 +1280,7 @@ services:
       - "2583:2583"
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1309,7 +1308,7 @@ services:
       - "2578:2578"
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1335,7 +1334,7 @@ services:
       - ./chemo-hl7-transformer.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1363,7 +1362,7 @@ services:
       - "2579:2579"
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1389,7 +1388,7 @@ services:
       - ./pims-hl7-transformer.env
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1420,7 +1419,7 @@ services:
       - "2580:2580"
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -1448,7 +1447,7 @@ services:
       - "2581:2581"
     restart: on-failure
     healthcheck:
-      test: ["CMD", "/usr/local/bin/health-probe"]
+      test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
       timeout: 3s
       retries: 3

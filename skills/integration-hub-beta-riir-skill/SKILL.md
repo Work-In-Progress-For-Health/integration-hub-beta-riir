@@ -31,12 +31,12 @@ Exit status: 0 accepted, 1 rejected or could not run, 2 usage error.
 
 ## Run a whole flow
 
-Podman, not Docker. One Compose profile at a time: the Service Bus emulator
+Podman, not Docker, and `podman-compose` by name (`spec/18` §5.0.6). One Compose profile at a time: the Service Bus emulator
 has a hard connection quota, and several profiles together exhaust it with
 an error that does not say so.
 
 ```sh
-podman compose -f local/docker-compose.yml --profile phw-to-mpi up -d
+podman-compose -f local/docker-compose.yml --profile phw-to-mpi up -d
 ```
 
 Profiles include `phw-to-mpi`, `pims-to-mpi`, `pms-to-mpi`,

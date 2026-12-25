@@ -165,16 +165,14 @@ fn root() -> std::path::PathBuf {
         .expect("the workspace root resolves")
 }
 
-/// Run `podman compose` with the given arguments.
+/// Run `podman-compose` with the given arguments (`spec/21-local-ci.md` §6.2).
 fn compose(args: &[&str]) -> std::process::Output {
-    let mut command = Command::new("podman");
-    command
-        .current_dir(root())
-        .arg("compose")
-        .arg("-f")
-        .arg(COMPOSE);
+    let mut command = Command::new("podman-compose");
+    command.current_dir(root()).arg("-f").arg(COMPOSE);
     command.args(args);
-    command.output().expect("podman is installed and on PATH")
+    command
+        .output()
+        .expect("podman-compose is installed and on PATH")
 }
 
 /// Connect to the broker, retrying until it will actually talk.
@@ -232,7 +230,7 @@ fn bring_up(profile: &str) {
 
 /// Every profile in `local/docker-compose.yml`, for tearing down.
 ///
-/// `podman compose down` **only stops services in the profiles it is
+/// `podman-compose down` **only stops services in the profiles it is
 /// given**. A bare `down` leaves every profile-scoped container running,
 /// silently: the command succeeds, prints a network-removal line, and the
 /// containers stay up. That defeated the one-profile-at-a-time rule this
