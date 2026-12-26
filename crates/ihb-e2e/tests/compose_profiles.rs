@@ -134,3 +134,60 @@ fn every_health_check_names_the_port_it_checks() {
         "only {checked} checks found: is the file read?"
     );
 }
+
+/// `spec/containerization-with-podman/index.md` ("Limit privileges"):
+/// every Rust service runs non-root (5678:5678), read-only with tmpfs `/tmp`,
+/// drops all capabilities, sets `no-new-privileges`, limits CPU/memory/PIDs,
+/// and binds any published port to loopback.
+#[test]
+fn every_rust_service_enforces_least_privilege_defaults() {
+    let mut checked = 0;
+    for service in services(&local("docker-compose.yml")) {
+        for port in &service.ports {
+            assert!(
+                port.starts_with("127.0.0.1:"),
+                "{} publishes non-loopback port {port}",
+                service.name
+            );
+        }
+        if !service.image.starts_with("ihb-rs/") {
+            continue;
+        }
+        checked += 1;
+        assert_eq!(service.user, "5678:5678", "{}", service.name);
+        assert!(service.read_only, "{} must set read_only", service.name);
+        assert!(
+            service.cap_drop.iter().any(|c| c == "ALL"),
+            "{} must drop ALL capabilities",
+            service.name
+        );
+        assert!(
+            service
+                .security_opt
+                .iter()
+                .any(|opt| opt == "no-new-privileges:true"),
+            "{} must set no-new-privileges:true",
+            service.name
+        );
+        assert!(
+            service.tmpfs.iter().any(|t| t.starts_with("/tmp:")),
+            "{} must mount tmpfs /tmp",
+            service.name
+        );
+        assert!(!service.cpus.is_empty(), "{} must limit cpus", service.name);
+        assert!(
+            !service.mem_limit.is_empty(),
+            "{} must limit mem_limit",
+            service.name
+        );
+        assert!(
+            !service.pids_limit.is_empty(),
+            "{} must limit pids_limit",
+            service.name
+        );
+    }
+    assert!(
+        checked > 40,
+        "only {checked} Rust services found: is the file read?"
+    );
+}

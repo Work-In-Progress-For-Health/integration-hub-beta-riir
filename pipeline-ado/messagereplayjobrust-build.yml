@@ -21,6 +21,9 @@ trigger:
       - Cargo.lock
       - rust-toolchain.toml
       - deny.toml
+      - Containerfile
+      - .containerignore
+      - containers/**
       - docker/**
       - local/**
       - pipeline-ado/**
@@ -60,7 +63,7 @@ stages:
           jobName: 'BuildPushMessageReplayJob'
           displayName: 'Build and Push Message Replay Job'
           appName: 'message-replay-job'
-          dockerfilePath: 'docker/Dockerfile'
+          dockerfilePath: 'Containerfile'
           buildContext: '.'
           buildArgs: 'BIN=message-replay-job'
           acrName: $(acrName)

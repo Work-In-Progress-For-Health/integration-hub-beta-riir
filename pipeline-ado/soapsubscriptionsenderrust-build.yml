@@ -17,6 +17,9 @@ trigger:
       - Cargo.lock
       - rust-toolchain.toml
       - deny.toml
+      - Containerfile
+      - .containerignore
+      - containers/**
       - docker/**
       - local/**
       - pipeline-ado/**
@@ -56,7 +59,7 @@ stages:
           jobName: 'BuildPushSoapSubscriptionSender'
           displayName: 'Build and Push SOAP Subscription Sender'
           appName: 'soapsubsndr'
-          dockerfilePath: 'docker/Dockerfile'
+          dockerfilePath: 'Containerfile'
           buildContext: '.'
           buildArgs: 'BIN=soap-subscription-sender'
           acrName: $(acrName)

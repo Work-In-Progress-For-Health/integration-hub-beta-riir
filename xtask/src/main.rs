@@ -48,6 +48,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 mod arithmetic;
+mod containers;
 mod counting;
 mod gate;
 mod hooks;
@@ -187,6 +188,8 @@ fn main() -> ExitCode {
         Some("stack") => stack::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("gate") => gate::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("verify-pipelines") => pipelines::verify(),
+        Some("verify-containers") => containers::verify(),
+        Some("container") => containers::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("check-arithmetic") => arithmetic::run(),
         Some("check-pauses") => pauses::run(),
         Some(other) => {
@@ -213,7 +216,7 @@ fn main() -> ExitCode {
 fn usage() {
     eprintln!(
         "usage: cargo xtask \
-         <build-dictionaries|verify-dictionaries|fmt|fmt-check|msrv|verify-pipelines|check-arithmetic|check-pauses|gate|install-hooks|stack>"
+         <build-dictionaries|verify-dictionaries|fmt|fmt-check|msrv|verify-pipelines|verify-containers|container|check-arithmetic|check-pauses|gate|install-hooks|stack>"
     );
 }
 

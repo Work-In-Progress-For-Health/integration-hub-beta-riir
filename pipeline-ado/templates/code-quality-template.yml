@@ -130,6 +130,13 @@ jobs:
           cargo xtask verify-pipelines
         displayName: 'Verify Build Definitions (spec/18 §6.6)'
 
+      # spec/containerization-with-podman/index.md — static supply-chain and
+      # runtime-hardening checks (no Podman daemon needed).
+      - script: |
+          set -euo pipefail
+          cargo xtask verify-containers
+        displayName: 'Verify Container Policy (spec/containerization-with-podman)'
+
       - script: |
           set -euo pipefail
           cargo install cargo-deny --locked

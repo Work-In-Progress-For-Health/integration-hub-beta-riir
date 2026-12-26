@@ -1,0 +1,169 @@
+{
+  "schema_version": 1,
+  "owner": "DHCW Integration Hub Platform Maintainers",
+  "public_build_without_credentials": true,
+  "entries": [
+    {
+      "category": "build-stage-image",
+      "name": "Debian 12 slim (build stage)",
+      "reference": "public.ecr.aws/debian/debian:12-slim@sha256:b2f0829bff1217e9f86a5b2c4104f09b1fdcd85290b07f0107bbb4685a28ff28",
+      "version": "Debian 12 (bookworm-slim)",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Rebuild directly from Debian signed packages using containers/base/mmdebstrap-bookworm.sh or mirror into self-hosted zot."
+    },
+    {
+      "category": "runtime-base",
+      "name": "OCI scratch (service runtime stage)",
+      "reference": "scratch",
+      "version": "OCI built-in empty filesystem",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "No external dependency; runtime contains only static musl executables, minimal /etc/passwd, /etc/group, zoneinfo, /etc/ssl/certs, and /tmp."
+    },
+    {
+      "category": "ci-helper-image",
+      "name": "Ubuntu 24.04 LTS (ADO self-hosted agent)",
+      "reference": "public.ecr.aws/ubuntu/ubuntu:24.04@sha256:86e3eba23a12ea0a8ca5bb5bd5031eee819f29989902554c324cfc57bf2b3f5c",
+      "version": "Ubuntu 24.04 LTS (Noble Numbat)",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Replace with a Debian bookworm base built via containers/base/mmdebstrap-bookworm.sh or a mirror in self-hosted zot."
+    },
+    {
+      "category": "test-service-image",
+      "name": "Azure Service Bus Emulator",
+      "reference": "mcr.microsoft.com/azure-messaging/servicebus-emulator:2.0.1@sha256:5a96d893b245031740f7d46e0fe5ff282d24b78c4b7d761dd57590f3f010a9b3",
+      "version": "2.0.1",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Local dev/test only; mirror digest into self-hosted zot or substitute an in-process FakeBus for unit/integration suites."
+    },
+    {
+      "category": "test-service-image",
+      "name": "Azure SQL Edge",
+      "reference": "mcr.microsoft.com/azure-sql-edge@sha256:902628a8be89e35dfb7895ca31d602974c7bafde4d583a0d0873844feb1c42cf",
+      "version": "1.0.7 (SQL Server 15.0.2000.1574)",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Local dev/test arm64 SQL Server backing store; mirror digest into self-hosted zot or point SQL_SERVER at an external TDS server."
+    },
+    {
+      "category": "test-service-image",
+      "name": "Microsoft SQL Server 2022",
+      "reference": "mcr.microsoft.com/mssql/server@sha256:aa8b3d8c1fcfbc2613c30c9f47df4cdb83cca7d1af3793809be23d9268dc8aff",
+      "version": "2022-CU18 (SQL Server 16.0.4335.5)",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Local dev/test amd64 SQL Server backing store; mirror digest into self-hosted zot or point SQL_SERVER at an external TDS server."
+    },
+    {
+      "category": "test-service-image",
+      "name": "Azure Cosmos DB Linux Emulator",
+      "reference": "mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator@sha256:9a4f69121f20c1d6502db84625c71ebb441ab61b01880a7b2d3d8031c6dac429",
+      "version": "2.x-linux (2026-12)",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Optional dashboard alarm store test emulator; mirror digest into self-hosted zot or disable Cosmos (spec/15 §1.2)."
+    },
+    {
+      "category": "oci-registry",
+      "name": "zot OCI Registry (self-hosted)",
+      "reference": "ghcr.io/project-zot/zot:v2.1.2@sha256:2930f0823199dfb34564dc19ab6c938a4aee9fadc71d9e0e038bacd8c439e63b",
+      "version": "v2.1.2",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Replace with any OCI 1.1 compliant registry (Harbor, Quay, Azure Container Registry) or offline OCI archive tarballs."
+    },
+    {
+      "category": "tool-download",
+      "name": "Rust standalone toolchain",
+      "reference": "https://static.rust-lang.org/dist/rust-1.100.1-{x86_64,aarch64}-unknown-linux-gnu.tar.xz",
+      "version": "1.100.1",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Mirror SHA-256-verified tarballs on an internal HTTPS server or pre-build and archive the stage-1 toolchain OCI image."
+    },
+    {
+      "category": "tool-download",
+      "name": "cargo-auditable static binary",
+      "reference": "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.8/",
+      "version": "0.7.8",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Compile from crates.io source (`cargo install cargo-auditable --version 0.7.8 --locked`) or mirror the verified tarball internally."
+    },
+    {
+      "category": "tool-download",
+      "name": "Azure DevOps agent tarball",
+      "reference": "https://download.agent.dev.azure.com/agent/5.281.1/",
+      "version": "5.281.1",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Optional CI runner; replace with GitHub Actions, GitLab Runner, Woodpecker, or Buildkite invoking `cargo xtask`."
+    },
+    {
+      "category": "package-mirror",
+      "name": "Debian APT archive",
+      "reference": "https://deb.debian.org/debian",
+      "version": "bookworm (Debian 12)",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Point APT/mmdebstrap at an internal Debian mirror or snapshot.debian.org with debian-archive-keyring GPG verification."
+    },
+    {
+      "category": "package-mirror",
+      "name": "crates.io Cargo registry",
+      "reference": "https://index.crates.io",
+      "version": "locked via Cargo.lock",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Use `cargo vendor --locked` directory mounted read-only at /vendor, or configure a sparse internal Cargo mirror."
+    },
+    {
+      "category": "vulnerability-db",
+      "name": "Trivy vulnerability database",
+      "reference": "ghcr.io/aquasecurity/trivy-db:2",
+      "version": "schema v2",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Mirror trivy-db OCI artifact into self-hosted zot or distribute offline DB tarball with `--skip-db-update`. Never use mirror.gcr.io."
+    },
+    {
+      "category": "vulnerability-db",
+      "name": "RustSec Advisory Database",
+      "reference": "https://github.com/rustsec/advisory-db",
+      "version": "rolling (checked by cargo-deny)",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Mirror the git repository internally and pass `--db-path` to `cargo deny check advisories`."
+    },
+    {
+      "category": "signing-service",
+      "name": "OpenSSH Ed25519 detached signatures",
+      "reference": "ssh-keygen -Y sign / verify (namespace ihb-oci-release-v1)",
+      "version": "OpenSSH 8.0+",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Independently controlled offline or HSM-backed keys; no Sigstore/Fulcio/Google OIDC required. Can also pair with Notation or GPG."
+    },
+    {
+      "category": "identity-provider",
+      "name": "Local/CI credential-free builds; Entra ID runtime only",
+      "reference": "none (builds); Azure Entra ID (Azure runtime deployment only)",
+      "version": "n/a",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Contributors build and test without any identity provider or registry credentials. Runtime deployments may use any OIDC-compatible token endpoint or secret-file auth."
+    },
+    {
+      "category": "deployment-image",
+      "name": "Integration Hub service OCI images",
+      "reference": "local/zot or Azure Container Registry (one image per [[bin]])",
+      "version": "workspace version + commit SHA",
+      "requires_docker_or_google": false,
+      "credentials_for_public_build": false,
+      "replacement": "Portable OCI archives (`podman save --format oci-archive`) load directly into any OCI runtime or push to any registry via containers/publish-release.sh."
+    }
+  ]
+}

@@ -101,13 +101,19 @@ fn use_nextest() -> bool {
     cmd.output().is_ok_and(|out| out.status.success())
 }
 
+/// Options selecting optional verifier steps for [`smoke_steps`].
+#[derive(Debug, Clone, Copy, Default)]
+struct SmokeVerifiers {
+    /// Run `cargo xtask verify-dictionaries`.
+    dictionaries: bool,
+    /// Run `cargo xtask verify-pipelines`.
+    pipelines: bool,
+    /// Run `cargo xtask verify-containers`.
+    containers: bool,
+}
+
 /// Build the step list for Tier 0.5 (`smoke`), optionally narrowed by [`impact::Scope`].
-fn smoke_steps(
-    scope: &impact::Scope,
-    verify_dictionaries: bool,
-    verify_pipelines: bool,
-    nextest: bool,
-) -> Vec<Step> {
+fn smoke_steps(scope: &impact::Scope, verifiers: SmokeVerifiers, nextest: bool) -> Vec<Step> {
     let mut plan = Vec::new();
     match scope {
         impact::Scope::None => {}
@@ -184,14 +190,17 @@ fn smoke_steps(
             });
         }
     }
-    if verify_dictionaries {
+    if verifiers.dictionaries {
         plan.push(cargo(
             "verify-dictionaries",
             &["xtask", "verify-dictionaries"],
         ));
     }
-    if verify_pipelines {
+    if verifiers.pipelines {
         plan.push(cargo("verify-pipelines", &["xtask", "verify-pipelines"]));
+    }
+    if verifiers.containers {
+        plan.push(cargo("verify-containers", &["xtask", "verify-containers"]));
     }
     plan
 }
@@ -204,7 +213,7 @@ fn smoke_steps(
 fn steps(tier: Tier, msrv_version: &str) -> Vec<Step> {
     match tier {
         Tier::Fast => vec![cargo("fmt-check", &["xtask", "fmt-check"])],
-        Tier::Smoke => smoke_steps(&impact::Scope::Workspace, false, false, true),
+        Tier::Smoke => smoke_steps(&impact::Scope::Workspace, SmokeVerifiers::default(), true),
         Tier::Gate => {
             let mut doc = cargo("doc", &["doc", "--workspace", "--no-deps"]);
             doc.env.push(("RUSTDOCFLAGS", "-D warnings".to_string()));
@@ -241,6 +250,7 @@ fn steps(tier: Tier, msrv_version: &str) -> Vec<Step> {
                 doc,
                 cargo("verify-dictionaries", &["xtask", "verify-dictionaries"]),
                 cargo("verify-pipelines", &["xtask", "verify-pipelines"]),
+                cargo("verify-containers", &["xtask", "verify-containers"]),
                 cargo("deny", &["deny", "check"]),
             ]
         }
@@ -752,19 +762,23 @@ fn run_with_options(options: &Options, msrv_version: &str) -> Result<()> {
             "smoke (--changed): {} file(s); rust scope: {scope_label}",
             impact.changed_files.len()
         );
-        let steps_list = smoke_steps(
-            &impact.rust_scope,
-            impact.verify_dictionaries,
-            impact.verify_pipelines,
-            use_nextest(),
-        );
+        let verifiers = SmokeVerifiers {
+            dictionaries: impact.verify_dictionaries,
+            pipelines: impact.verify_pipelines,
+            containers: impact.verify_containers,
+        };
+        let steps_list = smoke_steps(&impact.rust_scope, verifiers, use_nextest());
         if steps_list.is_empty() {
             println!("smoke (--changed): no Cargo or verifier steps needed; exiting cleanly.");
             return Ok(());
         }
         steps_list
     } else if options.tier == Tier::Smoke {
-        smoke_steps(&impact::Scope::Workspace, false, false, use_nextest())
+        smoke_steps(
+            &impact::Scope::Workspace,
+            SmokeVerifiers::default(),
+            use_nextest(),
+        )
     } else {
         steps(options.tier, msrv_version)
     };
@@ -977,6 +991,7 @@ mod tests {
                 "doc",
                 "verify-dictionaries",
                 "verify-pipelines",
+                "verify-containers",
                 "deny"
             ]
         );
@@ -1223,7 +1238,7 @@ mod tests {
 
     #[test]
     fn smoke_tier_runs_cheap_checks_then_lib_tests() {
-        let plan = smoke_steps(&impact::Scope::Workspace, false, false, true);
+        let plan = smoke_steps(&impact::Scope::Workspace, SmokeVerifiers::default(), true);
         let names_list: Vec<&str> = plan.iter().map(|s| s.name).collect();
         assert_eq!(
             names_list,
@@ -1250,8 +1265,7 @@ mod tests {
         );
         let fallback = smoke_steps(
             &impact::Scope::Packages(vec!["buswatch".into()]),
-            false,
-            false,
+            SmokeVerifiers::default(),
             false,
         );
         assert_eq!(
@@ -1281,7 +1295,8 @@ mod tests {
 
     #[test]
     fn the_build_image_uses_the_pinned_toolchain() {
-        // `spec/18` §2.5.1: the images are compiled by the compiler the gate ran.
+        // `spec/18` §2.5.1 and `spec/containerization-with-podman/index.md`:
+        // the images are compiled by the compiler the gate ran.
         let root = crate::workspace_root().unwrap();
         let pinned = std::fs::read_to_string(root.join("rust-toolchain.toml")).unwrap();
         let channel = pinned
@@ -1290,12 +1305,10 @@ mod tests {
             .unwrap()
             .trim_matches('"')
             .to_string();
-        let dockerfile = std::fs::read_to_string(root.join("docker/Dockerfile")).unwrap();
+        let containerfile = std::fs::read_to_string(root.join("Containerfile")).unwrap();
         assert!(
-            dockerfile.contains(&format!(
-                "FROM docker.io/library/rust:{channel}-bookworm AS build"
-            )),
-            "docker/Dockerfile does not build with {channel}"
+            containerfile.contains(&format!("ARG RUST_VERSION={channel}")),
+            "Containerfile does not build with {channel}"
         );
     }
 
@@ -1303,9 +1316,12 @@ mod tests {
     fn the_image_listens_where_the_platform_can_reach_it() {
         // `spec/18-deployment.md` §2.8, §2.8.1.
         let root = crate::workspace_root().unwrap();
-        let dockerfile = std::fs::read_to_string(root.join("docker/Dockerfile")).unwrap();
+        let containerfile = std::fs::read_to_string(root.join("Containerfile")).unwrap();
         for setting in ["ENV HEALTH_CHECK_HOST=0.0.0.0", "ENV HOST=0.0.0.0"] {
-            assert!(dockerfile.lines().any(|line| line == setting), "{setting}");
+            assert!(
+                containerfile.lines().any(|line| line == setting),
+                "{setting}"
+            );
         }
     }
 

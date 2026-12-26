@@ -54,6 +54,7 @@ specification is right and the code is a defect.
 | [`19-rest-servers.md`](spec/19-rest-servers.md) | REST ingress (JSON, ER7, v2.xml, SOAP) |
 | [`20-lookup-service.md`](spec/20-lookup-service.md) | Reference-data lookup service |
 | [`21-local-ci.md`](spec/21-local-ci.md) | Local CI: one gate command, tiers, hooks, evidence |
+| [`containerization-with-podman/index.md`](spec/containerization-with-podman/index.md) | Rootless Podman, `Containerfile`, `FROM scratch` OCI images, supply-chain independence, signing |
 | [`tests/optimizations/index.md`](spec/tests/optimizations/index.md) | Local testing and CI optimizations (`--tier smoke`, `--changed`, clean-room, pre-push stamp) |
 | [`rust-msrv-n-minus-2.md`](spec/rust-msrv-n-minus-2.md) | The minimum supported Rust version |
 | [`ultra7-test-message-sender.md`](spec/ultra7-test-message-sender.md) | The `ultra7` test-message sender |
@@ -75,6 +76,7 @@ Written to be followed with a console open, not read.
 | [`docs/upstream/hl7apy-fidelity-not-installed.md`](docs/upstream/hl7apy-fidelity-not-installed.md) | The Python drops leading zeros from PIMS identifiers; its patch for that is never installed |
 | [`docs/local-ci-assessment.md`](docs/local-ci-assessment.md) | Local CI/CD: the evidence, the options weighed, the recommendation |
 | [`docs/checked-arithmetic-audit.md`](docs/checked-arithmetic-audit.md) | Checked-arithmetic audit, exceptions, and resolution record (`spec/17` §2.4a) |
+| [`docs/container-supply-chain.md`](docs/container-supply-chain.md) | Container supply-chain inventory, replacement procedures, privilege matrix, offline restore |
 | [`docs/upstream-sync-2026-10.md`](docs/upstream-sync-2026-10.md) | What was ported from the Python after upstream #413, and what was not |
 
 ---

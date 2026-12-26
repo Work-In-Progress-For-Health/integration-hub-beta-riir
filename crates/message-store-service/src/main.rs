@@ -111,7 +111,8 @@ fn config_from(mut reader: Reader) -> Result<Config, ihb_config::ConfigErrors> {
         health_port.unwrap_or(ihb_health::DEFAULT_PORT),
     );
 
-    let connection_string = reader.optional_secret("SERVICE_BUS_CONNECTION_STRING");
+    let connection_string =
+        ihb_config::optional_secret(&mut reader, "SERVICE_BUS_CONNECTION_STRING");
     let namespace = reader.optional_string("SERVICE_BUS_NAMESPACE");
     let resolved_endpoint = match Endpoint::from_config(
         connection_string.as_ref().map(ihb_config::Secret::expose),

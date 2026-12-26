@@ -7,12 +7,27 @@ target/
 docs/
 *.log
 
+# Keep secrets, local env files, keys, and signing material out of the build context
+# (spec/containerization-with-podman/index.md).
+.env
+.env.*
+local/.secrets*
+local/*.env
+*.key
+*.pem
+*.pfx
+*.p12
+*.sig
+containers/release-bundle/
+target/release-bundle/
+target/container-vendor/
+
 # The specifications are the source of truth for humans, not for `rustc`.
 spec/
 
 # Test corpora: `cargo build --bin` never reads them, and two are large.
 crates/*/tests/corpus/
 
-# Note: `local/` is NOT excluded. Two binaries compile files from it into
-# themselves — see the `COPY` lines in docker/Dockerfile. Excluding the
-# directory builds fourteen of the sixteen images and fails on those two.
+# Note: `local/` itself is NOT excluded. Two binaries compile files from it
+# into themselves — see the `COPY` lines in Containerfile. Excluding the
+# directory builds most binaries and fails on `buswatch` and `hl7-soap-server`.

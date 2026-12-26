@@ -1,9 +1,24 @@
 # spec/21-local-ci.md §4.4 — actions are pinned to commits, so something has to
 # say when a newer one exists. Cargo dependencies are not listed: they are
 # upgraded deliberately, against the goldens (tasks.md U1).
+#
+# spec/containerization-with-podman/index.md — automate digest update proposals
+# for Containerfiles and Compose images.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /docker/ado-agent
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /local
     schedule:
       interval: weekly

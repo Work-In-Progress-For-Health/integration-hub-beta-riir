@@ -96,9 +96,11 @@ impl Config {
             // estate uses. Preserved so an existing `buswatch.env` keeps
             // working; renaming it would be tidier and would break a file
             // somebody has on their machine.
-            connection_string: Secret::new(
-                reader.string_or("SERVICEBUS_CONNECTION_STRING", DEFAULT_CONNECTION_STRING),
-            ),
+            connection_string: ihb_config::optional_secret(
+                &mut reader,
+                "SERVICEBUS_CONNECTION_STRING",
+            )
+            .unwrap_or_else(|| Secret::new(DEFAULT_CONNECTION_STRING)),
             queue_names: reader.list("BUSWATCH_QUEUE_NAMES"),
             peek_count: reader
                 .optional_positive_integer("BUSWATCH_PEEK_COUNT")

@@ -1,0 +1,10 @@
+# Explicit package list for minimal shared Debian 12 (bookworm) base images
+# built via `mmdebstrap` (`spec/containerization-with-podman/index.md`).
+#
+# Service binaries use `FROM scratch` (`Containerfile`). This list is for any
+# future dynamically linked helper workload that requires libc/tzdata/CA roots.
+base-files
+ca-certificates
+libc6
+libgcc-s1
+tzdata

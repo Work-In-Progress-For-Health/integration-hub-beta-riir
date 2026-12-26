@@ -294,7 +294,10 @@ impl Config {
             // `optional_positive_integer` is exactly.
             max_messages_per_minute: reader.optional_positive_integer("MAX_MESSAGES_PER_MINUTE"),
             health_check,
-            connection_string: reader.optional_secret("SERVICE_BUS_CONNECTION_STRING"),
+            connection_string: ihb_config::optional_secret(
+                &mut reader,
+                "SERVICE_BUS_CONNECTION_STRING",
+            ),
             namespace: reader.optional_string("SERVICE_BUS_NAMESPACE"),
             redaction_enabled: reader.lenient_bool_or("HL7_LOG_REDACTION_ENABLED", true),
         };

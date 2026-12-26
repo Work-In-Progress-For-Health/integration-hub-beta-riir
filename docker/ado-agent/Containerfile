@@ -1,34 +1,82 @@
 # A self-hosted Azure DevOps build agent (spec/21 §11).
 #
-#   podman build -f docker/ado-agent/Containerfile \
+#   podman build --format oci -f docker/ado-agent/Containerfile \
 #     --build-arg AGENT_ARCH=arm64 -t ihb-rs/ado-agent:dev docker/ado-agent
 #
 # AGENT_ARCH is `arm64` or `x64` and MUST match the machine it runs on and the
 # architecture the pipelines' images are deployed on (spec/21 §11.2). Nothing
 # secret is baked in: the organisation URL, pool and token arrive at run time.
-FROM docker.io/library/ubuntu:24.04
+#
+# Canonical official Ubuntu 24.04 LTS mirror on AWS Public ECR (no Docker Hub,
+# no Google registries).
+# version: Ubuntu 24.04 LTS (Noble Numbat)
+FROM public.ecr.aws/ubuntu/ubuntu:24.04@sha256:86e3eba23a12ea0a8ca5bb5bd5031eee819f29989902554c324cfc57bf2b3f5c
 
 ARG AGENT_VERSION=5.281.1
 ARG AGENT_ARCH=arm64
+ARG RUST_VERSION=1.100.1
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl git jq libicu74 libssl3t64 tar build-essential pkg-config \
+      build-essential \
+      ca-certificates \
+      curl \
+      git \
+      jq \
+      libicu74 \
+      libssl3t64 \
+      pkg-config \
+      tar \
+      xz-utils \
  && rm -rf /var/lib/apt/lists/*
 
-# Not root: the agent runs the pipelines' scripts, so what it can touch is
-# what a pipeline can touch.
-RUN useradd --create-home --shell /bin/bash agent
-USER agent
+# Explicit non-root UID/GID: the agent runs the pipelines' scripts, so what it
+# can touch is what a pipeline can touch.
+RUN groupadd --gid 10001 agent \
+ && useradd --uid 10001 --gid 10001 --create-home --shell /bin/bash agent
+
+# Install pinned Azure DevOps agent verified by SHA-256 checksum.
+RUN set -eux; \
+    case "${AGENT_ARCH}" in \
+      arm64) agent_sha256="80319aaf824a2091eb521cfdcfcd10fd79c0f7eea4eb3de1908b5c42620ef349" ;; \
+      x64)   agent_sha256="c9579f76fd71a013e3b9010155454e20592d935134e4fcd04adc5283a820167e" ;; \
+      *) echo "unsupported AGENT_ARCH: ${AGENT_ARCH}" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /home/agent/azp; \
+    curl -fsSL -o /tmp/vsts-agent.tar.gz \
+      "https://download.agent.dev.azure.com/agent/${AGENT_VERSION}/vsts-agent-linux-${AGENT_ARCH}-${AGENT_VERSION}.tar.gz"; \
+    echo "${agent_sha256}  /tmp/vsts-agent.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/vsts-agent.tar.gz -C /home/agent/azp; \
+    rm -f /tmp/vsts-agent.tar.gz; \
+    chown -R 10001:10001 /home/agent/azp
+
+# Install pinned Rust standalone toolchain matching `rust-toolchain.toml`,
+# verified by SHA-256 checksum (no unverified `curl | sh`).
+RUN set -eux; \
+    arch="$(uname -m)"; \
+    case "$arch" in \
+      x86_64) \
+        rust_triple="x86_64-unknown-linux-gnu"; \
+        rust_sha256="cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea"; \
+        ;; \
+      aarch64) \
+        rust_triple="aarch64-unknown-linux-gnu"; \
+        rust_sha256="480fe52727ce7372f0b2597c24e462bb3f25d1dc534a05c3e003cf7254e69153"; \
+        ;; \
+      *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    work="$(mktemp -d)"; \
+    curl -fsSL -o "${work}/rust.tar.xz" \
+      "https://static.rust-lang.org/dist/rust-${RUST_VERSION}-${rust_triple}.tar.xz"; \
+    echo "${rust_sha256}  ${work}/rust.tar.xz" | sha256sum -c -; \
+    tar -xJf "${work}/rust.tar.xz" -C "$work"; \
+    "${work}/rust-${RUST_VERSION}-${rust_triple}/install.sh" --prefix=/usr/local --disable-ldconfig \
+      --components=rustc,cargo,rust-std-"${rust_triple}"; \
+    rm -rf "$work"
+
+USER 10001:10001
 WORKDIR /home/agent/azp
 
-RUN curl -fsSL "https://download.agent.dev.azure.com/agent/${AGENT_VERSION}/vsts-agent-linux-${AGENT_ARCH}-${AGENT_VERSION}.tar.gz" \
-      | tar -xz
-
-# Rust, at the toolchain the workspace pins (rust-toolchain.toml selects it).
-RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-ENV PATH="/home/agent/.cargo/bin:${PATH}"
-
-COPY --chown=agent:agent start.sh /home/agent/azp/start.sh
+COPY --chown=10001:10001 start.sh /home/agent/azp/start.sh
 ENTRYPOINT ["/home/agent/azp/start.sh"]

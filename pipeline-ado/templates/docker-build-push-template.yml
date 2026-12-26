@@ -1,24 +1,14 @@
-# Build one Rust service image and push it to ACR, with Podman.
+# Build one Rust service OCI image with rootless Podman, scan it before
+# pushing, emit CycloneDX SBOM + SLSA build provenance, and push to the
+# configured OCI registry (Azure Container Registry or replaceable zot).
 #
-# The file keeps the Python's name so that the two can be compared; nothing in
-# it calls Docker (spec/18-deployment.md §6.9).
+# Implements `spec/containerization-with-podman/index.md` and
+# `spec/18-deployment.md` §6.3, §6.4, §6.9.
 #
-# This mirrors the Python repository's template of the same name, and the
-# mirroring is load-bearing. spec/18-deployment.md §6.3 requires the
-# release definitions to be UNCHANGED, and a release consumes three things
-# from a build:
-#
-#   1. the ACR repository name  — `appName` here, `appImageName` there
-#   2. the tag                  — read from the `imageTag` artifact
-#   3. the artifact name        — literally `imageTag`, holding `imageTag.txt`
-#
-# All three are kept identical to the Python. What changes is only which
-# git repository the pipeline is pointed at. See §6.4.
-#
-# The one addition is `buildArgs`. Python has a Dockerfile per app; this
-# workspace has ONE `docker/Dockerfile` parameterised by `--build-arg BIN`,
-# because twenty near-identical Dockerfiles is twenty places for them to
-# drift apart.
+# Release definitions consume three unchanged contracts:
+#   1. registry repository name — `appName` here, `appImageName` there
+#   2. tag                      — read from the `imageTag` artifact
+#   3. artifact name            — literally `imageTag`, holding `imageTag.txt`
 
 parameters:
   jobName: ''
@@ -27,22 +17,17 @@ parameters:
   acrName: ''
   azureServiceConnection: ''
   POOL_NAME: ''
-  dockerfilePath: 'docker/Dockerfile'
+  dockerfilePath: 'Containerfile'
   buildContext: '.'
   buildArgs: '' # e.g. "BIN=hl7-server"
   enableVulnerabilityScanning: true
   enableImageSigning: false
   retainImageCount: 50
   SEMANTIC_VERSION: ''
-  # An environment tag to push beside the build's own, e.g. 'prd'. Empty for
-  # none. The cleanup below never removes it.
   releaseTag: ''
-  # Tags the cleanup never removes, by name and by pattern (grep -E). The
-  # pattern is every environment in `release-apps.yml`, bare ("prd") or after
-  # a flow ("mpi-dev"). The Python's leaves out `dte` and `load`
-  # (spec/18-deployment.md §6.8).
   protectedTags: 'prd,dr'
   protectedTagPattern: '(^|-)(dev|dte|tst|uat|ppd|load|prd|dr)$'
+  trivyDbRepository: 'ghcr.io/aquasecurity/trivy-db:2'
 
 jobs:
   - job: ${{ parameters.jobName }}
@@ -77,9 +62,6 @@ jobs:
             echo "##[error]Invalid releaseTag format"
             exit 1
           fi
-          # `BIN` is not checked here: this job runs on its own agent, which
-          # need not have `cargo`. `cargo xtask verify-pipelines` has checked
-          # it in the gate this stage depends on (spec/18 §6.6).
           echo "##[endgroup]"
         displayName: 'Validate Input Parameters'
 
@@ -97,14 +79,12 @@ jobs:
       - script: |
           echo "##[group]Set up Podman"
           set -e
-          # A Microsoft-hosted Ubuntu image has it. A pool's own image may not.
           if ! command -v podman &> /dev/null; then
             sudo apt-get update
             sudo apt-get install -y podman
           fi
           PODMAN_VERSION=$(podman version --format '{{.Client.Version}}')
           echo "Podman $PODMAN_VERSION"
-          # `docker/Dockerfile` uses `RUN --mount=type=cache`, which came with 4.
           if [ "${PODMAN_VERSION%%.*}" -lt 4 ]; then
             echo "##[error]Podman 4 or later is needed; ubuntu-24.04 has it"
             exit 1
@@ -114,11 +94,12 @@ jobs:
 
       - ${{ if eq(parameters.enableVulnerabilityScanning, true) }}:
         - script: |
-            echo "##[group]Install Container Security Tools"
+            echo "##[group]Install Trivy and jq"
+            set -e
             sudo apt-get update
-            sudo apt-get install -y wget apt-transport-https gnupg lsb-release
-            wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | sudo apt-key add -
-            echo "deb https://aquasecurity.github.io/trivy-repo/deb $(lsb_release -sc) main" | sudo tee -a /etc/apt/sources.list.d/trivy.list
+            sudo apt-get install -y wget apt-transport-https gnupg lsb-release jq
+            wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | sudo tee /usr/share/keyrings/trivy.gpg > /dev/null
+            echo "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb $(lsb_release -sc) main" | sudo tee /etc/apt/sources.list.d/trivy.list
             sudo apt-get update
             sudo apt-get install -y trivy
             trivy --version
@@ -136,10 +117,6 @@ jobs:
             echo "##[group]ACR Authentication"
             set -e
             az acr show --name ${{ parameters.acrName }} --query "name" -o tsv
-            # `az acr login` alone calls Docker. This asks for the token instead,
-            # with the user name Microsoft gives for it. The token goes in through
-            # stdin, so it is in no log and no process list, and into a file the
-            # agent deletes after the job.
             TOKEN=$(az acr login --name ${{ parameters.acrName }} --expose-token \
               --query accessToken --output tsv --only-show-errors)
             podman login "$(REGISTRY)" \
@@ -151,19 +128,16 @@ jobs:
       - script: |
           echo "##[group]Build Image"
           set -e
+          export CONTAINERS_REGISTRIES_CONF="${PWD}/containers/registries-independent.conf"
           IMAGE="$(REGISTRY)/$(IMAGE_NAME)"
 
-          # In the order they are pushed. A tag that others follow moves only
-          # once the build's own are there.
           TAGS=("$(Build.BuildId)-$(SHORT_SHA)" "$(FULL_SEMANTIC_VERSION)")
           if [ -n "${{ parameters.releaseTag }}" ]; then
             TAGS+=("${{ parameters.releaseTag }}")
           fi
           TAGS+=("latest")
 
-          # `--format docker`: the registry and Container Apps are given the
-          # manifest type they were given before.
-          BUILD=(podman build --format docker --pull=always)
+          BUILD=(podman build --format oci --pull=always)
           for tag in "${TAGS[@]}"; do
             BUILD+=(--tag "$IMAGE:$tag")
           done
@@ -174,11 +148,6 @@ jobs:
           BUILD+=(--label "org.opencontainers.image.revision=$(Build.SourceVersion)")
           BUILD+=(--label "org.opencontainers.image.source=$(Build.Repository.Uri)")
           BUILD+=(--file "${{ parameters.dockerfilePath }}")
-
-          # No layer cache in the registry. The compile is one step after the
-          # whole source is copied in, so a change to any file rebuilds it, and
-          # what would be worth keeping is in cache mounts, which a registry
-          # cache does not hold.
           if [ -n "${{ parameters.buildArgs }}" ]; then
             IFS=',' read -ra ARGS <<< "${{ parameters.buildArgs }}"
             for arg in "${ARGS[@]}"; do
@@ -192,40 +161,123 @@ jobs:
           echo
           "${BUILD[@]}"
           echo "##[endgroup]"
-
-          echo "##[group]Push Image"
-          for tag in "${TAGS[@]}"; do
-            podman push --authfile "$(Agent.TempDirectory)/registry-auth.json" "$IMAGE:$tag"
-          done
-          echo "##[section]Image built and pushed successfully"
-          echo "##[endgroup]"
-        displayName: 'Build and Push Image'
+        displayName: 'Build OCI Image'
 
       - ${{ if eq(parameters.enableVulnerabilityScanning, true) }}:
-        # The image just built, from a file: Trivy looks for credentials and for
-        # local images where Docker keeps them.
+        # Scan BEFORE pushing any tag; fail the release on fixable HIGH/CRITICAL
+        # findings or missing `rustbinary` scanner coverage.
         - script: |
-            echo "##[group]Container Vulnerability Scanning"
-            set -e
-            ARCHIVE="$(Agent.TempDirectory)/image.tar"
-            podman save --format docker-archive --output "$ARCHIVE" \
+            echo "##[group]Scan OCI Image and Emit SBOM + Provenance"
+            set -euo pipefail
+            BUNDLE_DIR="$(Agent.TempDirectory)/release-bundle"
+            OCI_DIR="$(Agent.TempDirectory)/oci-unpack"
+            ARCHIVE="${BUNDLE_DIR}/$(IMAGE_NAME).oci.tar"
+            SBOM="${BUNDLE_DIR}/$(IMAGE_NAME).sbom.cdx.json"
+            SCAN_JSON="${BUNDLE_DIR}/$(IMAGE_NAME).trivy.json"
+            PROVENANCE="${BUNDLE_DIR}/$(IMAGE_NAME).provenance.json"
+            DIGEST_FILE="${BUNDLE_DIR}/$(IMAGE_NAME).digest.json"
+            mkdir -p "$BUNDLE_DIR" "$OCI_DIR"
+
+            podman save --format oci-archive --output "$ARCHIVE" \
               "$(REGISTRY)/$(IMAGE_NAME):$(Build.BuildId)-$(SHORT_SHA)"
-            trivy image --input "$ARCHIVE" \
-              --exit-code 0 \
+            tar -xf "$ARCHIVE" -C "$OCI_DIR"
+
+            trivy image --input "$OCI_DIR" \
+              --db-repository "${{ parameters.trivyDbRepository }}" \
+              --scanners vuln,secret \
+              --list-all-pkgs \
+              --format json \
+              --output "$SCAN_JSON"
+
+            RUST_PKGS=$(jq '[.Results[]? | select(.Type == "rustbinary") | (.Packages // []) | length] | add // 0' "$SCAN_JSON")
+            echo "Detected rustbinary packages: ${RUST_PKGS}"
+            if [ "${RUST_PKGS}" -lt 50 ]; then
+              echo "##[error]Insufficient Trivy rustbinary coverage (${RUST_PKGS} < 50)"
+              exit 1
+            fi
+
+            trivy image --input "$OCI_DIR" \
+              --skip-db-update \
+              --scanners vuln,secret \
+              --ignore-unfixed \
+              --exit-code 1 \
               --severity HIGH,CRITICAL \
               --format table
-            rm -f "$ARCHIVE"
+
+            trivy image --input "$OCI_DIR" \
+              --skip-db-update \
+              --format cyclonedx \
+              --output "$SBOM"
+
+            MANIFEST_DIGEST=$(jq -r '.manifests[0].digest' "${OCI_DIR}/index.json")
+            MANIFEST_HEX="${MANIFEST_DIGEST#sha256:}"
+            ARCHIVE_SHA=$(sha256sum "$ARCHIVE" | awk '{print $1}')
+            SBOM_SHA=$(sha256sum "$SBOM" | awk '{print $1}')
+            CONTAINERFILE_SHA=$(sha256sum "${{ parameters.dockerfilePath }}" | awk '{print $1}')
+            CARGO_LOCK_SHA=$(sha256sum Cargo.lock | awk '{print $1}')
+
+            cat > "$PROVENANCE" << EOF
+            {
+              "_type": "https://in-toto.io/Statement/v1",
+              "subject": [{ "name": "$(REGISTRY)/$(IMAGE_NAME):$(FULL_SEMANTIC_VERSION)", "digest": { "sha256": "${MANIFEST_HEX}" } }],
+              "predicateType": "https://slsa.dev/provenance/v1",
+              "predicate": {
+                "buildDefinition": {
+                  "buildType": "https://dhcw.nhs.wales/ihb-rs/podman-containerfile/v1",
+                  "externalParameters": { "gitCommit": "$(Build.SourceVersion)", "buildId": "$(Build.BuildId)" },
+                  "resolvedDependencies": [
+                    { "uri": "file://${{ parameters.dockerfilePath }}", "digest": { "sha256": "${CONTAINERFILE_SHA}" } },
+                    { "uri": "file://Cargo.lock", "digest": { "sha256": "${CARGO_LOCK_SHA}" } }
+                  ]
+                }
+              }
+            }
+            EOF
+            PROV_SHA=$(sha256sum "$PROVENANCE" | awk '{print $1}')
+
+            cat > "$DIGEST_FILE" << EOF
+            {
+              "schema_version": 1,
+              "image": "$(REGISTRY)/$(IMAGE_NAME):$(FULL_SEMANTIC_VERSION)",
+              "manifest_digest": "${MANIFEST_DIGEST}",
+              "oci_archive_sha256": "${ARCHIVE_SHA}",
+              "sbom_sha256": "${SBOM_SHA}",
+              "provenance_sha256": "${PROV_SHA}"
+            }
+            EOF
+            rm -rf "$OCI_DIR"
             echo "##[endgroup]"
-          displayName: 'Container Vulnerability Scanning'
-          continueOnError: true
+          displayName: 'Scan OCI Image and Emit SBOM + Provenance'
 
       - ${{ if eq(parameters.enableImageSigning, true) }}:
         - script: |
-            echo "##[group]Sign Container Image"
-            echo "##[warning]Image signing requires Notation CLI and certificate setup"
+            echo "##[group]Sign Container Image Release Bundle"
+            set -euo pipefail
+            BUNDLE_DIR="$(Agent.TempDirectory)/release-bundle"
+            if [ -z "${SIGNING_KEY_FILE:-}" ] || [ ! -f "${SIGNING_KEY_FILE}" ]; then
+              echo "##[error]SIGNING_KEY_FILE secret file mount is required when enableImageSigning is true"
+              exit 1
+            fi
+            ssh-keygen -Y sign -f "${SIGNING_KEY_FILE}" -n ihb-oci-release-v1 "${BUNDLE_DIR}/$(IMAGE_NAME).digest.json"
+            ssh-keygen -Y sign -f "${SIGNING_KEY_FILE}" -n ihb-oci-release-v1 "${BUNDLE_DIR}/$(IMAGE_NAME).provenance.json"
             echo "##[endgroup]"
-          displayName: 'Sign Container Image'
-          continueOnError: true
+          displayName: 'Sign OCI Release Bundle'
+
+      - script: |
+          echo "##[group]Push Image"
+          set -e
+          IMAGE="$(REGISTRY)/$(IMAGE_NAME)"
+          TAGS=("$(Build.BuildId)-$(SHORT_SHA)" "$(FULL_SEMANTIC_VERSION)")
+          if [ -n "${{ parameters.releaseTag }}" ]; then
+            TAGS+=("${{ parameters.releaseTag }}")
+          fi
+          TAGS+=("latest")
+          for tag in "${TAGS[@]}"; do
+            podman push --format oci --authfile "$(Agent.TempDirectory)/registry-auth.json" "$IMAGE:$tag"
+          done
+          echo "##[section]Image built, verified, and pushed successfully"
+          echo "##[endgroup]"
+        displayName: 'Push Verified OCI Image'
 
       - task: AzureCLI@2
         displayName: 'Cleanup Old Images'
@@ -237,7 +289,6 @@ jobs:
           inlineScript: |
             echo "##[group]Image Cleanup"
 
-            # Tags that must never be auto-deleted, regardless of age/retain count.
             PROTECTED_TAGS="${{ parameters.protectedTags }}"
             PROTECTED_TAG_PATTERN='${{ parameters.protectedTagPattern }}'
             echo "Protected tags (never deleted): $PROTECTED_TAGS"
@@ -245,7 +296,6 @@ jobs:
 
             IFS=',' read -ra PTAGS <<< "$PROTECTED_TAGS"
 
-            # True if the tag is protected by exact name or by the environment tag pattern.
             is_protected_tag() {
               local candidate="$1" ptag
               for ptag in "${PTAGS[@]}"; do
@@ -257,7 +307,6 @@ jobs:
               return 1
             }
 
-            # Get list of tags sorted by creation date (newest first), along with their digests
             ALL_TAGS_SORTED=$(az acr repository show-tags \
               --name ${{ parameters.acrName }} \
               --repository ${{ parameters.appName }} \
@@ -266,9 +315,6 @@ jobs:
               --query "[].{name:name, digest:digest}" \
               -o tsv)
 
-            # Collect the manifest digests referenced by the protected tags.
-            # Any tag sharing one of these digests must also be preserved,
-            # otherwise removing it could remove the image an environment is running.
             PROTECTED_DIGESTS=""
             while IFS=$'\t' read -r tag digest; do
               [ -z "$tag" ] && continue
@@ -287,8 +333,6 @@ jobs:
                 IS_PROTECTED=true
               fi
 
-              # Also protect any tag that shares a digest with a protected tag,
-              # since deleting it would otherwise remove the shared manifest.
               if [ "$IS_PROTECTED" = false ] && [ -n "$digest" ] && echo "$PROTECTED_DIGESTS" | grep -qx "$digest"; then
                 IS_PROTECTED=true
               fi
@@ -304,9 +348,6 @@ jobs:
               echo "Deleting old image tags to retain only ${{ parameters.retainImageCount }} images..."
               for tag in $TAGS_TO_DELETE; do
                 echo "Untagging: $tag"
-                # Use untag rather than delete so we only remove this tag,
-                # not the underlying manifest (which may be referenced by
-                # other tags, e.g. a protected release alias).
                 az acr repository untag \
                   --name ${{ parameters.acrName }} \
                   --image ${{ parameters.appName }}:$tag || echo "Failed to untag $tag"
@@ -326,6 +367,7 @@ jobs:
             "buildDate": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
             "registry": "$(REGISTRY)",
             "language": "rust",
+            "format": "oci",
             "tags": [
               "latest",
               "$(Build.BuildId)-$(SHORT_SHA)",
@@ -358,3 +400,10 @@ jobs:
         inputs:
           pathToPublish: 'imageTag.txt'
           artifactName: 'imageTag'
+
+      - ${{ if eq(parameters.enableVulnerabilityScanning, true) }}:
+        - task: PublishBuildArtifacts@1
+          displayName: 'Publish OCI Verification Bundle'
+          inputs:
+            pathToPublish: '$(Agent.TempDirectory)/release-bundle'
+            artifactName: 'oci-verification'

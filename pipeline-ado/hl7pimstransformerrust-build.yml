@@ -21,6 +21,9 @@ trigger:
       - Cargo.lock
       - rust-toolchain.toml
       - deny.toml
+      - Containerfile
+      - .containerignore
+      - containers/**
       - docker/**
       - local/**
       - pipeline-ado/**
@@ -60,7 +63,7 @@ stages:
           jobName: 'BuildPushHl7PimsTransformer'
           displayName: 'Build and Push HL7 Pims Transformer'
           appName: 'pims-hl7transformer'
-          dockerfilePath: 'docker/Dockerfile'
+          dockerfilePath: 'Containerfile'
           buildContext: '.'
           buildArgs: 'BIN=hl7-pims-transformer'
           acrName: $(acrName)

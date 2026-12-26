@@ -9,7 +9,9 @@ description = "Workspace automation: schema dictionary generation and verificati
 
 [dependencies]
 anyhow.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 time.workspace = true
 hl7-2-from-xsd-into-json-dictionary.workspace = true
 hl7-2.workspace = true

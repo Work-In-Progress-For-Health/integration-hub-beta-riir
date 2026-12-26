@@ -86,7 +86,10 @@ impl TopicConfig {
             ),
             egress_topic_name: reader.optional_string("EGRESS_TOPIC_NAME"),
             egress_session_id: reader.optional_string("EGRESS_SESSION_ID"),
-            connection_string: reader.optional_secret("SERVICE_BUS_CONNECTION_STRING"),
+            connection_string: ihb_config::optional_secret(
+                &mut reader,
+                "SERVICE_BUS_CONNECTION_STRING",
+            ),
             namespace: reader.optional_string("SERVICE_BUS_NAMESPACE"),
             max_message_size: reader
                 .optional_positive_integer("MAX_MESSAGE_SIZE_BYTES")

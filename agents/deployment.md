@@ -6,17 +6,24 @@
 
 ## Images
 
-**One `Dockerfile`** for every service, parameterised by the binary:
+**One root `Containerfile`** for every service, parameterised by the binary:
 
 ```sh
-podman build --build-arg BIN=hl7-server -t ihb-rs/hl7-server:dev -f docker/Dockerfile .
+podman build --format oci --build-arg BIN=hl7-server -t ihb-rs/hl7-server:dev -f Containerfile .
 ./docker/build-all.sh                     # all of them
 ```
 
-Two-stage, distroless (`gcr.io/distroless/cc-debian12:nonroot`), UID 5678 to
-match the Python images so a mounted volume's ownership does not change on
-cutover. Each image also carries `health-probe`, because a distroless image
-has no shell for Compose's healthcheck to use.
+Three-stage, static `*-unknown-linux-musl` compiled with `cargo auditable build`
+onto **`FROM scratch`** (zero Docker Hub or Google dependencies; see
+[`../spec/containerization-with-podman/index.md`](../spec/containerization-with-podman/index.md)
+and [`../docs/container-supply-chain.md`](../docs/container-supply-chain.md)),
+UID/GID 5678 to match the Python images so a mounted volume's ownership does not
+change on cutover. Each image also carries static `health-probe`, because a
+`scratch` image has no shell for Compose's healthcheck to use.
+
+Run `cargo xtask verify-containers` for static checks, `cargo xtask container
+scan|package|verify-release|smoke|check-digests|rescan|test-independence` for
+live OCI verification, and `containers/verify-and-load.sh` on any target host.
 
 **Podman, not Docker** (§5.0), and `podman-compose`, not `podman compose`, which
 runs Docker's Compose if it finds one (§5.0.6). On macOS the Podman VM shares only `$HOME`,

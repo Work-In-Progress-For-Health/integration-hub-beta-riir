@@ -55,8 +55,9 @@ task):
 
 ```sh
 cargo xtask gate                  # tier 1: fmt-check, clippy,
-                                  # checked-arithmetic, test (nextest), doctest, doc,
-                                  # verify-dictionaries, verify-pipelines, deny;
+                                  # checked-arithmetic, test-pauses, test (nextest),
+                                  # doctest, doc, verify-dictionaries,
+                                  # verify-pipelines, verify-containers, deny;
                                   # the MSRV build too when Cargo.toml,
                                   # Cargo.lock or rust-toolchain.toml changed
 cargo xtask gate --keep-going     # report every failing step, not the first

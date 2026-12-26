@@ -40,7 +40,7 @@ expensive ones when it matters:
 | --- | --- | --- | --- | --- |
 | 0 | `fast` | `fmt-check` | nothing | seconds |
 | 0.5 | `smoke` | `fmt-check`, `check-arithmetic`, `check-pauses`, `clippy --all-targets --all-features -- -D warnings`, and `--lib` unit tests (`cargo nextest --profile smoke`, or `cargo test --lib` when `IHB_NEXTEST=0`) | a toolchain | seconds |
-| 1 | `gate` | §1's steps (the tests under `cargo nextest`, §2.4), `cargo xtask check-arithmetic` (`spec/17` §2.4a), `cargo xtask check-pauses` (`spec/17` §5.3.1), `cargo doc`, `verify-dictionaries`, `verify-pipelines`, `cargo deny`; MSRV `check` when `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml` changed since the merge base | a toolchain | minutes |
+| 1 | `gate` | §1's steps (the tests under `cargo nextest`, §2.4), `cargo xtask check-arithmetic` (`spec/17` §2.4a), `cargo xtask check-pauses` (`spec/17` §5.3.1), `cargo doc`, `verify-dictionaries`, `verify-pipelines`, `verify-containers`, `cargo deny`; MSRV `check` when `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml` changed since the merge base | a toolchain | minutes |
 | 2 | `stack` | the `emulator` and `sqlserver` feature tests (`17-testing-and-quality.md` §9.2) | Podman; `cargo xtask stack up` | ~5 min |
 | 3 | `flows` | each `ihb-e2e` flow, **one Compose profile at a time** | Podman | ~4 min per flow, cold |
 

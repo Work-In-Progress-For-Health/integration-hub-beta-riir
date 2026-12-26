@@ -77,7 +77,7 @@ stages:
             jobName: 'BuildPushHl7Server'
             displayName: 'Build and Push HL7 Server'
             appName: 'hl7server'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=hl7-server'
             acrName: $(acrName)
@@ -94,7 +94,7 @@ stages:
             jobName: 'BuildPushHl7Sender'
             displayName: 'Build and Push HL7 Sender'
             appName: 'hl7sender'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=hl7-sender'
             acrName: $(acrName)
@@ -111,7 +111,7 @@ stages:
             jobName: 'BuildPushHl7SubscriptionSender'
             displayName: 'Build and Push HL7 Subscription Sender'
             appName: 'hl7subsndr'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=hl7-subscription-sender'
             acrName: $(acrName)
@@ -128,7 +128,7 @@ stages:
             jobName: 'BuildPushHl7SoapServer'
             displayName: 'Build and Push HL7 SOAP Server'
             appName: 'hl7soapserver'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=hl7-soap-server'
             acrName: $(acrName)
@@ -145,7 +145,7 @@ stages:
             jobName: 'BuildPushHl7RestServer'
             displayName: 'Build and Push HL7 REST Server'
             appName: 'hl7restserver'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=hl7-rest-server'
             acrName: $(acrName)
@@ -162,7 +162,7 @@ stages:
             jobName: 'BuildPushRestServer'
             displayName: 'Build and Push REST Server'
             appName: 'restserver'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=rest-server'
             acrName: $(acrName)
@@ -179,7 +179,7 @@ stages:
             jobName: 'BuildPushHl7PhwTransformer'
             displayName: 'Build and Push HL7 Phw Transformer'
             appName: 'phw-hl7transformer'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=hl7-phw-transformer'
             acrName: $(acrName)
@@ -196,7 +196,7 @@ stages:
             jobName: 'BuildPushHl7ChemoTransformer'
             displayName: 'Build and Push HL7 Chemo Transformer'
             appName: 'chemo-hl7transformer'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=hl7-chemo-transformer'
             acrName: $(acrName)
@@ -213,7 +213,7 @@ stages:
             jobName: 'BuildPushHl7PimsTransformer'
             displayName: 'Build and Push HL7 Pims Transformer'
             appName: 'pims-hl7transformer'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=hl7-pims-transformer'
             acrName: $(acrName)
@@ -230,7 +230,7 @@ stages:
             jobName: 'BuildPushHl7MockReceiver'
             displayName: 'Build and Push HL7 Mock Receiver'
             appName: 'hl7mockreceiver'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=hl7-mock-receiver'
             acrName: $(acrName)
@@ -247,7 +247,7 @@ stages:
             jobName: 'BuildPushHl7TopicMockReceiver'
             displayName: 'Build and Push HL7 Topic Mock Receiver'
             appName: 'hl7topicmockreceiver'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=hl7-topic-mock-receiver'
             acrName: $(acrName)
@@ -264,7 +264,7 @@ stages:
             jobName: 'BuildPushHl7WdsTransformer'
             displayName: 'Build and Push HL7 WDS Transformer'
             appName: 'wds-hl7transformer'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=hl7-wds-transformer'
             acrName: $(acrName)
@@ -281,7 +281,7 @@ stages:
             jobName: 'BuildPushHl7LimsWrrsTransformer'
             displayName: 'Build and Push HL7 LIMS WRRS Transformer'
             appName: 'lims-wrrs-hl7transformer'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=hl7-lims-wrrs-transformer'
             acrName: $(acrName)
@@ -298,7 +298,7 @@ stages:
             jobName: 'BuildPushLimsTrrrMapper'
             displayName: 'Build and Push LIMS TRRR Mapper'
             appName: 'limstrrrmapper'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=lims-trrr-mapper'
             acrName: $(acrName)
@@ -315,7 +315,7 @@ stages:
             jobName: 'BuildPushDbSender'
             displayName: 'Build and Push Database Sender'
             appName: 'dbsender'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=db-sender'
             acrName: $(acrName)
@@ -332,7 +332,7 @@ stages:
             jobName: 'BuildPushDbSenderTrrr'
             displayName: 'Build and Push TRRR Database Sender'
             appName: 'dbsendertrrr'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=db-sender-trrr'
             acrName: $(acrName)
@@ -349,7 +349,7 @@ stages:
             jobName: 'BuildPushLookupService'
             displayName: 'Build and Push Lookup Service'
             appName: 'lookup-service'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=lookup-service'
             acrName: $(acrName)
@@ -366,7 +366,7 @@ stages:
             jobName: 'BuildPushRestSender'
             displayName: 'Build and Push REST Sender'
             appName: 'restsender'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=rest-sender'
             acrName: $(acrName)
@@ -383,7 +383,7 @@ stages:
             jobName: 'BuildPushHl7CoreReferenceTransformer'
             displayName: 'Build and Push HL7 Core Reference Transformer'
             appName: 'core-reference-hl7transformer'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=hl7-core-reference-transformer'
             acrName: $(acrName)
@@ -400,7 +400,7 @@ stages:
             jobName: 'BuildPushMessageStoreService'
             displayName: 'Build and Push Message Store Service'
             appName: 'message-store-service'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=message-store-service'
             acrName: $(acrName)
@@ -417,7 +417,7 @@ stages:
             jobName: 'BuildPushMessageReplayJob'
             displayName: 'Build and Push Message Replay Job'
             appName: 'message-replay-job'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=message-replay-job'
             acrName: $(acrName)
@@ -434,7 +434,7 @@ stages:
             jobName: 'BuildPushDashboard'
             displayName: 'Build and Push Dashboard'
             appName: 'dashboard'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=dashboard'
             acrName: $(acrName)
@@ -451,7 +451,7 @@ stages:
             jobName: 'BuildPushSoapSender'
             displayName: 'Build and Push SOAP Sender'
             appName: 'soapsender'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=soap-sender'
             acrName: $(acrName)
@@ -468,7 +468,7 @@ stages:
             jobName: 'BuildPushSoapSubscriptionSender'
             displayName: 'Build and Push SOAP Subscription Sender'
             appName: 'soapsubsndr'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=soap-subscription-sender'
             acrName: $(acrName)
@@ -485,7 +485,7 @@ stages:
             jobName: 'BuildPushHttpMockReceiver'
             displayName: 'Build and Push HTTP Mock Receiver'
             appName: 'httpmockreceiver'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=http-mock-receiver'
             acrName: $(acrName)
@@ -502,7 +502,7 @@ stages:
             jobName: 'BuildPushXmlFhirPromsTransformer'
             displayName: 'Build and Push XML FHIR PROMs Transformer'
             appName: 'proms-fhirtransformer'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=xml-fhir-proms-transformer'
             acrName: $(acrName)
@@ -519,7 +519,7 @@ stages:
             jobName: 'BuildPushBuswatch'
             displayName: 'Build and Push Bus Watch'
             appName: 'buswatch'
-            dockerfilePath: 'docker/Dockerfile'
+            dockerfilePath: 'Containerfile'
             buildContext: '.'
             buildArgs: 'BIN=buswatch'
             acrName: $(acrName)

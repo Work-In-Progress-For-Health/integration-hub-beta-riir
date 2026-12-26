@@ -21,6 +21,7 @@ cargo test  --workspace --doc
 cargo doc   --workspace --no-deps           # RUSTDOCFLAGS="-D warnings"
 cargo xtask verify-dictionaries
 cargo xtask verify-pipelines
+cargo xtask verify-containers               # containerization-with-podman
 cargo deny check                            # licences and advisories
 cargo +$(cargo xtask msrv) check --workspace --all-targets   # §1.4, when a
                                             # toolchain input changed

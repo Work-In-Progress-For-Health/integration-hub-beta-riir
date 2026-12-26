@@ -21,6 +21,9 @@ trigger:
       - Cargo.lock
       - rust-toolchain.toml
       - deny.toml
+      - Containerfile
+      - .containerignore
+      - containers/**
       - docker/**
       - local/**
       - pipeline-ado/**
@@ -60,7 +63,7 @@ stages:
           jobName: 'BuildPushHttpMockReceiver'
           displayName: 'Build and Push HTTP Mock Receiver'
           appName: 'httpmockreceiver'
-          dockerfilePath: 'docker/Dockerfile'
+          dockerfilePath: 'Containerfile'
           buildContext: '.'
           buildArgs: 'BIN=http-mock-receiver'
           acrName: $(acrName)

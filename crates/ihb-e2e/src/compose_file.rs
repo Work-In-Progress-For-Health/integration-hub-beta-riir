@@ -9,6 +9,26 @@
 pub struct Service {
     /// Its key, which is also its name on the compose network.
     pub name: String,
+    /// Its `image:` value, trimmed and unquoted.
+    pub image: String,
+    /// Its `user:` value, trimmed and unquoted.
+    pub user: String,
+    /// Whether `read_only: true` is set.
+    pub read_only: bool,
+    /// Its `cap_drop:` entries.
+    pub cap_drop: Vec<String>,
+    /// Its `security_opt:` entries.
+    pub security_opt: Vec<String>,
+    /// Its `tmpfs:` entries.
+    pub tmpfs: Vec<String>,
+    /// Its `ports:` entries.
+    pub ports: Vec<String>,
+    /// Its `cpus:` value, if set.
+    pub cpus: String,
+    /// Its `mem_limit:` value, if set.
+    pub mem_limit: String,
+    /// Its `pids_limit:` value, if set.
+    pub pids_limit: String,
     /// Its env files, relative to `local/`.
     pub env_files: Vec<String>,
     /// The profiles that start it. Empty means every profile does.
@@ -48,7 +68,24 @@ pub fn services(text: &str) -> Vec<Service> {
                     ..Service::default()
                 });
             }
-            4 => list = body.trim_end_matches(':'),
+            4 if in_services => {
+                list = body.split(':').next().unwrap_or_default().trim();
+                let Some(service) = found.last_mut() else {
+                    continue;
+                };
+                if let Some((key, raw_value)) = body.split_once(':') {
+                    let value = raw_value.trim().trim_matches('"');
+                    match key.trim() {
+                        "image" => service.image = value.to_string(),
+                        "user" => service.user = value.to_string(),
+                        "read_only" => service.read_only = value == "true",
+                        "cpus" => service.cpus = value.to_string(),
+                        "mem_limit" => service.mem_limit = value.to_string(),
+                        "pids_limit" => service.pids_limit = value.to_string(),
+                        _ => {}
+                    }
+                }
+            }
             6 if in_services => {
                 let Some(service) = found.last_mut() else {
                     continue;
@@ -67,6 +104,10 @@ pub fn services(text: &str) -> Vec<Service> {
                         .env_files
                         .push(item.trim_start_matches("./").to_string()),
                     "profiles" => service.profiles.push(item.to_string()),
+                    "cap_drop" => service.cap_drop.push(item.to_string()),
+                    "security_opt" => service.security_opt.push(item.to_string()),
+                    "tmpfs" => service.tmpfs.push(item.to_string()),
+                    "ports" => service.ports.push(item.to_string()),
                     _ => {}
                 }
             }

@@ -55,7 +55,7 @@ drifted from the manifest, which is how a newly added crate gets noticed.
 **`compose up` reuses an existing image.** A service whose image is already
 built (`ihb-rs/<bin>:dev`) is not rebuilt when its code changes, so a compose
 test can fail on a bug you have already fixed. Rebuild the one image
-(`podman build -f docker/Dockerfile --build-arg BIN=<bin> -t ihb-rs/<bin>:dev .`)
+(`podman build --format oci -f Containerfile --build-arg BIN=<bin> -t ihb-rs/<bin>:dev .`)
 or run `docker/build-all.sh`. It cost a 7-minute run when the `wpas-to-proms`
 test was added.
 

@@ -116,6 +116,16 @@ password in them, as was a `COSMOS_ENDPOINT` refused with
 `COSMOS_DISABLE_SSL_VERIFY`. Test:
 `a_refused_url_is_shown_only_when_it_can_have_no_secret`.
 
+§1.12 **Secret mounts (`<NAME>_FILE`).** Every secret variable read through
+`ihb_config::optional_secret` or `ihb_config::required_secret` ALSO accepts
+a mounted file path in `<NAME>_FILE` (for example `MSSQL_SA_PASSWORD_FILE`,
+`SERVICE_BUS_CONNECTION_STRING_FILE`, `COSMOS_KEY_FILE`), per
+`spec/containerization-with-podman/index.md` ("Limit privileges"). Trailing
+`\r` and `\n` are stripped. Setting both `<NAME>` and `<NAME>_FILE`, naming
+an unreadable path, or mounting a blank file is a startup failure naming the
+variable, path, and `io::ErrorKind` — never the secret value. Test:
+`a_secret_is_read_from_a_mounted_file_without_exposing_it`.
+
 ---
 
 ## §2 Common to every service

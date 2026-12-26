@@ -1,0 +1,87 @@
+# Container build, policy, scan, SBOM, provenance, and independence verification
+# (`spec/containerization-with-podman/index.md`).
+#
+# Uses rootless Podman, blocks Docker and Google hosts, checks scanner coverage
+# and fixable HIGH/CRITICAL vulnerabilities, signs a portable OCI bundle with
+# an ephemeral Ed25519 key (no Sigstore/Google OIDC required), and smoke-tests
+# the reloaded image with least-privilege runtime restrictions.
+
+name: containers
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - Containerfile
+      - .containerignore
+      - containers/**
+      - docker/**
+      - local/docker-compose*.yml
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/containers.yml
+  pull_request:
+    paths:
+      - Containerfile
+      - .containerignore
+      - containers/**
+      - docker/**
+      - local/docker-compose*.yml
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/containers.yml
+  schedule:
+    # Mondays 06:30 UTC — regular rescan even when code has not changed.
+    - cron: '30 6 * * 1'
+  workflow_dispatch:
+
+# spec/21 §4.4.
+permissions:
+  contents: read
+
+jobs:
+  containers:
+    name: Podman OCI verification (spec/containerization-with-podman)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Install Podman, jq, and Trivy (non-Google DB)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends podman jq wget gnupg lsb-release
+          wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | sudo tee /usr/share/keyrings/trivy.gpg > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb $(lsb_release -sc) main" | sudo tee /etc/apt/sources.list.d/trivy.list
+          sudo apt-get update
+          sudo apt-get install -y trivy
+          podman --version
+          trivy --version
+
+      - name: Block Docker and Google container hosts
+        run: |
+          set -euo pipefail
+          for host in docker.io index.docker.io registry-1.docker.io auth.docker.io gcr.io mirror.gcr.io eu.gcr.io us.gcr.io pkg.dev docker.pkg.dev; do
+            echo "127.0.0.1 ${host}" | sudo tee -a /etc/hosts >/dev/null
+          done
+
+      - name: Verify static container policy
+        run: cargo xtask verify-containers
+
+      - name: Run 4-step independence test and smoke check
+        env:
+          CONTAINERS_REGISTRIES_CONF: ${{ github.workspace }}/containers/registries-independent.conf
+        run: |
+          set -euo pipefail
+          trivy image --download-db-only --db-repository ghcr.io/aquasecurity/trivy-db:2
+          cargo xtask container test-independence --bin hl7-soap-server

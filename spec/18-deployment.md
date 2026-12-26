@@ -39,30 +39,28 @@ is read-only apart from `/tmp`.
 
 ## §2 Images
 
-§2.1 Two-stage build, built with `podman build`:
+§2.1 ~~Two-stage build, distroless (`gcr.io/distroless/cc-debian12:nonroot`) built from `docker/Dockerfile` and `docker.io/library/rust:1.100.1-bookworm`.~~ *Superseded by [`containerization-with-podman/index.md`](containerization-with-podman/index.md):* three-stage build in root **`Containerfile`**, built with `podman build --format oci`:
 
-```dockerfile
-FROM rust:1.100.1-bookworm AS build
-WORKDIR /src
-# Dependencies first, so a source change does not rebuild the world.
-COPY Cargo.toml Cargo.lock ./
-COPY crates/ crates/
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
-    cargo build --release --locked --bin <service> && \
-    cp target/release/<service> /usr/local/bin/<service>
+- **Stage 1 (`toolchain`)**: `public.ecr.aws/debian/debian:12-slim` pinned by SHA-256 digest (no Docker Hub, no Google), installing verified Debian build tools, linking Linux UAPI headers for musl, and installing SHA-256-verified standalone Rust matching `rust-toolchain.toml` from `static.rust-lang.org` plus `cargo-auditable v0.7.8`.
+- **Stage 2 (`build`)**: builds static `*-unknown-linux-musl` executables (`+crt-static`, `--locked`) via `cargo auditable build` so `.dep-v0` crate dependency metadata is embedded for scanners; verifies with `readelf` that neither `PT_INTERP` nor `DT_NEEDED` exists and that `.dep-v0` is present; assembles minimal `/rootfs` (`/etc/passwd`, `/etc/group`, `/usr/share/zoneinfo`, `/etc/ssl/certs`, `/tmp`).
+- **Stage 3 (runtime)**: `FROM scratch`, `USER 5678:5678`, `ENV HEALTH_CHECK_HOST=0.0.0.0`, `ENV HOST=0.0.0.0`, `ENV SSL_CERT_FILE=""`, exec-form `ENTRYPOINT ["/usr/local/bin/service"]`, no shell or package manager.
 
-FROM gcr.io/distroless/cc-debian12:nonroot
-COPY --from=build /usr/local/bin/<service> /usr/local/bin/<service>
-USER 5678:5678
-ENTRYPOINT ["/usr/local/bin/<service>"]
+```sh
+podman build --format oci -f Containerfile --build-arg BIN=<service> -t ihb-rs/<service>:dev .
 ```
+
+§2.1.1 **Policy & supply-chain verification.** `cargo xtask verify-containers` enforces `Containerfile`-only builds, SHA-256 pinning, version notes, blocked Docker/Google registries, secret exclusions in `.containerignore`, loopback-bound Compose ports, least-privilege Compose defaults (`user: 5678:5678`, `read_only: true`, `tmpfs /tmp`, `cap_drop: [ALL]`, `no-new-privileges`, `cpus`, `mem_limit`, `pids_limit`), valid vulnerability exceptions, and complete supply-chain inventory (`containers/supply-chain-inventory.json`).
+
+§2.1.2 **Scanning, SBOM, provenance & signing.** `cargo xtask container scan|package|verify-release|smoke|check-digests|rescan|test-independence` scans unpacked OCI layouts with Trivy against `ghcr.io/aquasecurity/trivy-db:2` (never `mirror.gcr.io`), enforces `rustbinary` package coverage (`>= 50`), blocks fixable HIGH/CRITICAL and KEV findings, generates CycloneDX SBOM + SLSA v1 build provenance, and signs/verifies with independent OpenSSH Ed25519 keys (`ssh-keygen -Y`, namespace `ihb-oci-release-v1`). Standalone host verification lives in `containers/verify-and-load.sh`.
+
+§2.1.3 **Self-hosted OCI registry.** `local/docker-compose.yml` provides `zot` (`--profile registry`, digest-pinned, read-only, loopback `127.0.0.1:5050:5000`) as a replaceable primary/local OCI registry. `containers/publish-release.sh` and `containers/restore-release.sh` verify and push portable OCI archives to any OCI 1.1 registry.
 
 §2.2 `--locked`. A build that would change `Cargo.lock` fails.
 
-§2.3 `distroless` is possible because §8.2 of
-[`17-testing-and-quality.md`](17-testing-and-quality.md) forbids `openssl`:
-there is no system TLS library to link against.
+§2.3 ~~`distroless`~~ **`FROM scratch`** is possible because §8.2 of
+[`17-testing-and-quality.md`](17-testing-and-quality.md) forbids `openssl`
+and the binary is statically linked against musl: there is no system TLS
+library or dynamic loader to ship.
 
 §2.4 One image per `[[bin]]`. An image name matches the Python service it
 replaces, so the Azure Container App, the ADO pipeline and the `.env` file
@@ -199,7 +197,7 @@ presets it to `/etc/ssl/certs/ca-certificates.crt`, which breaks §4.2 and
   and a handshake failure later in whichever service needed that CA
   first — precisely the outcome §4.3 exists to prevent.
 
-`docker/Dockerfile` therefore sets `ENV SSL_CERT_FILE=""`. Blank is absent
+`Containerfile` therefore sets `ENV SSL_CERT_FILE=""`. Blank is absent
 (§4.6), so the meaning is restored: unset means the compiled-in roots, and
 a set value is the operator's decision.
 
@@ -541,13 +539,13 @@ release also deploys to; they are protected here.
 §6.9 **An image is built, pushed and scanned with Podman**, and the agent needs no
 Docker. What the Python's template does with `docker buildx`, this does so:
 
-- *Agent:* Podman 4 or later, for the cache mounts in `docker/Dockerfile`. It is
+- *Agent:* Podman 4 or later, for the cache mounts in `Containerfile`. It is
   installed if absent, and an older one stops the build and says so.
 - *Login:* `az acr login` calls Docker, so the token is asked for with
   `--expose-token` and given to `podman login` through stdin, which is Microsoft's
   documented way without Docker. It lasts three hours.
-- *Image:* the same tags, and `--format docker`, so the registry and Container Apps
-  are given the manifest type they were given before.
+- *Image:* the same tags, and ~~`--format docker`~~ **`--format oci`** (superseded by
+  [`containerization-with-podman/index.md`](containerization-with-podman/index.md)).
 - *Push:* the build's own tags first and `latest` last, stopping at the first that
   fails, so no tag that others follow moves to an image that is not all there.
 - *Cache:* none in the registry. The Python's copies each requirement in before the
@@ -562,8 +560,10 @@ Tests: `an_image_is_built_once_and_pushed_under_each_tag`,
 §6.9.1 **The scan had never scanned anything.** It first looked for the tag with a
 query for `name` in a list of plain strings, which `az` refuses (`In function
 contains(), invalid type for value: None`), and `continueOnError` hid that. It now
-scans the image just built, from a file, and asks the registry nothing. The Python's
-template has the same query, so its images are not scanned either.
+scans the unpacked OCI archive of the image just built **before** pushing any tag,
+uses `ghcr.io/aquasecurity/trivy-db:2`, enforces `rustbinary` coverage (`>= 50`),
+fails the release on fixable `HIGH`/`CRITICAL` findings, and emits CycloneDX SBOM +
+SLSA provenance artifacts.
 
 ---
 

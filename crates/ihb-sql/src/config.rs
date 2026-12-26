@@ -143,7 +143,7 @@ impl SqlConfig {
         let database = reader.required_string("SQL_DATABASE");
 
         let username = reader.optional_string("SQL_USERNAME");
-        let password = reader.optional_secret("MSSQL_SA_PASSWORD");
+        let password = ihb_config::optional_secret(reader, "MSSQL_SA_PASSWORD");
 
         let auth = match (username, password) {
             (Some(username), Some(password)) => Auth::Password { username, password },

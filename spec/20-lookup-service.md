@@ -405,7 +405,7 @@ that divides it exactly (`7200` as `2 hours`, singular at 1).
 
 ## §10 Deployment
 
-§10.1 The image is the common `docker/Dockerfile` with `BIN=lookup-service`.
+§10.1 The image is the common root `Containerfile` with `BIN=lookup-service`.
 It carries no seed (§7.0); `LOOKUP_SEED_DIR`, when set, names a directory the
 container can read (local Compose bind-mounts `local/lookup-seed`, §7.5).
 

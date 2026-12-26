@@ -15,11 +15,12 @@ name: integration-hub-rust
 services:
   sb-emulator:
     container_name: "ihb-rs-sb-emulator"
-    image: mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
+    # version: 2.0.1
+    image: "mcr.microsoft.com/azure-messaging/servicebus-emulator:2.0.1@sha256:5a96d893b245031740f7d46e0fe5ff282d24b78c4b7d761dd57590f3f010a9b3"
     volumes:
       - "./ServiceBusEmulatorConfig.json:/ServiceBus_Emulator/ConfigFiles/Config.json:z"
     ports:
-      - "5672:5672"
+      - "127.0.0.1:5672:5672"
     restart: on-failure
     environment:
       SQL_SERVER: sqledge
@@ -39,11 +40,12 @@ services:
   # segfaults under emulation. See spec/18-deployment.md §5.3.
   sqledge:
     container_name: "ihb-rs-sqledge"
-    image: "mcr.microsoft.com/azure-sql-edge:latest"
+    # version: 1.0.7 (SQL Server 15.0.2000.1574)
+    image: "mcr.microsoft.com/azure-sql-edge@sha256:902628a8be89e35dfb7895ca31d602974c7bafde4d583a0d0873844feb1c42cf"
     restart: on-failure
     ports:
       # Published so `ihb-sql`'s tests can reach it from the host.
-      - "1433:1433"
+      - "127.0.0.1:1433:1433"
     environment:
       ACCEPT_EULA: "Y"
     env_file:
@@ -62,11 +64,12 @@ services:
 
   sqlserver:
     container_name: "ihb-rs-sqlserver"
-    image: mcr.microsoft.com/mssql/server:2022-latest
+    # version: 2022-CU18 (SQL Server 16.0.4335.5)
+    image: "mcr.microsoft.com/mssql/server@sha256:aa8b3d8c1fcfbc2613c30c9f47df4cdb83cca7d1af3793809be23d9268dc8aff"
     profiles: ["sql"]
     restart: on-failure
     ports:
-      - "1433:1433"
+      - "127.0.0.1:1433:1433"
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_PID: Express
@@ -93,7 +96,7 @@ services:
     image: "ihb-rs/message-store-service:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: message-store-service
     env_file:
@@ -109,6 +112,17 @@ services:
     depends_on:
       - sb-emulator
       - sqledge
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -119,7 +133,7 @@ services:
     image: "ihb-rs/message-replay-job:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: message-replay-job
     env_file:
@@ -137,6 +151,17 @@ services:
       - sqledge
     profiles:
       - replay
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -147,13 +172,13 @@ services:
     image: "ihb-rs/hl7-server:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-server
     env_file:
       - ./phw-hl7-server.env
     ports:
-      - "2575:2575"
+      - "127.0.0.1:2575:2575"
     restart: on-failure
     healthcheck:
       test: ["CMD", "/usr/local/bin/health-probe", "9000"]
@@ -165,6 +190,17 @@ services:
       - sb-emulator
     profiles:
       - phw-to-mpi
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -178,13 +214,13 @@ services:
     image: "ihb-rs/rest-server:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: rest-server
     env_file:
       - ./rest-server-lims.env
     ports:
-      - "8082:8080"
+      - "127.0.0.1:8082:8080"
     restart: on-failure
     healthcheck:
       test: ["CMD", "/usr/local/bin/health-probe", "9000"]
@@ -201,6 +237,17 @@ services:
       - lims-to-trrr-update
       - lims-to-trrr-merge
       - lims-to-trrr-mllp
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -214,13 +261,13 @@ services:
     image: "ihb-rs/hl7-server:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-server
     env_file:
       - ./pms-hl7-server.env
     ports:
-      - "2585:2585"
+      - "127.0.0.1:2585:2585"
     restart: on-failure
     healthcheck:
       test: ["CMD", "/usr/local/bin/health-probe", "9000"]
@@ -235,6 +282,17 @@ services:
       - cav-pms-to-wcrs
       - cav-pms-to-wrrs
       - cav-pms-to-trrr
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -245,7 +303,7 @@ services:
     image: "ihb-rs/hl7-phw-transformer:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-phw-transformer
     env_file:
@@ -261,6 +319,17 @@ services:
       - sb-emulator
     profiles:
       - phw-to-mpi
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -271,7 +340,7 @@ services:
     image: "ihb-rs/hl7-sender:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-sender
     env_file:
@@ -288,6 +357,17 @@ services:
     profiles:
       - phw-to-mpi
       - chemo-to-mpi
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -304,7 +384,7 @@ services:
     image: "ihb-rs/hl7-sender:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-sender
     env_file:
@@ -320,6 +400,17 @@ services:
       - sb-emulator
     profiles:
       - paris-to-mpi
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -332,7 +423,7 @@ services:
     image: "ihb-rs/hl7-sender:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-sender
     env_file:
@@ -348,6 +439,17 @@ services:
       - sb-emulator
     profiles:
       - pms-to-mpi
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -360,7 +462,7 @@ services:
     image: "ihb-rs/hl7-sender:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-sender
     env_file:
@@ -376,6 +478,17 @@ services:
       - sb-emulator
     profiles:
       - pims-to-mpi
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -386,7 +499,7 @@ services:
     image: "ihb-rs/hl7-sender:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-sender
     env_file:
@@ -402,6 +515,17 @@ services:
       - sb-emulator
     profiles:
       - mosaiq-to-mpi
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -415,7 +539,7 @@ services:
     image: "ihb-rs/hl7-sender:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-sender
     env_file:
@@ -431,6 +555,17 @@ services:
       - sb-emulator
     profiles:
       - risp-to-mpi
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -444,7 +579,7 @@ services:
     image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: db-sender
     env_file:
@@ -462,6 +597,17 @@ services:
       - sqledge
     profiles:
       - risp-to-wrrs
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -474,7 +620,7 @@ services:
     image: "ihb-rs/rest-server:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: rest-server
     env_file:
@@ -492,6 +638,17 @@ services:
       - sb-emulator
     profiles:
       - wpas-to-proms
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -504,7 +661,7 @@ services:
     image: "ihb-rs/xml-fhir-proms-transformer:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: xml-fhir-proms-transformer
     env_file:
@@ -520,6 +677,17 @@ services:
       - sb-emulator
     profiles:
       - wpas-to-proms
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -533,7 +701,7 @@ services:
     image: "ihb-rs/rest-sender:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: rest-sender
     env_file:
@@ -555,6 +723,17 @@ services:
         condition: service_started
     profiles:
       - wpas-to-proms
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -567,7 +746,7 @@ services:
     image: "ihb-rs/http-mock-receiver:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: http-mock-receiver
     env_file:
@@ -587,6 +766,17 @@ services:
       - sb-emulator
     profiles:
       - wpas-to-proms
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -601,7 +791,7 @@ services:
     image: "ihb-rs/hl7-server:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-server
     env_file:
@@ -614,7 +804,7 @@ services:
       EGRESS_TOPIC_NAME: "local-inthub-wds-hl7-output"
       EGRESS_SESSION_ID: "wds"
     ports:
-      - "2582:2582"
+      - "127.0.0.1:2582:2582"
     healthcheck:
       test: ["CMD", "/usr/local/bin/health-probe", "9000"]
       interval: 10s
@@ -627,6 +817,17 @@ services:
         condition: service_started
     profiles:
       - wds-to-cdr
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -637,7 +838,7 @@ services:
     image: "ihb-rs/hl7-core-reference-transformer:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-core-reference-transformer
     env_file:
@@ -656,6 +857,17 @@ services:
         condition: service_healthy
     profiles:
       - wds-to-cdr
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -666,7 +878,7 @@ services:
     image: "ihb-rs/rest-sender:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: rest-sender
     env_file:
@@ -685,6 +897,17 @@ services:
         condition: service_started
     profiles:
       - wds-to-cdr
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -695,7 +918,7 @@ services:
     image: "ihb-rs/http-mock-receiver:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: http-mock-receiver
     env_file:
@@ -714,6 +937,17 @@ services:
         condition: service_started
     profiles:
       - wds-to-cdr
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -727,7 +961,7 @@ services:
     image: "ihb-rs/hl7-sender:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-sender
     env_file:
@@ -743,6 +977,17 @@ services:
       - sb-emulator
     profiles:
       - lims-to-mpi
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -758,7 +1003,7 @@ services:
     image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: db-sender
     env_file:
@@ -776,6 +1021,17 @@ services:
       - sqledge
     profiles:
       - lims-to-wrrs
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -789,7 +1045,7 @@ services:
     image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: db-sender
     env_file:
@@ -807,6 +1063,17 @@ services:
       - sqledge
     profiles:
       - cav-pms-to-wcrs
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -819,7 +1086,7 @@ services:
     image: "ihb-rs/db-sender:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: db-sender
     env_file:
@@ -837,6 +1104,17 @@ services:
       - sqledge
     profiles:
       - cav-pms-to-wrrs
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -851,7 +1129,7 @@ services:
     image: "ihb-rs/lims-trrr-mapper:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: lims-trrr-mapper
     env_file:
@@ -867,6 +1145,17 @@ services:
       - sb-emulator
     profiles:
       - cav-pms-to-trrr
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -877,7 +1166,7 @@ services:
     image: "ihb-rs/db-sender-trrr:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: db-sender-trrr
     env_file:
@@ -895,6 +1184,17 @@ services:
       - sqledge
     profiles:
       - cav-pms-to-trrr
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -920,7 +1220,7 @@ services:
     image: "ihb-rs/lims-trrr-mapper:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: lims-trrr-mapper
     env_file:
@@ -937,6 +1237,17 @@ services:
     profiles:
       - lims-to-trrr
       - lims-to-trrr-update
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -959,6 +1270,17 @@ services:
     profiles:
       - lims-to-trrr
       - lims-to-trrr-merge
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -971,7 +1293,7 @@ services:
     image: "ihb-rs/db-sender-trrr:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: db-sender-trrr
     env_file:
@@ -991,6 +1313,17 @@ services:
       - lims-to-trrr
       - lims-to-trrr-update
       - lims-to-trrr-merge
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1001,7 +1334,7 @@ services:
     image: "ihb-rs/db-sender-trrr:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: db-sender-trrr
     env_file:
@@ -1020,6 +1353,17 @@ services:
     profiles:
       - lims-to-trrr-update
       - lims-to-trrr-merge
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1030,7 +1374,7 @@ services:
     image: "ihb-rs/db-sender-trrr:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: db-sender-trrr
     env_file:
@@ -1049,6 +1393,17 @@ services:
     profiles:
       - lims-to-trrr-update
       - lims-to-trrr-merge
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1059,7 +1414,7 @@ services:
     image: "ihb-rs/db-sender-trrr:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: db-sender-trrr
     env_file:
@@ -1078,6 +1433,17 @@ services:
     profiles:
       - lims-to-trrr-update
       - lims-to-trrr-merge
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1088,7 +1454,7 @@ services:
     image: "ihb-rs/db-sender-trrr:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: db-sender-trrr
     env_file:
@@ -1107,6 +1473,17 @@ services:
     profiles:
       - lims-to-trrr-update
       - lims-to-trrr-merge
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1117,7 +1494,7 @@ services:
     image: "ihb-rs/db-sender-trrr:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: db-sender-trrr
     env_file:
@@ -1136,6 +1513,17 @@ services:
     profiles:
       - lims-to-trrr-update
       - lims-to-trrr-merge
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1148,7 +1536,7 @@ services:
     image: "ihb-rs/hl7-sender:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-sender
     env_file:
@@ -1164,6 +1552,17 @@ services:
       - sb-emulator
     profiles:
       - lims-to-trrr-mllp
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1176,13 +1575,13 @@ services:
     image: "ihb-rs/hl7-mock-receiver:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-mock-receiver
     env_file:
       - ./mpi-hl7-mock-receiver.env
     ports:
-      - "2576:2576"
+      - "127.0.0.1:2576:2576"
     restart: on-failure
     healthcheck:
       test: ["CMD", "/usr/local/bin/health-probe", "9000"]
@@ -1194,6 +1593,17 @@ services:
       - sb-emulator
     profiles:
       - queue-mock-receiver
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1208,7 +1618,7 @@ services:
     image: "ihb-rs/hl7-topic-mock-receiver:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-topic-mock-receiver
     env_file:
@@ -1233,6 +1643,17 @@ services:
       - lims-to-mpi
       - lims-to-trrr-mllp
       - mpi-to-topic
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1243,13 +1664,13 @@ services:
     image: "ihb-rs/hl7-server:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-server
     env_file:
       - ./cav-paris-hl7-server.env
     ports:
-      - "2577:2577"
+      - "127.0.0.1:2577:2577"
     restart: on-failure
     healthcheck:
       test: ["CMD", "/usr/local/bin/health-probe", "9000"]
@@ -1261,6 +1682,17 @@ services:
       - sb-emulator
     profiles:
       - paris-to-mpi
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1271,13 +1703,13 @@ services:
     image: "ihb-rs/hl7-server:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-server
     env_file:
       - ./mosaiq-hl7-server.env
     ports:
-      - "2583:2583"
+      - "127.0.0.1:2583:2583"
     restart: on-failure
     healthcheck:
       test: ["CMD", "/usr/local/bin/health-probe", "9000"]
@@ -1289,6 +1721,17 @@ services:
       - sb-emulator
     profiles:
       - mosaiq-to-mpi
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1299,13 +1742,13 @@ services:
     image: "ihb-rs/hl7-server:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-server
     env_file:
       - ./chemo-hl7-server.env
     ports:
-      - "2578:2578"
+      - "127.0.0.1:2578:2578"
     restart: on-failure
     healthcheck:
       test: ["CMD", "/usr/local/bin/health-probe", "9000"]
@@ -1317,6 +1760,17 @@ services:
       - sb-emulator
     profiles:
       - chemo-to-mpi
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1327,7 +1781,7 @@ services:
     image: "ihb-rs/hl7-chemo-transformer:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-chemo-transformer
     env_file:
@@ -1343,6 +1797,17 @@ services:
       - sb-emulator
     profiles:
       - chemo-to-mpi
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1353,13 +1818,13 @@ services:
     image: "ihb-rs/hl7-server:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-server
     env_file:
       - ./pims-hl7-server.env
     ports:
-      - "2579:2579"
+      - "127.0.0.1:2579:2579"
     restart: on-failure
     healthcheck:
       test: ["CMD", "/usr/local/bin/health-probe", "9000"]
@@ -1371,6 +1836,17 @@ services:
       - sb-emulator
     profiles:
       - pims-to-mpi
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1381,7 +1857,7 @@ services:
     image: "ihb-rs/hl7-pims-transformer:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-pims-transformer
     env_file:
@@ -1400,6 +1876,17 @@ services:
         condition: service_healthy
     profiles:
       - pims-to-mpi
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1410,13 +1897,13 @@ services:
     image: "ihb-rs/hl7-server:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-server
     env_file:
       - ./mpi-hl7-server.env
     ports:
-      - "2580:2580"
+      - "127.0.0.1:2580:2580"
     restart: on-failure
     healthcheck:
       test: ["CMD", "/usr/local/bin/health-probe", "9000"]
@@ -1428,6 +1915,17 @@ services:
       - sb-emulator
     profiles:
       - mpi-to-topic
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1438,13 +1936,13 @@ services:
     image: "ihb-rs/hl7-subscription-sender:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: hl7-subscription-sender
     env_file:
       - ./mpi-hl7-chemo-sender.env
     ports:
-      - "2581:2581"
+      - "127.0.0.1:2581:2581"
     restart: on-failure
     healthcheck:
       test: ["CMD", "/usr/local/bin/health-probe", "9000"]
@@ -1456,6 +1954,17 @@ services:
       - sb-emulator
     profiles:
       - mpi-to-topic
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1466,7 +1975,7 @@ services:
     image: "ihb-rs/buswatch:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: buswatch
     env_file:
@@ -1506,6 +2015,17 @@ services:
       - pims-to-mpi
       - mosaiq-to-mpi
       - mpi-to-topic
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1516,10 +2036,11 @@ services:
   # this container is up.
   cosmos-emulator:
     container_name: "ihb-rs-cosmos-emulator"
-    image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:latest
+    # version: 2.x-linux (2026-12)
+    image: "mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator@sha256:9a4f69121f20c1d6502db84625c71ebb441ab61b01880a7b2d3d8031c6dac429"
     ports:
-      - "8081:8081"
-      - "10250-10255:10250-10255"
+      - "127.0.0.1:8081:8081"
+      - "127.0.0.1:10250-10255:10250-10255"
     environment:
       AZURE_COSMOS_EMULATOR_PARTITION_COUNT: "3"
       AZURE_COSMOS_EMULATOR_ENABLE_DATA_PERSISTENCE: "true"
@@ -1545,7 +2066,7 @@ services:
     image: "ihb-rs/dashboard:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: dashboard
     environment:
@@ -1557,7 +2078,7 @@ services:
       COSMOS_ENDPOINT: "https://cosmos-emulator:8081"
       COSMOS_DISABLE_SSL_VERIFY: "true"
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     restart: on-failure
     healthcheck:
       # The dashboard serves HTTP, so §2.2's `/healthz` is the better
@@ -1570,6 +2091,17 @@ services:
       start_period: 5s
     profiles:
       - dashboard
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
@@ -1585,7 +2117,7 @@ services:
     image: "ihb-rs/lookup-service:${IHB_TAG:-dev}"
     build:
       context: ..
-      dockerfile: docker/Dockerfile
+      dockerfile: Containerfile
       args:
         BIN: lookup-service
     env_file:
@@ -1612,11 +2144,49 @@ services:
       - lookup
       - pims-to-mpi
       - wds-to-cdr
+    user: "5678:5678"
+    read_only: true
+    tmpfs:
+      - "/tmp:rw,noexec,nosuid,size=64m"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
     networks:
       integration-hub:
         aliases:
           - "lookup-service"
 
+
+  # Replaceable self-hosted OCI registry (spec/containerization-with-podman/index.md).
+  zot:
+    container_name: "ihb-rs-zot"
+    # version: v2.1.2
+    image: "ghcr.io/project-zot/zot:v2.1.2@sha256:2930f0823199dfb34564dc19ab6c938a4aee9fadc71d9e0e038bacd8c439e63b"
+    ports:
+      - "127.0.0.1:5050:5000"
+    volumes:
+      - "../containers/zot-config.json:/etc/zot/config.json:ro"
+      - "zot-data:/var/lib/registry"
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
+    cpus: 1.0
+    mem_limit: "256m"
+    pids_limit: 128
+    restart: on-failure
+    profiles:
+      - registry
+    networks:
+      integration-hub:
+        aliases:
+          - "zot"
 
 networks:
   integration-hub:
@@ -1624,3 +2194,4 @@ networks:
 
 volumes:
   cosmos-data:
+  zot-data:

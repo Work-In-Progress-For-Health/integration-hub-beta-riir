@@ -1,0 +1,148 @@
+# Local patch of `azure_core 0.25.0` to drop its default `reqwest` (`native-tls`
+# -> `openssl-sys`) feature on Linux targets.
+#
+# `azservicebus 0.25.1` depends on `azure_core = "0.25"` without
+# `default-features = false`, even though neither `azservicebus` nor this
+# workspace uses `azure_core`'s HTTP client. Setting `default = []` here keeps
+# the Linux musl build graph free of `openssl` and `openssl-sys`, enforcing
+# `spec/17-testing-and-quality.md` §8.2.
+
+[package]
+edition = "2021"
+rust-version = "1.81"
+name = "azure_core"
+version = "0.25.0"
+authors = ["Microsoft"]
+build = "build.rs"
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Rust wrappers around Microsoft Azure REST APIs - Core crate (patched: default = [] to omit unused reqwest/native-tls/openssl-sys)"
+homepage = "https://github.com/azure/azure-sdk-for-rust"
+documentation = "https://docs.rs/azure_core"
+readme = "README.md"
+keywords = [
+    "sdk",
+    "azure",
+    "rest",
+    "iot",
+    "cloud",
+]
+categories = ["api-bindings"]
+license = "MIT"
+repository = "https://github.com/azure/azure-sdk-for-rust"
+
+[package.metadata.docs.rs]
+features = [
+    "debug",
+    "hmac_openssl",
+    "hmac_rust",
+    "reqwest",
+    "reqwest_deflate",
+    "reqwest_gzip",
+    "reqwest_rustls",
+    "tokio",
+    "xml",
+]
+
+[features]
+azurite_workaround = []
+debug = ["typespec_client_core/debug"]
+default = []
+hmac_openssl = ["dep:openssl"]
+hmac_rust = [
+    "dep:sha2",
+    "dep:hmac",
+]
+reqwest = ["typespec_client_core/reqwest"]
+reqwest_deflate = ["typespec_client_core/reqwest_deflate"]
+reqwest_gzip = ["typespec_client_core/reqwest_gzip"]
+reqwest_rustls = ["typespec_client_core/reqwest_rustls"]
+test = ["typespec_client_core/test"]
+tokio = [
+    "dep:tokio",
+    "tokio/process",
+    "typespec_client_core/tokio",
+]
+xml = ["typespec_client_core/xml"]
+
+[lib]
+name = "azure_core"
+path = "src/lib.rs"
+
+[dependencies.async-lock]
+version = "3.0"
+
+[dependencies.async-trait]
+version = "0.1"
+
+[dependencies.bytes]
+version = "1.0"
+
+[dependencies.futures]
+version = "0.3"
+
+[dependencies.hmac]
+version = "0.12"
+optional = true
+
+[dependencies.openssl]
+version = "0.10.72"
+optional = true
+
+[dependencies.pin-project]
+version = "1.0"
+
+[dependencies.serde]
+version = "1.0"
+features = ["derive"]
+
+[dependencies.serde_json]
+version = "1.0"
+
+[dependencies.sha2]
+version = "0.10"
+optional = true
+
+[dependencies.tokio]
+version = "1.0"
+features = [
+    "macros",
+    "time",
+]
+optional = true
+default-features = false
+
+[dependencies.tracing]
+version = "0.1.40"
+
+[dependencies.typespec]
+version = "0.5.0"
+features = [
+    "http",
+    "json",
+]
+default-features = false
+
+[dependencies.typespec_client_core]
+version = "0.4.0"
+features = [
+    "derive",
+    "http",
+    "json",
+]
+default-features = false
+
+[build-dependencies.rustc_version]
+version = "0.4"
+
+[lints.clippy]
+large_futures = "deny"
+uninlined_format_args = "allow"
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+priority = 0
+check-cfg = ["cfg(docsrs)"]

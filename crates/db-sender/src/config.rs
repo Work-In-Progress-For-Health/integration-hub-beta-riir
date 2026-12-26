@@ -259,11 +259,11 @@ impl AppConfig {
 
         // The Python falls back to MSSQL_SA_PASSWORD, with user `sa`, so the
         // local SQL image's own variable works unchanged.
-        let sa_password = reader.optional_secret("MSSQL_SA_PASSWORD");
+        let sa_password = ihb_config::optional_secret(&mut reader, "MSSQL_SA_PASSWORD");
         let username = reader
             .optional_string("DB_USERNAME")
             .or_else(|| sa_password.as_ref().map(|_| "sa".to_string()));
-        let password = reader.optional_secret("DB_PASSWORD").or(sa_password);
+        let password = ihb_config::optional_secret(&mut reader, "DB_PASSWORD").or(sa_password);
         let auth = match (username, password) {
             (Some(username), Some(password)) => DbAuth::Password { username, password },
             (None, None) => {
@@ -316,7 +316,10 @@ impl AppConfig {
         let priority: u32 = reader.integer_or("DEFAULT_IS_PRIORITY", 0);
 
         let config = Self {
-            connection_string: reader.optional_secret("SERVICE_BUS_CONNECTION_STRING"),
+            connection_string: ihb_config::optional_secret(
+                &mut reader,
+                "SERVICE_BUS_CONNECTION_STRING",
+            ),
             namespace: reader.optional_string("SERVICE_BUS_NAMESPACE"),
             ingress_topic,
             ingress_subscription,

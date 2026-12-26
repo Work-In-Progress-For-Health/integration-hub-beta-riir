@@ -52,6 +52,7 @@ members = [
   "crates/ihb-e2e",
   "crates/integration-hub-tester",
 ]
+exclude = ["patches/azure_core"]
 
 [workspace.package]
 version = "0.2.2"
@@ -364,3 +365,10 @@ panic = "abort"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# `azservicebus 0.25.1` depends on `azure_core = "0.25"` without
+# `default-features = false`, pulling `reqwest/native-tls` -> `openssl-sys`
+# into Linux builds even though nothing here uses `azure_core`'s HTTP client.
+# Patching `default = []` enforces `spec/17-testing-and-quality.md` §8.2.
+[patch.crates-io]
+azure_core = { path = "patches/azure_core" }

@@ -80,7 +80,8 @@ cargo xtask gate                        # tier 1: fmt-check, clippy,
                                         # checked-arithmetic, test-pauses,
                                         # test (nextest), doctest, doc,
                                         # verify-dictionaries, verify-pipelines,
-                                        # deny, and MSRV when toolchain files changed
+                                        # verify-containers, deny, and MSRV when
+                                        # toolchain files changed
 cargo xtask gate --keep-going           # report every failing step
 cargo xtask gate --tier fast            # tier 0: fmt-check only
 cargo xtask gate --tier smoke           # tier 0.5: static checks, clippy, --lib tests
@@ -124,6 +125,8 @@ cargo xtask check-pauses          # test-pause check (spec/17 §5.3.1)
 cargo xtask build-dictionaries    # regenerate the HL7 schema dictionaries
 cargo xtask verify-dictionaries   # fail if the committed ones drifted
 cargo xtask verify-pipelines      # ADO build definitions vs the workspace
+cargo xtask verify-containers     # Podman/OCI policy, pins, least privilege
+cargo xtask container <cmd>       # build|scan|package|verify-release|smoke|check-digests|rescan|test-independence
 cargo xtask msrv                  # print the declared MSRV
 cargo xtask gate                  # run the gate (see tiers above)
 cargo xtask install-hooks         # configure .githooks/ as core.hooksPath

@@ -104,7 +104,7 @@ impl Identity {
             egress_session_id,
             message_store_queue: store.queue,
             message_store_unused_queue: store.unused_queue,
-            connection_string: reader.optional_secret("SERVICE_BUS_CONNECTION_STRING"),
+            connection_string: ihb_config::optional_secret(reader, "SERVICE_BUS_CONNECTION_STRING"),
             namespace: reader.optional_string("SERVICE_BUS_NAMESPACE"),
             redaction_enabled: reader.lenient_bool_or("HL7_LOG_REDACTION_ENABLED", true),
         }

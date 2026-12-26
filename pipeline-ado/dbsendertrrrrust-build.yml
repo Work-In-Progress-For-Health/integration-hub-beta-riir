@@ -21,6 +21,9 @@ trigger:
       - Cargo.lock
       - rust-toolchain.toml
       - deny.toml
+      - Containerfile
+      - .containerignore
+      - containers/**
       - docker/**
       - local/**
       - pipeline-ado/**
@@ -60,7 +63,7 @@ stages:
           jobName: 'BuildPushDbSenderTrrr'
           displayName: 'Build and Push TRRR Database Sender'
           appName: 'dbsendertrrr'
-          dockerfilePath: 'docker/Dockerfile'
+          dockerfilePath: 'Containerfile'
           buildContext: '.'
           buildArgs: 'BIN=db-sender-trrr'
           acrName: $(acrName)

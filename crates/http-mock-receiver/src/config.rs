@@ -58,7 +58,10 @@ impl Config {
             listen,
             egress_queue_name: reader.optional_string("EGRESS_QUEUE_NAME"),
             egress_session_id: reader.optional_string("EGRESS_SESSION_ID"),
-            connection_string: reader.optional_secret("SERVICE_BUS_CONNECTION_STRING"),
+            connection_string: ihb_config::optional_secret(
+                &mut reader,
+                "SERVICE_BUS_CONNECTION_STRING",
+            ),
             namespace: reader.optional_string("SERVICE_BUS_NAMESPACE"),
         };
 

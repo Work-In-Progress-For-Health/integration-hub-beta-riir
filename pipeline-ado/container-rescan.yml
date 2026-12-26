@@ -1,0 +1,41 @@
+# Scheduled container digest check and rescan
+# (`spec/containerization-with-podman/index.md` "Verify and publish").
+# Twin of `.github/workflows/containers.yml`'s weekly schedule.
+
+trigger: none
+pr: none
+
+schedules:
+  - cron: '30 6 * * 1'
+    displayName: 'Weekly, Monday 06:30 UTC'
+    branches:
+      include:
+        - main
+    always: true
+
+variables:
+  POOL_NAME_NON_PROD: 'UKS-DHCW-IH-DEV-ADOManagedPool'
+
+jobs:
+  - job: ContainerRescan
+    displayName: 'Container policy, digest proposals, and rescan'
+    timeoutInMinutes: 30
+    pool:
+      name: $(POOL_NAME_NON_PROD)
+    steps:
+      - checkout: self
+        fetchDepth: 1
+
+      - script: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal
+          echo "##vso[task.prependpath]$HOME/.cargo/bin"
+        displayName: 'Install Rust Toolchain'
+
+      - script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo xtask verify-containers
+          cargo xtask container check-digests
+        displayName: 'Verify container policy and check upstream digests'

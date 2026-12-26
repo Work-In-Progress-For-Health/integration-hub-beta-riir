@@ -404,19 +404,19 @@ az() {
     }
 
     /// Run the template's build step against a stand-in for `podman`, which
-    /// says what it was asked to do and fails to push the tag `refused`.
-    fn build_step(release_tag: &str, refused: &str) -> (bool, Vec<String>) {
+    /// says what it was asked to do.
+    fn build_step(release_tag: &str) -> (bool, Vec<String>) {
         let path = crate::workspace_root()
             .unwrap()
             .join("pipeline-ado/templates/docker-build-push-template.yml");
         let template = std::fs::read_to_string(path).unwrap();
         let step = template
-            .split("displayName: 'Build and Push Image'")
+            .split("displayName: 'Build OCI Image'")
             .next()
             .and_then(|before| before.rsplit("- script: |").next())
             .unwrap()
             .replace("${{ parameters.releaseTag }}", release_tag)
-            .replace("${{ parameters.dockerfilePath }}", "docker/Dockerfile")
+            .replace("${{ parameters.dockerfilePath }}", "Containerfile")
             .replace("${{ parameters.buildArgs }}", "BIN=hl7-server")
             .replace("${{ parameters.buildContext }}", ".")
             .replace("$(REGISTRY)", "acr.azurecr.io")
@@ -425,7 +425,38 @@ az() {
             .replace("$(SHORT_SHA)", "abcd1234")
             .replace("$(FULL_SEMANTIC_VERSION)", "v0.1.0.77")
             .replace("$(Build.SourceVersion)", "abcd1234ef")
-            .replace("$(Build.Repository.Uri)", "https://example.org/a b")
+            .replace("$(Build.Repository.Uri)", "https://example.org/a b");
+        let script = format!("podman() {{ printf 'CALL'; printf '|%s' \"$@\"; echo; }}\n{step}");
+        let output = std::process::Command::new("bash")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        let calls = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("CALL|"))
+            .map(ToOwned::to_owned)
+            .collect();
+        (output.status.success(), calls)
+    }
+
+    /// Run the template's push step against a stand-in for `podman`.
+    fn push_step(release_tag: &str, refused: &str) -> (bool, Vec<String>) {
+        let path = crate::workspace_root()
+            .unwrap()
+            .join("pipeline-ado/templates/docker-build-push-template.yml");
+        let template = std::fs::read_to_string(path).unwrap();
+        let step = template
+            .split("displayName: 'Push Verified OCI Image'")
+            .next()
+            .and_then(|before| before.rsplit("- script: |").next())
+            .unwrap()
+            .replace("${{ parameters.releaseTag }}", release_tag)
+            .replace("$(REGISTRY)", "acr.azurecr.io")
+            .replace("$(IMAGE_NAME)", "hl7server")
+            .replace("$(Build.BuildId)", "77")
+            .replace("$(SHORT_SHA)", "abcd1234")
+            .replace("$(FULL_SEMANTIC_VERSION)", "v0.1.0.77")
             .replace("$(Agent.TempDirectory)", "/agent/tmp");
         let script = format!(
             "podman() {{ printf 'CALL'; printf '|%s' \"$@\"; echo; \
@@ -446,36 +477,59 @@ az() {
 
     #[test]
     fn an_image_is_built_once_and_pushed_under_each_tag() {
-        // `spec/18-deployment.md` §6.9.
-        let (succeeded, calls) = build_step("prd", "none");
-        assert!(succeeded);
-        let (build, pushes) = calls.split_first().unwrap();
-        assert!(build.starts_with("build|--format|docker|"), "{build}");
-        assert!(build.ends_with("|--file|docker/Dockerfile|--build-arg|BIN=hl7-server|."));
-        // A label with a space in it is one argument.
-        assert!(build.contains("|org.opencontainers.image.source=https://example.org/a b|"));
+        // `spec/18-deployment.md` §6.9 and `spec/containerization-with-podman/index.md`.
+        let (build_ok, build_calls) = build_step("prd");
+        assert!(build_ok);
+        assert_eq!(build_calls.len(), 1);
+        let cmd = &build_calls[0];
+        assert!(cmd.starts_with("build|--format|oci|"), "{cmd}");
+        assert!(cmd.ends_with("|--file|Containerfile|--build-arg|BIN=hl7-server|."));
+        assert!(cmd.contains("|org.opencontainers.image.source=https://example.org/a b|"));
+
+        let (push_ok, push_calls) = push_step("prd", "none");
+        assert!(push_ok);
         let tags = ["77-abcd1234", "v0.1.0.77", "prd", "latest"];
         let expected: Vec<_> = tags
             .iter()
             .map(|tag| {
-                assert!(build.contains(&format!("|--tag|acr.azurecr.io/hl7server:{tag}|")));
+                assert!(cmd.contains(&format!("|--tag|acr.azurecr.io/hl7server:{tag}|")));
                 format!(
-                    "push|--authfile|/agent/tmp/registry-auth.json|acr.azurecr.io/hl7server:{tag}"
+                    "push|--format|oci|--authfile|/agent/tmp/registry-auth.json|acr.azurecr.io/hl7server:{tag}"
                 )
             })
             .collect();
-        assert_eq!(pushes, expected);
+        assert_eq!(push_calls, expected);
 
         assert_eq!(
-            build_step("", "none").1.len(),
-            4,
+            push_step("", "none").1.len(),
+            3,
             "no release tag, no push of one"
         );
     }
 
     #[test]
+    fn an_image_is_scanned_before_any_tag_is_pushed() {
+        // `spec/containerization-with-podman/index.md` ("Verify and publish").
+        let path = crate::workspace_root()
+            .unwrap()
+            .join("pipeline-ado/templates/docker-build-push-template.yml");
+        let template = std::fs::read_to_string(path).unwrap();
+        let scan_pos = template
+            .find("displayName: 'Scan OCI Image and Emit SBOM + Provenance'")
+            .expect("scan step exists");
+        let push_pos = template
+            .find("displayName: 'Push Verified OCI Image'")
+            .expect("push step exists");
+        assert!(scan_pos < push_pos, "scan must gate push");
+        let scan_block = &template[..push_pos];
+        assert!(scan_block.contains("--exit-code 1"));
+        assert!(scan_block.contains("cyclonedx"));
+        assert!(scan_block.contains("ghcr.io/aquasecurity/trivy-db:2"));
+    }
+
+    #[test]
     fn a_push_that_fails_moves_no_tag_after_it() {
-        let (succeeded, calls) = build_step("prd", "v0.1.0.77");
+        let (succeeded, calls) = push_step("prd", "v0.1.0.77");
         assert!(!succeeded, "the step fails, so no `imageTag` is published");
         assert!(
             !calls

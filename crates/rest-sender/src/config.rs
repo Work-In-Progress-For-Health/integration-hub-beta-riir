@@ -253,7 +253,10 @@ impl AppConfig {
         );
 
         let config = Self {
-            connection_string: reader.optional_secret("SERVICE_BUS_CONNECTION_STRING"),
+            connection_string: ihb_config::optional_secret(
+                &mut reader,
+                "SERVICE_BUS_CONNECTION_STRING",
+            ),
             namespace: reader.optional_string("SERVICE_BUS_NAMESPACE"),
             ingress,
             max_batch_size: reader
@@ -294,7 +297,7 @@ fn read_auth(reader: &mut Reader) -> AuthConfig {
     match mode.as_str() {
         "api_key" => {
             let name = either(reader, "REST_API_KEY", "FHIR_API_KEY");
-            AuthConfig::ApiKey(reader.required_secret(name))
+            AuthConfig::ApiKey(ihb_config::required_secret(reader, name))
         }
         "oauth2" => {
             let id = either(reader, "REST_OAUTH_CLIENT_ID", "FHIR_OAUTH_CLIENT_ID");
@@ -307,12 +310,12 @@ fn read_auth(reader: &mut Reader) -> AuthConfig {
             AuthConfig::OAuth2 {
                 token_url: reader.required_string(token_url),
                 client_id: reader.required_string(id),
-                client_secret: reader.required_secret(secret),
+                client_secret: ihb_config::required_secret(reader, secret),
                 scope: reader.required_string(scope),
             }
         }
         "oauth2_jwt_bearer" => {
-            let private_key = reader.required_secret("REST_OAUTH_PRIVATE_KEY");
+            let private_key = ihb_config::required_secret(reader, "REST_OAUTH_PRIVATE_KEY");
             // Found now rather than at the first message.
             if !private_key.expose().is_empty()
                 && let Err(wanted) = Signer::from_pem(&private_key)

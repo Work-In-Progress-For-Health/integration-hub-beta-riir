@@ -202,7 +202,7 @@ impl Config {
         let port = reader.integer_or("PORT", DEFAULT_PORT);
         let listen = ihb_config::socket_address(reader, "HOST", "0.0.0.0", port);
         let cosmos_endpoint = reader.optional_string("COSMOS_ENDPOINT");
-        let cosmos_key = reader.optional_secret("COSMOS_KEY");
+        let cosmos_key = ihb_config::optional_secret(reader, "COSMOS_KEY");
         let cosmos_disable_ssl_verify = reader.lenient_bool_or("COSMOS_DISABLE_SSL_VERIFY", false);
         let cosmos_database = reader.string_or("COSMOS_DATABASE", "integration-hub");
         let rows_container = reader.string_or("LOOKUP_ROWS_CONTAINER", "lookup-rows");

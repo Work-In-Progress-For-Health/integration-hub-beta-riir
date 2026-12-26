@@ -178,7 +178,7 @@ impl Config {
             cache_ttl,
             cache_max_entries,
             api_key: if names == Names::OrReferenceData {
-                reader.optional_secret("REFERENCE_DATA_API_KEY")
+                ihb_config::optional_secret(reader, "REFERENCE_DATA_API_KEY")
             } else {
                 None
             },

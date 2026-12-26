@@ -52,6 +52,8 @@ pub(super) struct Impact {
     pub(super) verify_dictionaries: bool,
     /// Whether `cargo xtask verify-pipelines` should run.
     pub(super) verify_pipelines: bool,
+    /// Whether `cargo xtask verify-containers` should run.
+    pub(super) verify_containers: bool,
     /// Non-empty changed paths inspected.
     pub(super) changed_files: Vec<String>,
 }
@@ -347,6 +349,7 @@ pub(super) fn classify_paths(changed: &[String], graph: &WorkspaceGraph) -> Impa
     let mut force_workspace = false;
     let mut verify_dictionaries = false;
     let mut verify_pipelines = false;
+    let mut verify_containers = false;
 
     for raw in changed {
         let path = normalize_path(raw);
@@ -360,6 +363,7 @@ pub(super) fn classify_paths(changed: &[String], graph: &WorkspaceGraph) -> Impa
                 force_workspace = true;
                 verify_dictionaries = true;
                 verify_pipelines = true;
+                verify_containers = true;
             } else {
                 direct_pkgs.insert(pkg.name.clone());
                 if pkg.name == "ihb-validation" {
@@ -376,21 +380,29 @@ pub(super) fn classify_paths(changed: &[String], graph: &WorkspaceGraph) -> Impa
             force_workspace = true;
             verify_dictionaries = true;
             verify_pipelines = true;
+            verify_containers = true;
             continue;
         }
 
-        // `docker/`: a test in `xtask` holds the build image to the pinned
-        // toolchain (`spec/18` §2.5.1).
+        // `Containerfile`, `.containerignore`, `containers/`, `docker/`: a test
+        // in `xtask` holds the build image to the pinned toolchain (`spec/18`
+        // §2.5.1) and checks container policy (`spec/containerization-with-podman/index.md`).
         if path == ".github/workflows/gate.yml"
+            || path == ".github/workflows/containers.yml"
             || path.starts_with(".githooks/")
+            || path == "Containerfile"
+            || path == ".containerignore"
+            || path.starts_with("containers/")
             || path.starts_with("docker/")
         {
             direct_pkgs.insert("xtask".to_string());
+            verify_containers = true;
             continue;
         }
 
         if path.starts_with("pipeline-ado/") {
             verify_pipelines = true;
+            verify_containers = true;
             continue;
         }
 
@@ -399,6 +411,9 @@ pub(super) fn classify_paths(changed: &[String], graph: &WorkspaceGraph) -> Impa
         }
 
         if path.starts_with("local/") {
+            if path.starts_with("local/docker-compose") {
+                verify_containers = true;
+            }
             direct_pkgs.extend(local_readers(&path).iter().map(ToString::to_string));
             continue;
         }
@@ -407,6 +422,7 @@ pub(super) fn classify_paths(changed: &[String], graph: &WorkspaceGraph) -> Impa
         force_workspace = true;
         verify_dictionaries = true;
         verify_pipelines = true;
+        verify_containers = true;
     }
 
     let rust_scope = if force_workspace {
@@ -421,6 +437,7 @@ pub(super) fn classify_paths(changed: &[String], graph: &WorkspaceGraph) -> Impa
         rust_scope,
         verify_dictionaries,
         verify_pipelines,
+        verify_containers,
         changed_files: normalized_paths,
     }
 }

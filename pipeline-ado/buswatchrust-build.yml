@@ -17,6 +17,9 @@ trigger:
       - Cargo.lock
       - rust-toolchain.toml
       - deny.toml
+      - Containerfile
+      - .containerignore
+      - containers/**
       - docker/**
       - local/**
       - pipeline-ado/**
@@ -56,7 +59,7 @@ stages:
           jobName: 'BuildPushBuswatch'
           displayName: 'Build and Push Bus Watch'
           appName: 'buswatch'
-          dockerfilePath: 'docker/Dockerfile'
+          dockerfilePath: 'Containerfile'
           buildContext: '.'
           buildArgs: 'BIN=buswatch'
           acrName: $(acrName)

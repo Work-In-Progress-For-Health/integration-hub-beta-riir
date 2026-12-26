@@ -21,6 +21,9 @@ trigger:
       - Cargo.lock
       - rust-toolchain.toml
       - deny.toml
+      - Containerfile
+      - .containerignore
+      - containers/**
       - docker/**
       - local/**
       - pipeline-ado/**
@@ -60,7 +63,7 @@ stages:
           jobName: 'BuildPushLookupService'
           displayName: 'Build and Push Lookup Service'
           appName: 'lookup-service'
-          dockerfilePath: 'docker/Dockerfile'
+          dockerfilePath: 'Containerfile'
           buildContext: '.'
           buildArgs: 'BIN=lookup-service'
           acrName: $(acrName)

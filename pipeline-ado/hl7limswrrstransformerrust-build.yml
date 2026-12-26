@@ -21,6 +21,9 @@ trigger:
       - Cargo.lock
       - rust-toolchain.toml
       - deny.toml
+      - Containerfile
+      - .containerignore
+      - containers/**
       - docker/**
       - local/**
       - pipeline-ado/**
@@ -60,7 +63,7 @@ stages:
           jobName: 'BuildPushHl7LimsWrrsTransformer'
           displayName: 'Build and Push HL7 LIMS WRRS Transformer'
           appName: 'lims-wrrs-hl7transformer'
-          dockerfilePath: 'docker/Dockerfile'
+          dockerfilePath: 'Containerfile'
           buildContext: '.'
           buildArgs: 'BIN=hl7-lims-wrrs-transformer'
           acrName: $(acrName)

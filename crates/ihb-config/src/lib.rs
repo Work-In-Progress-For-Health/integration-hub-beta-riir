@@ -192,6 +192,100 @@ pub fn yes_or_no(reader: &mut Reader, name: &str, default: bool) -> bool {
     }
 }
 
+/// Read an optional secret from `name` or from the file named by `<name>_FILE`.
+///
+/// Implements the secret-mount requirement of
+/// `spec/containerization-with-podman/index.md` ("Limit privileges") and
+/// `spec/02-configuration.md` §1.12.
+///
+/// When both `name` and `<name>_FILE` are non-blank, a validation error is
+/// recorded on `reader` and `None` is returned rather than guessing which
+/// credential should win. When `<name>_FILE` is set, trailing `\r` and `\n`
+/// characters are stripped; a blank file or I/O failure records an error
+/// naming the variable, the path, and the [`std::io::ErrorKind`] — never any
+/// secret value.
+///
+/// # Examples
+///
+/// ```
+/// use ihb_config::{Reader, optional_secret};
+///
+/// let mut reader = Reader::from_pairs([("API_KEY", "inline-value")]);
+/// assert_eq!(
+///     optional_secret(&mut reader, "API_KEY").as_ref().map(ihb_config::Secret::expose),
+///     Some("inline-value")
+/// );
+/// assert!(reader.finish().is_ok());
+/// ```
+pub fn optional_secret(reader: &mut Reader, name: &str) -> Option<Secret> {
+    let inline = reader.optional_secret(name);
+    let file_var = format!("{name}_FILE");
+    let file_path = reader.optional_string(&file_var);
+
+    match (inline, file_path) {
+        (Some(_), Some(_)) => {
+            reader.invalid(
+                &file_var,
+                "unset when the inline variable is also set",
+                "(both set)",
+            );
+            None
+        }
+        (Some(secret), None) => Some(secret),
+        (None, Some(path)) => read_secret_file(reader, &file_var, &path),
+        (None, None) => None,
+    }
+}
+
+/// Read a required secret from `name` or from the file named by `<name>_FILE`.
+///
+/// Implements the secret-mount requirement of
+/// `spec/containerization-with-podman/index.md` ("Limit privileges") and
+/// `spec/02-configuration.md` §1.12.
+///
+/// When neither `name` nor `<name>_FILE` is set, this delegates to
+/// [`Reader::required_secret`] so existing missing-variable diagnostics stay
+/// unchanged. When `<name>_FILE` is set, the file is read without ever
+/// echoing its contents into an error message.
+///
+/// # Examples
+///
+/// ```
+/// use ihb_config::{Reader, required_secret};
+///
+/// let mut missing = Reader::from_pairs([] as [(&str, &str); 0]);
+/// let _ = required_secret(&mut missing, "API_KEY");
+/// assert!(missing.finish().is_err());
+/// ```
+pub fn required_secret(reader: &mut Reader, name: &str) -> Secret {
+    let file_var = format!("{name}_FILE");
+    if reader.optional_string(&file_var).is_none() {
+        return reader.required_secret(name);
+    }
+    optional_secret(reader, name).unwrap_or_else(|| Secret::new(""))
+}
+
+/// Read a secret from a mounted file path, recording only structural errors.
+fn read_secret_file(reader: &mut Reader, file_var: &str, path: &str) -> Option<Secret> {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) => {
+            reader.invalid(
+                file_var,
+                format!("a readable secret file ({})", error.kind()),
+                path,
+            );
+            return None;
+        }
+    };
+    let trimmed = contents.trim_end_matches(['\r', '\n']);
+    if present(Some(trimmed)).is_none() {
+        reader.invalid(file_var, "a file containing a non-blank secret", path);
+        return None;
+    }
+    Some(Secret::new(trimmed))
+}
+
 /// Record that the URL in the variable `name` is not `wanted`.
 ///
 /// The URL is shown only when nothing in it can be a secret. `https://user:password@host`
@@ -453,5 +547,61 @@ mod tests {
             let error = reader.finish().unwrap_err().to_string();
             assert!(error.contains("HOST"), "{host}: {error}");
         }
+    }
+
+    #[test]
+    fn a_secret_is_read_from_a_mounted_file_without_exposing_it() {
+        // spec/containerization-with-podman/index.md ("Limit privileges"),
+        // spec/02-configuration.md §1.12.
+        let dir = std::env::temp_dir().join(format!("ihb-secret-file-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let secret_path = dir.join("api-key");
+        let needle = "MOUNTED_SECRET_NEEDLE_9876";
+        std::fs::write(&secret_path, format!("{needle}\r\n")).unwrap();
+
+        let mut ok = Reader::from_pairs([("API_KEY_FILE", secret_path.to_str().unwrap())]);
+        let secret = optional_secret(&mut ok, "API_KEY").unwrap();
+        assert_eq!(secret.expose(), needle);
+        assert!(!format!("{secret:?}").contains(needle));
+        assert!(!format!("{secret}").contains(needle));
+        assert!(ok.finish().is_ok());
+
+        let mut req = Reader::from_pairs([("API_KEY_FILE", secret_path.to_str().unwrap())]);
+        assert_eq!(required_secret(&mut req, "API_KEY").expose(), needle);
+        assert!(req.finish().is_ok());
+
+        let mut both = Reader::from_pairs([
+            ("API_KEY", needle),
+            ("API_KEY_FILE", secret_path.to_str().unwrap()),
+        ]);
+        assert!(optional_secret(&mut both, "API_KEY").is_none());
+        let both_err = both.finish().unwrap_err().to_string();
+        assert!(both_err.contains("API_KEY_FILE"), "{both_err}");
+        assert!(!both_err.contains(needle), "{both_err}");
+
+        let blank_path = dir.join("blank");
+        std::fs::write(&blank_path, "   \n").unwrap();
+        let mut blank = Reader::from_pairs([("API_KEY_FILE", blank_path.to_str().unwrap())]);
+        assert!(optional_secret(&mut blank, "API_KEY").is_none());
+        let blank_err = blank.finish().unwrap_err().to_string();
+        assert!(blank_err.contains("API_KEY_FILE"), "{blank_err}");
+        assert!(
+            blank_err.contains(blank_path.to_str().unwrap()),
+            "{blank_err}"
+        );
+
+        let missing_path = dir.join("missing");
+        let mut missing = Reader::from_pairs([("API_KEY_FILE", missing_path.to_str().unwrap())]);
+        assert!(optional_secret(&mut missing, "API_KEY").is_none());
+        let missing_err = missing.finish().unwrap_err().to_string();
+        assert!(missing_err.contains("API_KEY_FILE"), "{missing_err}");
+        assert!(
+            missing_err.contains(missing_path.to_str().unwrap()),
+            "{missing_err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

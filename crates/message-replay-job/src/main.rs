@@ -103,7 +103,8 @@ fn config_from(mut reader: Reader) -> Result<Config, ihb_config::ConfigErrors> {
     let priority_queue_name = reader.required_string("PRIORITY_QUEUE_NAME");
     let batch_size = replay_batch_size(&mut reader);
 
-    let connection_string = reader.optional_secret("SERVICE_BUS_CONNECTION_STRING");
+    let connection_string =
+        ihb_config::optional_secret(&mut reader, "SERVICE_BUS_CONNECTION_STRING");
     let namespace = reader.optional_string("SERVICE_BUS_NAMESPACE");
     let resolved_endpoint = match Endpoint::from_config(
         connection_string.as_ref().map(ihb_config::Secret::expose),

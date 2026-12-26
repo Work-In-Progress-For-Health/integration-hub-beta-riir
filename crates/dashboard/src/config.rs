@@ -272,7 +272,7 @@ impl AlertEmail {
                     reader.integer_or("ACS_SECRET_CACHE_TTL", 3600),
                 ),
             });
-        let connection_string = reader.optional_secret("ACS_CONNECTION_STRING");
+        let connection_string = ihb_config::optional_secret(reader, "ACS_CONNECTION_STRING");
         let to = reader.string_or("ALERT_EMAIL_TO", "");
         let from = reader.string_or("ALERT_EMAIL_FROM", "");
 
@@ -475,7 +475,7 @@ impl Config {
 
         let tenant_id = reader.optional_string("AZURE_TENANT_ID");
         let client_id = reader.optional_string("AZURE_CLIENT_ID");
-        let client_secret = reader.optional_secret("AZURE_CLIENT_SECRET");
+        let client_secret = ihb_config::optional_secret(reader, "AZURE_CLIENT_SECRET");
 
         // §4.1 — "a service principal when configured, otherwise the
         // ambient credential". All three, or fall back: two of the three is
@@ -493,7 +493,7 @@ impl Config {
         };
 
         let endpoint = reader.optional_string("COSMOS_ENDPOINT");
-        let key = reader.optional_secret("COSMOS_KEY");
+        let key = ihb_config::optional_secret(reader, "COSMOS_KEY");
 
         // §5.6's three rows, in order.
         let cosmos = match (endpoint, key) {
@@ -576,7 +576,7 @@ impl Config {
             default_language: reader.string_or("DEFAULT_LANGUAGE", "en"),
             contact_retention_days: reader
                 .integer_or("CONTACT_RETENTION_DAYS", DEFAULT_CONTACT_RETENTION_DAYS),
-            session_key: reader.optional_secret("FLASK_SECRET_KEY"),
+            session_key: ihb_config::optional_secret(reader, "FLASK_SECRET_KEY"),
             // §1.3 — on by default, and the deviation from the Python is
             // that the Python has no setting because it never redacts.
             redact: reader.lenient_bool_or("DASHBOARD_REDACT_MESSAGES", true),

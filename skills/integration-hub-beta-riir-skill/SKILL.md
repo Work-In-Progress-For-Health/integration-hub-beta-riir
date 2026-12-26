@@ -50,7 +50,7 @@ Read `local/docker-compose.yml` for the current list.
 - **A cold three-hop flow takes about four minutes**: each hop waits out a
   receive window on an idle queue. Slow is not broken.
 - **`compose up` reuses a built image.** After changing code, rebuild:
-  `podman build -f docker/Dockerfile --build-arg BIN=<bin> -t ihb-rs/<bin>:dev .`
+  `podman build --format oci -f Containerfile --build-arg BIN=<bin> -t ihb-rs/<bin>:dev .`
 - On macOS the Podman VM shares only `$HOME`; bind mounts from `/tmp` fail.
 
 ## Send test messages

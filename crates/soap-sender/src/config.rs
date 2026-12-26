@@ -75,7 +75,7 @@ fn read_client(read_envelope_format: bool, mut reader: Reader) -> Result<SoapCli
     let timeout = reader
         .optional_positive_integer::<u64>("SOAP_TIMEOUT_SECONDS")
         .map_or(DEFAULT_SOAP_TIMEOUT, Duration::from_secs);
-    let api_key = reader.optional_secret("SOAP_API_KEY");
+    let api_key = ihb_config::optional_secret(&mut reader, "SOAP_API_KEY");
     // §4.6.1 — anything but `wis` is the default envelope; the subscription
     // variant does not read `SOAP_ENVELOPE_FORMAT`.
     let format = if read_envelope_format {
