@@ -10,7 +10,7 @@
 # Canonical official Ubuntu 24.04 LTS mirror on AWS Public ECR (no Docker Hub,
 # no Google registries).
 # version: Ubuntu 24.04 LTS (Noble Numbat)
-FROM public.ecr.aws/ubuntu/ubuntu:24.04@sha256:86e3eba23a12ea0a8ca5bb5bd5031eee819f29989902554c324cfc57bf2b3f5c
+FROM public.ecr.aws/ubuntu/ubuntu:26.10@sha256:3150614e493d712fd99487c0c55ea96106d6c09d35d407b18ae0ddc214e400ee
 
 ARG AGENT_VERSION=5.281.1
 ARG AGENT_ARCH=arm64
