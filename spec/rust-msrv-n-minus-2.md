@@ -98,3 +98,4 @@ reading release notes to find out.
 | --- | --- | --- | --- |
 | 2026-08-20 | 1.95 | 1.98 | `N - 3`, the rule as first written. |
 | 2026-11-17 | 1.98 | 1.100 | Policy changed to `N - 2` on the owner's instruction; the floor had also fallen to `N - 5` because nothing moved it when stable did. |
+| 2026-12-26 | 1.99 | 1.101 | Stable moved to 1.101 (`tasks.md` U6); `Containerfile` installs verified standalone Rust from `static.rust-lang.org` directly. |

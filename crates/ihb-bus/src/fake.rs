@@ -410,6 +410,119 @@ impl FakeBus {
     }
 }
 
+/// Opens receivers on one entity of a [`FakeBus`], for
+/// [`crate::worker::run`].
+///
+/// With it a service's test runs the loop its container runs, dispositions,
+/// waits and all, on a paused clock (`spec/03-message-bus.md` §7.1).
+///
+/// # Examples
+///
+/// ```
+/// use ihb_bus::fake::FakeBus;
+/// use ihb_bus::worker::Source;
+///
+/// assert_eq!(FakeBus::new().source("mpi-sender-ingress").entity(), "mpi-sender-ingress");
+/// ```
+#[derive(Debug, Clone)]
+pub struct FakeSource {
+    /// The bus this reads from.
+    bus: FakeBus,
+    /// The queue, or `topic/subscription`.
+    entity: String,
+}
+
+impl Source for FakeSource {
+    type Receiver = Self;
+
+    fn entity(&self) -> String {
+        self.entity.clone()
+    }
+
+    fn takes_any_session(&self) -> bool {
+        false
+    }
+
+    fn open(&self) -> impl Future<Output = Result<Self, BusError>> {
+        std::future::ready(Ok(self.clone()))
+    }
+
+    fn rebuild(&self) -> impl Future<Output = Result<(), BusError>> {
+        std::future::ready(Ok(()))
+    }
+}
+
+impl Receiver for FakeSource {
+    fn entity(&self) -> &str {
+        &self.entity
+    }
+
+    /// Waits out the session receive window when there is nothing, as the
+    /// broker does; a fake that answered at once would spin the loop.
+    async fn receive(&self, limit: u32) -> Result<Vec<Incoming>, BusError> {
+        let batch = self
+            .bus
+            .receive(&self.entity, usize::try_from(limit).unwrap_or(usize::MAX));
+        if batch.is_empty() {
+            // pause-ok: the broker's own receive window, on a paused clock.
+            tokio::time::sleep(crate::live::SESSION_RECEIVE_WAIT).await;
+        }
+        Ok(batch)
+    }
+
+    fn settle(
+        &self,
+        message: &Incoming,
+        settlement: &Settlement,
+    ) -> impl Future<Output = Result<(), BusError>> {
+        std::future::ready(match settlement {
+            Settlement::Complete => self.bus.settle(message, Outcome::Accepted),
+            Settlement::Abandon => self.bus.settle(message, Outcome::Deferred),
+            Settlement::DeadLetter { .. } => self.bus.dead_letter(message),
+        })
+    }
+
+    fn renewer(&self) -> Option<LockRenewer> {
+        None
+    }
+
+    fn close(self) -> impl Future<Output = Result<(), BusError>> {
+        std::future::ready(Ok(()))
+    }
+}
+
+/// A [`MessageSink`] onto one entity of a [`FakeBus`].
+///
+/// Made by [`FakeBus::sender`]. Cloning it, or making a second one for the
+/// same entity, shares the one bus — as two senders on the same queue do.
+#[derive(Debug, Clone)]
+pub struct FakeSender {
+    /// The bus this writes to.
+    bus: FakeBus,
+    /// The queue or topic.
+    entity: String,
+}
+
+impl MessageSink for FakeSender {
+    /// Put the message on the bus, honouring any armed failure.
+    ///
+    /// No retry, deliberately: [`FakeBus::fail_next_send`] arms **one**
+    /// failure, and a fake that retried would swallow it and quietly test
+    /// the opposite of what the test asked for.
+    ///
+    /// Written as a ready future rather than an `async fn` because there is
+    /// nothing here to await — the fake is a `Mutex` and a `Vec`. An `async`
+    /// body with no suspension point would be a future that only ever
+    /// completes on its first poll, which is what this says directly.
+    fn send(&self, message: Outgoing) -> impl Future<Output = Result<(), BusError>> + Send {
+        std::future::ready(self.bus.send(&self.entity, message))
+    }
+
+    fn entity(&self) -> &str {
+        &self.entity
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -613,118 +726,5 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.confirmed, 2);
         assert_eq!(bus.all_sent("q").len(), 2);
-    }
-}
-
-/// Opens receivers on one entity of a [`FakeBus`], for
-/// [`crate::worker::run`].
-///
-/// With it a service's test runs the loop its container runs, dispositions,
-/// waits and all, on a paused clock (`spec/03-message-bus.md` §7.1).
-///
-/// # Examples
-///
-/// ```
-/// use ihb_bus::fake::FakeBus;
-/// use ihb_bus::worker::Source;
-///
-/// assert_eq!(FakeBus::new().source("mpi-sender-ingress").entity(), "mpi-sender-ingress");
-/// ```
-#[derive(Debug, Clone)]
-pub struct FakeSource {
-    /// The bus this reads from.
-    bus: FakeBus,
-    /// The queue, or `topic/subscription`.
-    entity: String,
-}
-
-impl Source for FakeSource {
-    type Receiver = Self;
-
-    fn entity(&self) -> String {
-        self.entity.clone()
-    }
-
-    fn takes_any_session(&self) -> bool {
-        false
-    }
-
-    fn open(&self) -> impl Future<Output = Result<Self, BusError>> {
-        std::future::ready(Ok(self.clone()))
-    }
-
-    fn rebuild(&self) -> impl Future<Output = Result<(), BusError>> {
-        std::future::ready(Ok(()))
-    }
-}
-
-impl Receiver for FakeSource {
-    fn entity(&self) -> &str {
-        &self.entity
-    }
-
-    /// Waits out the session receive window when there is nothing, as the
-    /// broker does; a fake that answered at once would spin the loop.
-    async fn receive(&self, limit: u32) -> Result<Vec<Incoming>, BusError> {
-        let batch = self
-            .bus
-            .receive(&self.entity, usize::try_from(limit).unwrap_or(usize::MAX));
-        if batch.is_empty() {
-            // pause-ok: the broker's own receive window, on a paused clock.
-            tokio::time::sleep(crate::live::SESSION_RECEIVE_WAIT).await;
-        }
-        Ok(batch)
-    }
-
-    fn settle(
-        &self,
-        message: &Incoming,
-        settlement: &Settlement,
-    ) -> impl Future<Output = Result<(), BusError>> {
-        std::future::ready(match settlement {
-            Settlement::Complete => self.bus.settle(message, Outcome::Accepted),
-            Settlement::Abandon => self.bus.settle(message, Outcome::Deferred),
-            Settlement::DeadLetter { .. } => self.bus.dead_letter(message),
-        })
-    }
-
-    fn renewer(&self) -> Option<LockRenewer> {
-        None
-    }
-
-    fn close(self) -> impl Future<Output = Result<(), BusError>> {
-        std::future::ready(Ok(()))
-    }
-}
-
-/// A [`MessageSink`] onto one entity of a [`FakeBus`].
-///
-/// Made by [`FakeBus::sender`]. Cloning it, or making a second one for the
-/// same entity, shares the one bus — as two senders on the same queue do.
-#[derive(Debug, Clone)]
-pub struct FakeSender {
-    /// The bus this writes to.
-    bus: FakeBus,
-    /// The queue or topic.
-    entity: String,
-}
-
-impl MessageSink for FakeSender {
-    /// Put the message on the bus, honouring any armed failure.
-    ///
-    /// No retry, deliberately: [`FakeBus::fail_next_send`] arms **one**
-    /// failure, and a fake that retried would swallow it and quietly test
-    /// the opposite of what the test asked for.
-    ///
-    /// Written as a ready future rather than an `async fn` because there is
-    /// nothing here to await — the fake is a `Mutex` and a `Vec`. An `async`
-    /// body with no suspension point would be a future that only ever
-    /// completes on its first poll, which is what this says directly.
-    fn send(&self, message: Outgoing) -> impl Future<Output = Result<(), BusError>> + Send {
-        std::future::ready(self.bus.send(&self.entity, message))
-    }
-
-    fn entity(&self) -> &str {
-        &self.entity
     }
 }

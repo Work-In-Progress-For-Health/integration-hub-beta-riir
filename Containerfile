@@ -26,7 +26,7 @@ ARG TOOLCHAIN_IMAGE=toolchain
 # version: Debian 12 (bookworm-slim)
 FROM public.ecr.aws/debian/debian:12-slim@sha256:b2f0829bff1217e9f86a5b2c4104f09b1fdcd85290b07f0107bbb4685a28ff28 AS toolchain
 
-ARG RUST_VERSION=1.100.1
+ARG RUST_VERSION=1.101.0
 ARG CARGO_AUDITABLE_VERSION=0.7.8
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -68,16 +68,16 @@ RUN set -eux; \
     case "$arch" in \
       x86_64) \
         rust_triple="x86_64-unknown-linux-gnu"; \
-        rust_sha256="cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea"; \
+        rust_sha256="1ca5a637c974ee38f38baf6d2bc697d87dc9c221579982d00b44a179f67a8858"; \
         musl_triple="x86_64-unknown-linux-musl"; \
-        musl_sha256="077a34ee391534782ff4b33e7d47f9517f694b92ae7c60e2a8526cce043da8ad"; \
+        musl_sha256="51845309afbdfe1f5b4139f82c9843ad848ad3f909a54feb7ed5f5d28f60d368"; \
         auditable_sha256="6de0005fc0d414551da45d679bca258565d521ff8ee51c9da10ceed6b957a033"; \
         ;; \
       aarch64) \
         rust_triple="aarch64-unknown-linux-gnu"; \
-        rust_sha256="480fe52727ce7372f0b2597c24e462bb3f25d1dc534a05c3e003cf7254e69153"; \
+        rust_sha256="e220bb96590b2916669dc431dda267366907fdedfc5a9e6877cf47cb70e93d17"; \
         musl_triple="aarch64-unknown-linux-musl"; \
-        musl_sha256="af15016b12ee0e63c54c6142c4dd141a6cdbd98cba2ccecbc1e1ab22eadc7353"; \
+        musl_sha256="3202ef1435128e17bfea24abbd542467c1028b9769682b9868f0142b37c85b74"; \
         auditable_sha256="3a84e9242f1309e519e7eeb941e08c7857ca62ce663913c222a73481120461a5"; \
         ;; \
       *) \

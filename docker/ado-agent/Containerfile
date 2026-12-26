@@ -14,7 +14,7 @@ FROM public.ecr.aws/ubuntu/ubuntu:24.04@sha256:86e3eba23a12ea0a8ca5bb5bd5031eee8
 
 ARG AGENT_VERSION=5.281.1
 ARG AGENT_ARCH=arm64
-ARG RUST_VERSION=1.100.1
+ARG RUST_VERSION=1.101.0
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
@@ -58,11 +58,11 @@ RUN set -eux; \
     case "$arch" in \
       x86_64) \
         rust_triple="x86_64-unknown-linux-gnu"; \
-        rust_sha256="cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea"; \
+        rust_sha256="1ca5a637c974ee38f38baf6d2bc697d87dc9c221579982d00b44a179f67a8858"; \
         ;; \
       aarch64) \
         rust_triple="aarch64-unknown-linux-gnu"; \
-        rust_sha256="480fe52727ce7372f0b2597c24e462bb3f25d1dc534a05c3e003cf7254e69153"; \
+        rust_sha256="e220bb96590b2916669dc431dda267366907fdedfc5a9e6877cf47cb70e93d17"; \
         ;; \
       *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
     esac; \
