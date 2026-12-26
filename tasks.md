@@ -1460,10 +1460,17 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
 - [x] **U5 · Dependencies updated 2026-12-24**, with `cargo update`, here and in
       `fuzz`. The XML reader no longer quotes an element's name in an error, so
       `ihb-validation::convert` has two cases fewer. U1 and U3 still hold.
-- [ ] **U6 · Rust 1.101**, released 2026-12-22. Waits on the image
-      `rust:1.101.0-bookworm`, which did not exist on 2026-12-24: the images are built
-      by the compiler the gate runs (spec/18 §2.5.1). Move `rust-toolchain.toml`,
-      `docker/Dockerfile` and the MSRV, to 1.99, together.
+- [x] **U6 · Rust 1.101**, released 2026-12-22. **Done 2026-12-26:**
+      unblocked by moving `Containerfile` off Docker Hub to SHA-256-verified
+      standalone Rust tarballs from `static.rust-lang.org`. Updated
+      `rust-toolchain.toml` (`1.101.0`), `Cargo.toml` (`rust-version = "1.99"`),
+      `Containerfile`, `docker/ado-agent/Containerfile`,
+      `containers/supply-chain-inventory.json`, `docs/container-supply-chain.md`,
+      and `spec/rust-msrv-n-minus-2.md` §5. Moved `#[cfg(test)] mod tests` to the
+      bottom of `crates/ihb-bus/src/fake.rs` for Rust `1.101.0` Clippy's
+      `items_after_test_module`. Verified `make ci-minimum-supported-rust-version`
+      (`+1.99`, `+1.100`, `+1.101`), `fuzz` nightly check, full Tier 1 gate, and
+      the 4-step Podman independence test.
 - [ ] **W20a** Hub team: read each live container's settings and added certificates
       before its cutover (runbook §1.5).
 - [ ] **W19a** Hub team: pin each Python revision by digest before its cutover
@@ -1517,3 +1524,67 @@ accept-any-session sender could hold a drained session (spec/03 §5.1.5d).
       ([`spec/14`](spec/14-buswatch.md) §7.2.3). **Done 2026-12-24.**
 - [ ] **W11** Hub team or PHW: do live PHW control ids end with the patient's NHS
       number, as the test messages do? Not confirmed (spec/04 §2.13).
+
+## Independent Podman containerization & 0.2.3 release prep (2026-12-26)
+
+Implemented [`spec/containerization-with-podman/index.md`](spec/containerization-with-podman/index.md)
+across the workspace:
+
+- [x] **Rootless Podman, `Containerfile`, and `FROM scratch` static musl images**:
+      deleted `docker/Dockerfile`; added root `Containerfile` (3-stage:
+      SHA-256-pinned `public.ecr.aws/debian/debian:12-slim` + SHA-256-verified
+      standalone Rust `1.101.0` + `cargo-auditable v0.7.8`; scoped/locked Buildah
+      cache mounts; static musl build with `readelf` checks for no `PT_INTERP`,
+      no `DT_NEEDED`, and `.dep-v0` presence; `FROM scratch` runtime with
+      `USER 5678:5678`, minimal `/etc/passwd`, `/etc/group`, `zoneinfo`,
+      `/etc/ssl/certs`, `/tmp`, blank `SSL_CERT_FILE`, and exec-form
+      `ENTRYPOINT`). Updated `docker/ado-agent/Containerfile` and added
+      `containers/base/` (`mmdebstrap` recipe).
+- [x] **Zero `openssl` on Linux musl (`spec/17-testing-and-quality.md` §8.2)**:
+      patched `azure_core 0.25.0` locally in `patches/azure_core/` with
+      `default = []` (since `azservicebus 0.25.1` omits `default-features = false`
+      on `azure_core`), removing 27 unused transitive crates including `openssl`,
+      `openssl-sys`, `native-tls`, `hyper-tls`, `tokio-native-tls`, and `reqwest`.
+      Enforced statically in `cargo xtask verify-containers`.
+- [x] **Secret mounts, Compose hardening, supply-chain automation, and docs**:
+      added `ihb_config::{optional_secret, required_secret}` (`<NAME>_FILE`)
+      across 15 crates (`spec/02-configuration.md` §1.12); hardened
+      `.containerignore` and `local/docker-compose.yml` (digest pinning, loopback
+      ports, `read_only: true`, `tmpfs /tmp`, `cap_drop: [ALL]`,
+      `no-new-privileges`, CPU/memory/PID limits, self-hosted `zot` under
+      `--profile registry`); added `xtask/src/containers.rs` (`verify-containers`
+      and `container` subcommands), `containers/{verify-and-load,publish-release,restore-release}.sh`,
+      `containers/{supply-chain-inventory,vulnerability-exceptions}.json`,
+      `pipeline-ado/container-rescan.yml`, `.github/workflows/containers.yml`,
+      and `docs/container-supply-chain.md`.
+- [x] **Live verification**: passed the 4-step Podman independence test for
+      `dashboard` (`0.2.3`, Rust `1.101.0`): Docker/Google blocked online build +
+      Trivy scan (`os_packages=0, rust_packages=148, blocking=0, excepted=0, unfixed_high_critical=0`),
+      offline `cargo vendor --locked` rebuild (`--network=none --pull=never`),
+      CycloneDX SBOM (150 components) + SLSA provenance + OpenSSH Ed25519
+      signing/verification, CA+leaf ECDSA P-256 TLS + DNS + secret mount +
+      persistent volume smoke test, `SIGTERM` exit `0`, and `zot` push/pull
+      roundtrip. Also built, scanned (`rust_packages=200`, 0 blocking), and
+      MLLP-smoke-tested `hl7-mock-receiver` offline.
+- [x] **Cleanup, dependencies, and `0.2.3` bump**: pruned stale worktrees,
+      deleted merged local branches (`adopt-published-crates`,
+      `upstream-sync-2026-10`), removed untracked `fuzz/target/` (773 MB),
+      updated workspace and `fuzz` lockfiles (holding U1/U3 breaking majors),
+      confirmed 0 open Dependabot alerts / 0 open PRs / 0 git tags, and bumped
+      workspace version `0.2.2 -> 0.2.3` (all 42 crates remain `publish = false`;
+      no web pages, Homebrew, or Winget packages exist; cloud deploys run solely
+      via `pipeline-ado/` per `spec/21` §4.1).
+- [ ] **Remaining — Hub team**: run the new root `Containerfile` and
+      `pipeline-ado/container-rescan.yml` on `UKS-DHCW-IH-DEV-ADOManagedPool`
+      (alongside `W23a`).
+- [ ] **Remaining — Hub team**: provision offline/HSM release signing keys and
+      distribute the trusted `allowed_signers` file via Azure DevOps variable
+      groups before enabling signed-release verification gates in production
+      deploy jobs.
+- [ ] **Remaining — Hub team**: decide whether to stand up an in-estate `zot`
+      registry mirror alongside ACR for container image independence.
+- [ ] **Remaining — Maintainer**: update `cmd_check_digests` in
+      `xtask/src/containers.rs` to query the registry manifest list digest
+      directly (e.g. OCI `Accept: application/vnd.oci.image.index.v1+json` HTTP
+      `HEAD` `Docker-Content-Digest` or `skopeo`) instead of hashing
+      pretty-printed `podman manifest inspect` stdout.
