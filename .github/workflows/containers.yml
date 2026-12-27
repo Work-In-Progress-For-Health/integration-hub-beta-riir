@@ -43,6 +43,39 @@ permissions:
   contents: read
 
 jobs:
+  amd64:
+    name: SQL Server and ephemeral agent (amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the optional SQL profile (spec/18 §5.3.3)
+        run: |
+          set -euo pipefail
+          image=$(awk '$1 == "sqlserver:" {found=1} found && $1 == "image:" {gsub(/"/,"",$2); print $2; exit}' local/docker-compose.yml)
+          [[ $image =~ ^mcr\.microsoft\.com/mssql/server@sha256:[0-9a-f]{64}$ ]]
+          export MSSQL_SA_PASSWORD="Tmp-$(openssl rand -hex 16)!"
+          podman run -d --rm --name sqlserver -p 127.0.0.1:1433:1433 \
+            -e ACCEPT_EULA=Y -e MSSQL_PID=Express -e MSSQL_SA_PASSWORD "$image"
+          trap 'podman stop sqlserver' EXIT
+          until podman exec sqlserver sh -c 'SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -b -Q "SELECT 1"' >/dev/null 2>&1; do
+            if (( SECONDS > 180 )); then echo "SQL Server readiness check failed" >&2; exit 1; fi
+            sleep 2
+          done
+          cargo test --locked -p ihb-sql --features sqlserver --test against_sql_server
+      - name: Build and check the agent without registration (spec/21 §11)
+        run: |
+          set -euo pipefail
+          image=localhost/ihb-rs/ado-agent:ci
+          podman build --format oci --build-arg AGENT_ARCH=x64 -t "$image" docker/ado-agent
+          podman run --rm --network=none --entrypoint /bin/bash "$image" -ec \
+            'test "$(id -u)" = 10001 && ./bin/Agent.Listener --version && rustc --version && cargo --version'
+          status=0
+          podman run --rm --network=none "$image" || status=$?
+          test "$status" = 64
+
   containers:
     name: Podman OCI verification (spec/containerization-with-podman)
     runs-on: ubuntu-latest

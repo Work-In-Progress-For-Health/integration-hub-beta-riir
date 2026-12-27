@@ -1667,7 +1667,9 @@ key and same-host restore do not establish independent trust or portability.
   supplies the musl tools. Ubuntu 26.10 supplies `libicu78` for the
   ephemeral agent. GitHub reported zero open Dependabot security alerts.
 - [x] Correct the failed Dependabot job for `/local` by selecting
-  `docker-compose` for its Compose manifests.
+  `docker-compose` for its Compose manifests. The successful run opened
+  #3 and #4. Update the optional amd64 SQL profile to SQL Server 2025
+  and Zot to v2.1.24. Verify a loopback registry push and pull.
 - [x] Update WebAssembly bindings in both lockfiles and align the workspace
   and 27 Azure build defaults at `0.2.4`. All 42 workspace packages
   have `publish = false`. This repository has no Pages, Homebrew or

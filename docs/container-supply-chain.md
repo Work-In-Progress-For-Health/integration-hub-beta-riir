@@ -58,7 +58,7 @@ to authorized maintainers or release pipeline jobs (`pipeline-ado/`).
 | Advisory DB | `https://github.com/rustsec/advisory-db` | No | Mirror internally and pass `--db-path` to `cargo deny check advisories`. |
 | Signing | OpenSSH Ed25519 (`ssh-keygen -Y`, namespace `ihb-oci-release-v1`) | No | Offline or HSM-backed keys with separately distributed `allowed_signers`. |
 | OCI registry | Self-hosted `zot` (`--profile registry`) or ACR | No | Any OCI 1.1 registry (Harbor, Quay, ACR) or portable `.oci.tar` archives via `containers/publish-release.sh` / `containers/restore-release.sh`. |
-| Local test emulators | `mcr.microsoft.com` (Service Bus, SQL Edge, SQL Server 2022, Cosmos) | No | Mirror digests into `zot`; unit/integration suites use `FakeBus` without any emulator. |
+| Local test emulators | `mcr.microsoft.com` (Service Bus, SQL Edge, SQL Server 2025, Cosmos) | No | Mirror digests into `zot`; unit/integration suites use `FakeBus` without any emulator. |
 | Identity provider | None for build/test; Entra ID only in Azure runtime | No | Any OIDC token endpoint or secret-file mounts (`<NAME>_FILE`). |
 
 ---

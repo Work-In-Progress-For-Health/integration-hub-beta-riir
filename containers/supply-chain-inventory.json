@@ -50,9 +50,9 @@
     },
     {
       "category": "test-service-image",
-      "name": "Microsoft SQL Server 2022",
-      "reference": "mcr.microsoft.com/mssql/server@sha256:aa8b3d8c1fcfbc2613c30c9f47df4cdb83cca7d1af3793809be23d9268dc8aff",
-      "version": "2022-CU18 (SQL Server 16.0.4335.5)",
+      "name": "Microsoft SQL Server 2025",
+      "reference": "mcr.microsoft.com/mssql/server@sha256:8b39805405ae65bd6342cc9e848ee8fe33f7af819b85899654610c368ebfb901",
+      "version": "2025 (SQL Server 17.0.5075.4)",
       "requires_docker_or_google": false,
       "credentials_for_public_build": false,
       "replacement": "Local dev/test amd64 SQL Server backing store; mirror digest into self-hosted zot or point SQL_SERVER at an external TDS server."
@@ -69,8 +69,8 @@
     {
       "category": "oci-registry",
       "name": "zot OCI Registry (self-hosted)",
-      "reference": "ghcr.io/project-zot/zot:v2.1.2@sha256:2930f0823199dfb34564dc19ab6c938a4aee9fadc71d9e0e038bacd8c439e63b",
-      "version": "v2.1.2",
+      "reference": "ghcr.io/project-zot/zot:v2.1.24@sha256:d8e106547699efc16c0267d7ff29efd7b17d93ecfc8c3b4d76437c2a690d9030",
+      "version": "v2.1.24",
       "requires_docker_or_google": false,
       "credentials_for_public_build": false,
       "replacement": "Replace with any OCI 1.1 compliant registry (Harbor, Quay, Azure Container Registry) or offline OCI archive tarballs."

@@ -1582,7 +1582,7 @@ fn wait_for_health_probe(container: &str, port: u16, timeout: Duration) -> Resul
 }
 
 /// Pinned self-hosted `zot` OCI registry image used by smoke and independence checks.
-const ZOT_IMAGE: &str = "ghcr.io/project-zot/zot:v2.1.2@sha256:2930f0823199dfb34564dc19ab6c938a4aee9fadc71d9e0e038bacd8c439e63b";
+const ZOT_IMAGE: &str = "ghcr.io/project-zot/zot:v2.1.24@sha256:d8e106547699efc16c0267d7ff29efd7b17d93ecfc8c3b4d76437c2a690d9030";
 
 /// Remove containers, network, and volume created by our smoke test without `--depend`.
 fn cleanup_smoke_resources(containers: &[String], network: &str, volume: &str) {
@@ -2355,7 +2355,6 @@ fn cmd_test_independence(args: &[String]) -> Result<()> {
         // Self-hosted zot registry roundtrip on an ephemeral loopback port.
         let zot_ctr = format!("ihb-verify-{pid}-zot");
         let zot_port = free_loopback_port()?;
-        let zot_img = "ghcr.io/project-zot/zot:v2.1.2@sha256:2930f0823199dfb34564dc19ab6c938a4aee9fadc71d9e0e038bacd8c439e63b";
         let zot_start = Command::new("podman")
             .args([
                 "run",
@@ -2371,7 +2370,7 @@ fn cmd_test_independence(args: &[String]) -> Result<()> {
                 ),
                 "--tmpfs",
                 "/var/lib/registry:rw,size=256m",
-                zot_img,
+                ZOT_IMAGE,
             ])
             .output();
         if let Ok(out) = zot_start
