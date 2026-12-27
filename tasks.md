@@ -1660,3 +1660,35 @@ configuration and read access to the deployed image inventory. Configure
 `IHB_RELEASE_IMAGES` on both schedulers as described in
 [the supply-chain guide](docs/container-supply-chain.md). A local test
 key and same-host restore do not establish independent trust or portability.
+
+## Release handoff for 0.2.4 (2026-12-27)
+
+- [x] Merge Dependabot #1 and #2 and update builder inventory. Debian 13
+  supplies the musl tools. Ubuntu 26.10 supplies `libicu78` for the
+  ephemeral agent. GitHub reported zero open Dependabot security alerts.
+- [x] Update WebAssembly bindings in both lockfiles and align the workspace
+  and 27 Azure build defaults at `0.2.4`. All 42 workspace packages
+  have `publish = false`. This repository has no Pages, Homebrew or
+  WinGet publication target.
+- [ ] Recheck `cc`, `async-trait` and `proc-macro2` after the two-day
+  Cargo window. Keep the U1 Python golden checks and U3 AMQP compatibility
+  check for breaking updates. `crypto-common` 0.1.7 pins `generic-array`
+  to 0.14.7. Recheck when the parent dependency moves.
+- [ ] Repeat the complete Azure agent image build on a worker with
+  enough space. Local Podman storage filled during Rust installation.
+  On arm64, the pinned Ubuntu image with temporary mounts ran the
+  agent listener and Rust 1.101.0 as the agent user. The entrypoint
+  refused to register without configuration (exit 64).
+- [ ] **Hub release owner** Restore Azure authentication and select the
+  intended Azure DevOps organisation, project and target environment.
+  The local Azure session rejected the registry query. Obtain the
+  [deviation sign-offs](docs/deviation-sign-off.md) and follow the
+  [cutover runbook](docs/cutover-runbook.md) before switching any traffic.
+- [ ] **Hub platform team** Configure the release key, independently
+  distributed allowed signers, signer identity and both deployment
+  inventories. Confirm registry access and scanner prerequisites in
+  [the supply-chain guide](docs/container-supply-chain.md). Build and
+  sign the service images in Azure DevOps from the tagged source
+  (spec/21 §4.1), verify on a second host, then record the deployed
+  digests, readiness and rollback checks. The GitHub release contains
+  source only.
