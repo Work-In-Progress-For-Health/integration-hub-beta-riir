@@ -21,10 +21,10 @@ ARG TOOLCHAIN_IMAGE=toolchain
 # ---------------------------------------------------------------------------
 # Stage 1: Independent toolchain image
 # ---------------------------------------------------------------------------
-# Debian 12 (bookworm-slim) — official Debian image mirrored on AWS Public ECR
+# Debian 13 (trixie-slim) — official Debian image mirrored on AWS Public ECR
 # (no Docker Hub, no Google registries).
-# version: Debian 12 (bookworm-slim)
-FROM public.ecr.aws/debian/debian:12-slim@sha256:b2f0829bff1217e9f86a5b2c4104f09b1fdcd85290b07f0107bbb4685a28ff28 AS toolchain
+# version: Debian 13 (trixie-slim)
+FROM public.ecr.aws/debian/debian:13-slim@sha256:3910dcf0fed8eee3ac04696372a367e9ec6c8e4195e4bb6311fd7e85a6811496 AS toolchain
 
 ARG RUST_VERSION=1.101.0
 ARG CARGO_AUDITABLE_VERSION=0.7.8

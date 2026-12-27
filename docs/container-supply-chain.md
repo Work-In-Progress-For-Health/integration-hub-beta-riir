@@ -47,9 +47,9 @@ to authorized maintainers or release pipeline jobs (`pipeline-ado/`).
 
 | Category | Current source | Requires Docker/Google | Replacement / mirror path |
 | --- | --- | --- | --- |
-| Build stage image | `public.ecr.aws/debian/debian:12-slim` (SHA-256 pinned) | No | Rebuild from signed Debian packages via `containers/base/mmdebstrap-bookworm.sh` or mirror in self-hosted `zot`. |
+| Build stage image | `public.ecr.aws/debian/debian:13-slim` (SHA-256 pinned) | No | Rebuild from signed Debian packages via `DEBIAN_SUITE=trixie containers/base/mmdebstrap-bookworm.sh` or mirror in self-hosted `zot`. |
 | Runtime base | OCI `scratch` | No | Built-in empty filesystem; holds only static musl executables + minimal `/etc/passwd`, `/etc/group`, `zoneinfo`, `/etc/ssl/certs`, `/tmp`. |
-| CI helper image | `public.ecr.aws/ubuntu/ubuntu:24.04` (SHA-256 pinned) | No | Substitute a Debian bookworm base built via `containers/base/mmdebstrap-bookworm.sh`. |
+| CI helper image | `public.ecr.aws/ubuntu/ubuntu:26.10` (SHA-256 pinned) | No | Substitute a Debian bookworm base built via `containers/base/mmdebstrap-bookworm.sh`. |
 | Rust toolchain | `https://static.rust-lang.org/dist/` `1.101.0` (SHA-256 verified) | No | Mirror tarballs internally or cache the stage-1 `toolchain` OCI image. |
 | Dependency metadata | `cargo-auditable v0.7.8` (SHA-256 verified) | No | Build from crates.io source (`cargo install cargo-auditable --version 0.7.8 --locked`). |
 | Rust crates | `https://index.crates.io` (`Cargo.lock`) | No | Run `cargo vendor --locked target/container-vendor` and mount read-only at `/vendor`. |

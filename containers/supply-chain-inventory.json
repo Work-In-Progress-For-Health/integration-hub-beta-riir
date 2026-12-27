@@ -5,12 +5,12 @@
   "entries": [
     {
       "category": "build-stage-image",
-      "name": "Debian 12 slim (build stage)",
-      "reference": "public.ecr.aws/debian/debian:12-slim@sha256:b2f0829bff1217e9f86a5b2c4104f09b1fdcd85290b07f0107bbb4685a28ff28",
-      "version": "Debian 12 (bookworm-slim)",
+      "name": "Debian 13 slim (build stage)",
+      "reference": "public.ecr.aws/debian/debian:13-slim@sha256:3910dcf0fed8eee3ac04696372a367e9ec6c8e4195e4bb6311fd7e85a6811496",
+      "version": "Debian 13 (trixie-slim)",
       "requires_docker_or_google": false,
       "credentials_for_public_build": false,
-      "replacement": "Rebuild directly from Debian signed packages using containers/base/mmdebstrap-bookworm.sh or mirror into self-hosted zot."
+      "replacement": "Rebuild directly from Debian signed packages using DEBIAN_SUITE=trixie containers/base/mmdebstrap-bookworm.sh or mirror into self-hosted zot."
     },
     {
       "category": "runtime-base",
@@ -23,9 +23,9 @@
     },
     {
       "category": "ci-helper-image",
-      "name": "Ubuntu 24.04 LTS (ADO self-hosted agent)",
-      "reference": "public.ecr.aws/ubuntu/ubuntu:24.04@sha256:86e3eba23a12ea0a8ca5bb5bd5031eee819f29989902554c324cfc57bf2b3f5c",
-      "version": "Ubuntu 24.04 LTS (Noble Numbat)",
+      "name": "Ubuntu 26.10 (ADO self-hosted agent)",
+      "reference": "public.ecr.aws/ubuntu/ubuntu:26.10@sha256:3150614e493d712fd99487c0c55ea96106d6c09d35d407b18ae0ddc214e400ee",
+      "version": "Ubuntu 26.10 (Stonking Stingray)",
       "requires_docker_or_google": false,
       "credentials_for_public_build": false,
       "replacement": "Replace with a Debian bookworm base built via containers/base/mmdebstrap-bookworm.sh or a mirror in self-hosted zot."
@@ -106,7 +106,7 @@
       "category": "package-mirror",
       "name": "Debian APT archive",
       "reference": "https://deb.debian.org/debian",
-      "version": "bookworm (Debian 12)",
+      "version": "trixie (Debian 13 builder), bookworm (optional Debian 12 base)",
       "requires_docker_or_google": false,
       "credentials_for_public_build": false,
       "replacement": "Point APT/mmdebstrap at an internal Debian mirror or snapshot.debian.org with debian-archive-keyring GPG verification."

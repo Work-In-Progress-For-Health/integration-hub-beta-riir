@@ -41,7 +41,7 @@ is read-only apart from `/tmp`.
 
 §2.1 ~~Two-stage build, distroless (`gcr.io/distroless/cc-debian12:nonroot`) built from `docker/Dockerfile` and `docker.io/library/rust:1.100.1-bookworm`.~~ *Superseded by [`containerization-with-podman/index.md`](containerization-with-podman/index.md):* three-stage build in root **`Containerfile`**, built with `podman build --format oci`:
 
-- **Stage 1 (`toolchain`)**: `public.ecr.aws/debian/debian:12-slim` pinned by SHA-256 digest (no Docker Hub, no Google), installing verified Debian build tools, linking Linux UAPI headers for musl, and installing SHA-256-verified standalone Rust matching `rust-toolchain.toml` from `static.rust-lang.org` plus `cargo-auditable v0.7.8`.
+- **Stage 1 (`toolchain`)**: `public.ecr.aws/debian/debian:13-slim` pinned by SHA-256 digest (no Docker Hub, no Google), installing verified Debian build tools, linking Linux UAPI headers for musl, and installing SHA-256-verified standalone Rust matching `rust-toolchain.toml` from `static.rust-lang.org` plus `cargo-auditable v0.7.8`.
 - **Stage 2 (`build`)**: builds static `*-unknown-linux-musl` executables (self-contained Rust LLD, `+crt-static`, `--locked`) via `cargo auditable build` so `.dep-v0` crate dependency metadata is embedded for scanners; verifies with `readelf` that neither `PT_INTERP` nor `DT_NEEDED` exists and that `.dep-v0` is present; assembles minimal `/rootfs` (`/etc/passwd`, `/etc/group`, `/usr/share/zoneinfo`, `/etc/ssl/certs`, `/tmp`).
 - **Stage 3 (runtime)**: `FROM scratch`, `USER 5678:5678`, `ENV HEALTH_CHECK_HOST=0.0.0.0`, `ENV HOST=0.0.0.0`, `ENV SSL_CERT_FILE=""`, exec-form `ENTRYPOINT ["/usr/local/bin/service"]`, no shell or package manager.
 
