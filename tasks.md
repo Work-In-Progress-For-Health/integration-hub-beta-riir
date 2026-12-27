@@ -1677,12 +1677,17 @@ key and same-host restore do not establish independent trust or portability.
   and 27 Azure build defaults at `0.2.4`. All 42 workspace packages
   have `publish = false`. This repository has no Pages, Homebrew or
   WinGet publication target.
-- [ ] Recheck `cc`, `async-trait` and `proc-macro2` after the two-day
+- [x] Update `cc` to 1.16.0 in both lockfiles at the release cutoff.
+- [ ] Recheck `async-trait` and `proc-macro2` after the two-day
   Cargo window. Keep the U1 Python golden checks and U3 AMQP compatibility
   check for breaking updates. `crypto-common` 0.1.7 pins `generic-array`
   to 0.14.7. Recheck when the parent dependency moves.
-- [ ] Repeat the complete Azure agent image build on a worker with
-  enough space. Local Podman storage filled during Rust installation.
+- [x] Verify the full amd64 agent build and 10 SQL Server tests in
+  [hosted containers](https://github.com/Work-In-Progress-For-Health/integration-hub-beta-riir/actions/runs/52096633487).
+  The retry passed after an AWS public registry rate limit. The
+  [hosted gate and emulator](https://github.com/Work-In-Progress-For-Health/integration-hub-beta-riir/actions/runs/52097806349)
+  passed with the isolated tracing test.
+  Local Podman storage filled during Rust installation.
   On arm64, the pinned Ubuntu image with temporary mounts ran the
   agent listener and Rust 1.101.0 as the agent user. The entrypoint
   refused to register without configuration (exit 64).
