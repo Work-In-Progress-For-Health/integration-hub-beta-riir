@@ -297,7 +297,7 @@ pub(super) fn collect_push_paths(root: &Path) -> Result<Option<Vec<String>>> {
 
 /// The newest commit the remote already has: the merge base with the branch's
 /// upstream, or with `origin/main` for a branch that has never been pushed.
-fn push_base(root: &Path) -> Option<String> {
+pub(super) fn push_base(root: &Path) -> Option<String> {
     ["@{upstream}", "origin/main"].iter().find_map(|remote| {
         let output = Command::new("git")
             .args(["merge-base", "HEAD", remote])

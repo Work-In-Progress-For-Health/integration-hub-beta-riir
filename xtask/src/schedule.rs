@@ -158,35 +158,33 @@ fn skip_reason(clean: bool, record: Option<&str>, other_running: bool) -> Option
 /// Run `git` in `root` and return its trimmed stdout.
 fn git(root: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git").args(args).current_dir(root).output()?;
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    if !output.status.success() {
+        bail!("git {args:?} failed with {}", output.status);
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_string())
 }
 
-/// A lock that is released when dropped. Holds the pid, so a lock left by a
-/// crash is recognised as stale.
-struct Lock(PathBuf);
+/// An advisory lock released atomically on close, including process exit.
+/// Keep the inode in place so every contender locks the same file (§10.3).
+struct Lock;
 
 impl Lock {
-    /// Take the lock, or `None` when a live process holds it.
-    fn take(path: PathBuf) -> Option<Self> {
-        if let Some(pid) = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| text.trim().parse::<u32>().ok())
-            && Command::new("kill")
-                .args(["-0", &pid.to_string()])
-                .output()
-                .is_ok_and(|o| o.status.success())
-        {
-            return None;
+    /// Only contention is a skip. A broken lock path is a failed job.
+    fn take(path: PathBuf) -> std::io::Result<Option<std::fs::File>> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
         }
-        std::fs::create_dir_all(path.parent()?).ok()?;
-        std::fs::write(&path, std::process::id().to_string()).ok()?;
-        Some(Self(path))
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        std::fs::remove_file(&self.0).ok();
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error),
+        }
     }
 }
 
@@ -213,7 +211,7 @@ fn job() -> Result<()> {
     let clean = git(&root, &["status", "--porcelain"])?.is_empty();
     let record =
         std::fs::read_to_string(root.join("target/gate").join(format!("{head}.json"))).ok();
-    let lock = Lock::take(root.join("target/schedule/lock"));
+    let lock = Lock::take(root.join("target/schedule/lock"))?;
     if let Some(reason) = skip_reason(clean, record.as_deref(), lock.is_none()) {
         println!("skipped: {reason}");
         return Ok(());
@@ -385,14 +383,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ihb-lock-{}", std::process::id()));
         let path = dir.join("lock");
 
-        let held = Lock::take(path.clone()).expect("free");
-        assert!(Lock::take(path.clone()).is_none(), "this process holds it");
+        let held = Lock::take(path.clone()).unwrap().expect("free");
+        assert!(
+            Lock::take(path.clone()).unwrap().is_none(),
+            "this process holds it"
+        );
         drop(held);
 
-        // A pid that is not running is stale.
+        // Leftover contents do not constitute a live lock.
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, "4294967").unwrap();
-        assert!(Lock::take(path).is_some(), "a dead holder is not a holder");
+        assert!(
+            Lock::take(path.clone()).unwrap().is_some(),
+            "a dead holder is not a holder"
+        );
+        assert!(Lock::take(path.join("invalid-child")).is_err());
         std::fs::remove_dir_all(dir).ok();
     }
 }

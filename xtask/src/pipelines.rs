@@ -428,6 +428,7 @@ az() {
             .replace("$(Build.Repository.Uri)", "https://example.org/a b");
         let script = format!("podman() {{ printf 'CALL'; printf '|%s' \"$@\"; echo; }}\n{step}");
         let output = std::process::Command::new("bash")
+            .current_dir(crate::workspace_root().unwrap())
             .args(["-c", &script])
             .output()
             .unwrap();
@@ -521,10 +522,62 @@ az() {
             .find("displayName: 'Push Verified OCI Image'")
             .expect("push step exists");
         assert!(scan_pos < push_pos, "scan must gate push");
-        let scan_block = &template[..push_pos];
-        assert!(scan_block.contains("--exit-code 1"));
-        assert!(scan_block.contains("cyclonedx"));
-        assert!(scan_block.contains("ghcr.io/aquasecurity/trivy-db:2"));
+        let step = template[..scan_pos].rsplit("- script: |").next().unwrap();
+        assert!(step.contains("set -euo pipefail"));
+        for required in [
+            "container scan --image",
+            "container package --image",
+            "--signing-key",
+            "container verify-release",
+        ] {
+            assert!(step.contains(required));
+        }
+        assert!(!template.contains("enableImageSigning"));
+        assert!(!template.contains("enableVulnerabilityScanning"));
+        let step = step
+            .replace("${{ parameters.buildArgs }}", "BIN=hl7-server")
+            .replace("$(REGISTRY)", "acr.example")
+            .replace("$(IMAGE_NAME)", "hl7server")
+            .replace("$(Build.BuildId)", "77")
+            .replace("$(SHORT_SHA)", "abcd1234")
+            .replace("$(Agent.TempDirectory)", "/agent/tmp");
+        // Azure runs the next step only on success. A failing command must
+        // reach the shell's exit status, even if a later command would pass.
+        let script =
+            format!("cargo() {{ echo \"$*\"; [[ \"${{3:-}}\" != \"$FAIL_AT\" ]]; }}\n{step}");
+        for fail in ["missing", "scan", "package", "verify-release", "none"] {
+            let mut shell = std::process::Command::new("bash");
+            shell
+                .args(["-c", &script])
+                .env("FAIL_AT", fail)
+                .env("RELEASE_SIGNER", "test")
+                .env("ALLOWED_SIGNERS_FILE", "/dev/null");
+            if fail == "missing" {
+                shell.env_remove("SIGNING_KEY_FILE");
+            } else {
+                shell.env("SIGNING_KEY_FILE", "/dev/null");
+            }
+            let output = shell.output().unwrap();
+            assert_eq!(output.status.success(), fail == "none", "{fail}");
+            let commands = String::from_utf8(output.stdout).unwrap();
+            if fail == "missing" {
+                assert_eq!(commands, "");
+                assert!(String::from_utf8_lossy(&output.stderr).contains("missing signing key"));
+            } else {
+                let last = if fail == "none" {
+                    "verify-release"
+                } else {
+                    fail
+                };
+                assert!(
+                    commands
+                        .lines()
+                        .last()
+                        .unwrap()
+                        .starts_with(&format!("xtask container {last} "))
+                );
+            }
+        }
     }
 
     #[test]

@@ -931,6 +931,18 @@ fn cmd_build(args: &[String]) -> Result<()> {
     if let Some(vendor) = vendor_dir {
         cmd.arg("--volume").arg(format!("{vendor}:/vendor:ro"));
     }
+    for (name, value) in [
+        ("org.opencontainers.image.revision", revision(&root)?),
+        ("wales.nhs.ihb.bin", bin.clone()),
+        ("wales.nhs.ihb.rust", read_pinned_rust_version(&root)?),
+        (
+            "wales.nhs.ihb.containerfile",
+            sha256_file(&root.join("Containerfile"))?,
+        ),
+        ("wales.nhs.ihb.lock", sha256_file(&root.join("Cargo.lock"))?),
+    ] {
+        cmd.arg("--label").arg(format!("{name}={value}"));
+    }
     cmd.args(["--build-arg", &format!("BIN={bin}")])
         .args(["-t", &image, "."]);
     let status = cmd.status().context("running podman build")?;
@@ -1155,19 +1167,80 @@ fn cmd_scan(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Read the manifest digest from an unpacked OCI layout directory.
-fn oci_manifest_digest(oci_dir: &Path) -> Result<String> {
-    let index_text =
-        fs::read_to_string(oci_dir.join("index.json")).context("reading OCI layout index.json")?;
-    let index: Value = serde_json::from_str(&index_text).context("parsing OCI index.json")?;
-    index
+/// Read one metadata member without extracting untrusted paths.
+fn archive_json(archive: &Path, member: &str, digest: Option<&str>) -> Result<Value> {
+    let out = Command::new("tar")
+        .arg("-xOf")
+        .arg(archive)
+        .arg(member)
+        .output()?;
+    if !out.status.success() {
+        bail!("missing OCI member {member}");
+    }
+    if let Some(expected) = digest
+        && hex_lower(&Sha256::digest(&out.stdout)) != expected
+    {
+        bail!("OCI blob digest mismatch for {member}");
+    }
+    Ok(serde_json::from_slice(&out.stdout)?)
+}
+
+/// Only fixed-size SHA-256 identifiers can name an OCI blob.
+fn digest_hex(digest: &str) -> Result<&str> {
+    digest
+        .strip_prefix("sha256:")
+        .filter(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .context("invalid OCI SHA-256 digest")
+}
+
+/// Read a mandatory release field by JSON pointer. Missing claims cannot
+/// compare equal to other missing claims.
+fn claim<'a>(doc: &'a Value, path: &str) -> Result<&'a str> {
+    doc.pointer(path)
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .with_context(|| format!("missing release field {path}"))
+}
+
+/// Resolve the image's build evidence from the signed manifest and config.
+fn image_evidence(archive: &Path, bin: &str) -> Result<(String, Value)> {
+    let index = archive_json(archive, "index.json", None)?;
+    let [entry] = index
         .get("manifests")
         .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|m| m.get("digest"))
-        .and_then(Value::as_str)
-        .map(ToString::to_string)
-        .ok_or_else(|| anyhow!("OCI index.json missing manifests[0].digest"))
+        .context("missing OCI manifests")?
+        .as_slice()
+    else {
+        bail!("expected exactly one image manifest");
+    };
+    let digest = claim(entry, "/digest")?;
+    let read_blob = |name: &str| -> Result<Value> {
+        let hex = digest_hex(name)?;
+        archive_json(archive, &format!("blobs/sha256/{hex}"), Some(hex))
+    };
+    let manifest = read_blob(digest)?;
+    let config = read_blob(claim(&manifest, "/config/digest")?)?;
+    if claim(&config, "/config/Labels/wales.nhs.ihb.bin")? != bin {
+        bail!("inconsistent binary label for {bin}");
+    }
+    Ok((digest.to_owned(), config))
+}
+
+/// A dirty checkout cannot be attributed solely to HEAD.
+fn revision(root: &Path) -> Result<String> {
+    let git = |args: &[&str]| -> Result<String> {
+        let result = Command::new("git").args(args).current_dir(root).output()?;
+        if !result.status.success() {
+            bail!("cannot identify build checkout");
+        }
+        Ok(String::from_utf8(result.stdout)?.trim().to_owned())
+    };
+    let commit = git(&["rev-parse", "HEAD"])?;
+    if git(&["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
+        Ok(commit)
+    } else {
+        Ok(format!("{commit}-dirty"))
+    }
 }
 
 /// Sign `file` using an OpenSSH Ed25519 key (`ssh-keygen -Y sign`).
@@ -1217,9 +1290,7 @@ fn cmd_package(args: &[String]) -> Result<()> {
         PathBuf::from(flag_value(args, "--out").ok_or_else(|| anyhow!("--out <dir> is required"))?);
     let signing_key = flag_value(args, "--signing-key").map(PathBuf::from);
     let skip_db_update = has_flag(args, "--skip-db-update");
-    let root = crate::workspace_root()?;
     package_bundle(
-        &root,
         &bin,
         &image,
         &out_dir,
@@ -1235,7 +1306,6 @@ fn cmd_package(args: &[String]) -> Result<()> {
     reason = "sequential OCI archive packaging, SBOM generation, provenance, and signing pipeline"
 )]
 fn package_bundle(
-    root: &Path,
     bin: &str,
     image: &str,
     out_dir: &Path,
@@ -1272,7 +1342,7 @@ fn package_bundle(
         bail!("failed to unpack {}", archive.display());
     }
 
-    let manifest_digest = oci_manifest_digest(&oci_dir)?;
+    let (manifest_digest, config) = image_evidence(&archive, bin)?;
     let manifest_hex = manifest_digest
         .strip_prefix("sha256:")
         .ok_or_else(|| anyhow!("manifest digest is not sha256: {manifest_digest}"))?
@@ -1308,21 +1378,11 @@ fn package_bundle(
         );
     }
 
-    let git_commit = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(root)
-        .output()
-        .ok()
-        .map_or_else(
-            || "unknown".to_string(),
-            |out| String::from_utf8_lossy(&out.stdout).trim().to_string(),
-        );
-    let containerfile_sha = sha256_file(&root.join("Containerfile"))?;
-    let cargo_lock_sha = sha256_file(&root.join("Cargo.lock"))?;
-    let rust_version = read_pinned_rust_version(root)?;
-    let built_at = time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_else(|_| "unknown".to_string());
+    let git_commit = claim(&config, "/config/Labels/org.opencontainers.image.revision")?;
+    let containerfile_sha = claim(&config, "/config/Labels/wales.nhs.ihb.containerfile")?;
+    let cargo_lock_sha = claim(&config, "/config/Labels/wales.nhs.ihb.lock")?;
+    let rust_version = claim(&config, "/config/Labels/wales.nhs.ihb.rust")?;
+    let built_at = claim(&config, "/created")?;
 
     let prov_doc = json!({
         "_type": "https://in-toto.io/Statement/v1",
@@ -1403,6 +1463,45 @@ fn cmd_verify_release(args: &[String]) -> Result<()> {
     verify_bundle(&bundle, &allowed_signers, &signer)
 }
 
+/// Bind signed metadata to the content of the archive, including its
+/// build checkout. The packaging checkout has no part in this comparison.
+fn check_binding(doc: &Value, statement: &Value, digest: &str, config: &Value) -> Result<()> {
+    let build = statement
+        .pointer("/predicate/buildDefinition")
+        .context("missing build definition")?;
+    let params = build
+        .get("externalParameters")
+        .context("missing build parameters")?;
+    let inputs = build
+        .get("resolvedDependencies")
+        .context("missing build inputs")?;
+    let bin = claim(doc, "/bin")?;
+    let manifest_hex = digest_hex(digest)?;
+    if claim(doc, "/manifest_digest")? != digest
+        || bin != claim(config, "/config/Labels/wales.nhs.ihb.bin")?
+        || statement
+            .get("subject")
+            .and_then(Value::as_array)
+            .is_none_or(|subjects| subjects.len() != 1)
+        || claim(statement, "/subject/0/digest/sha256")? != manifest_hex
+        || claim(statement, "/subject/0/name")? != claim(doc, "/image")?
+        || claim(params, "/bin")? != bin
+        || claim(params, "/gitCommit")?
+            != claim(config, "/config/Labels/org.opencontainers.image.revision")?
+        || claim(params, "/rustVersion")? != claim(config, "/config/Labels/wales.nhs.ihb.rust")?
+        || claim(inputs, "/0/uri")? != "file://Containerfile"
+        || claim(inputs, "/0/digest/sha256")?
+            != claim(config, "/config/Labels/wales.nhs.ihb.containerfile")?
+        || claim(inputs, "/1/uri")? != "file://Cargo.lock"
+        || claim(inputs, "/1/digest/sha256")? != claim(config, "/config/Labels/wales.nhs.ihb.lock")?
+        || claim(statement, "/predicate/runDetails/metadata/finishedOn")?
+            != claim(config, "/created")?
+    {
+        bail!("release metadata does not match the archived image");
+    }
+    Ok(())
+}
+
 /// Verify all signatures and SHA-256 digests inside a release bundle directory.
 fn verify_bundle(bundle: &Path, allowed_signers: &Path, signer: &str) -> Result<()> {
     let digest_file = fs::read_dir(bundle)?
@@ -1449,6 +1548,9 @@ fn verify_bundle(bundle: &Path, allowed_signers: &Path, signer: &str) -> Result<
             );
         }
     }
+    let (digest, config) = image_evidence(&archive, prefix)?;
+    let statement = serde_json::from_slice(&fs::read(&provenance)?)?;
+    check_binding(&doc, &statement, &digest, &config)?;
     println!(
         "verified release bundle in {} (signer={signer})",
         bundle.display()
@@ -1578,6 +1680,18 @@ fn check_tls_handshake(port: u16, sni: &str, ca_path: &Path) -> Result<()> {
         bail!("TLS handshake verification failed against {sni}:\n{tls_stdout}");
     }
     Ok(())
+}
+
+/// Positive evidence that the service reached the TLS peer (audit F14).
+fn saw_cosmos_request(log: &[u8]) -> bool {
+    log.split(|byte| *byte == b'\n').any(|line| {
+        serde_json::from_slice::<Value>(line).is_ok_and(|event| {
+            event.get("method").and_then(Value::as_str) == Some("POST")
+                && event.get("path").and_then(Value::as_str)
+                    == Some("/v2/ihb-smoke/blobs/uploads/?resource=/dbs")
+                && event.get("statusCode").and_then(Value::as_u64) == Some(202)
+        })
+    })
 }
 
 /// Execute runtime-hardened smoke test on an OCI image.
@@ -1730,7 +1844,7 @@ fn run_smoke_test(root: &Path, image: &str) -> Result<()> {
                     "key": "/etc/zot/server.key"
                 }
             },
-            "log": { "level": "warn" }
+            "log": { "level": "info" }
         });
         fs::write(&zot_cfg_path, serde_json::to_vec_pretty(&zot_cfg)?)?;
         fs::write(&secret_path, "dGVzdC1jb3Ntb3Mta2V5Cg==\n")?;
@@ -1794,9 +1908,25 @@ fn run_smoke_test(root: &Path, image: &str) -> Result<()> {
             wait_for_tcp_port(zot_port, Duration::from_secs(15))?;
             check_tls_handshake(zot_port, "ihb-zot-tls", &ca_path)?;
 
+            if image.contains("hl7-soap-server") {
+                let status = Command::new("bash")
+                    .current_dir(root)
+                    .arg("containers/smoke-soap.sh")
+                    .args([image, &network, &host_port.to_string()])
+                    .arg(&work_dir)
+                    .status()
+                    .context("running isolated SOAP smoke")?;
+                if !status.success() {
+                    bail!("SOAP smoke failed");
+                }
+                return Ok(());
+            }
             // 4. Start the service image under full least-privilege defaults.
             let is_mock_mllp = image.contains("hl7-mock-receiver");
             let is_lookup = image.contains("lookup-service");
+            if !is_mock_mllp && !is_lookup && !image.contains("dashboard") {
+                bail!("no normal-operation smoke fixture for {image}");
+            }
             let mut svc_cmd = Command::new("podman");
             svc_cmd.args([
                 "run",
@@ -1839,7 +1969,9 @@ fn run_smoke_test(root: &Path, image: &str) -> Result<()> {
             } else if !is_lookup {
                 svc_cmd.args([
                     "-e",
-                    "COSMOS_ENDPOINT=https://ihb-zot-tls:5000",
+                    // Zot only logs registered routes. Let the dashboard
+                    // append /dbs in the query of a disposable upload POST.
+                    "COSMOS_ENDPOINT=https://ihb-zot-tls:5000/v2/ihb-smoke/blobs/uploads/?resource=",
                     "-e",
                     "COSMOS_KEY_FILE=/run/secrets/cosmos_key",
                 ]);
@@ -1870,29 +2002,25 @@ fn run_smoke_test(root: &Path, image: &str) -> Result<()> {
                 check_http_200(host_port, path)?;
             }
 
-            // For dashboard, wait briefly for the background DNS + rustls TLS call to
-            // `https://ihb-zot-tls:5000` and confirm no DNS or certificate error occurred.
             if !is_mock_mllp && !is_lookup {
-                let logs = Command::new("podman")
-                    .args(["logs", &svc_name])
-                    .output()
-                    .context("reading smoke container logs")?;
-                let combined = format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&logs.stdout),
-                    String::from_utf8_lossy(&logs.stderr)
-                );
-                for err in [
-                    "invalid peer certificate",
-                    "UnknownIssuer",
-                    "failed to lookup address",
-                    "Permission denied",
-                ] {
-                    if combined.contains(err) {
-                        bail!(
-                            "smoke container reported TLS/DNS/permission error `{err}`:\n{combined}"
-                        );
+                // The driver only issues GET /v2/. A Cosmos POST
+                // in the isolated peer's log must come from the dashboard.
+                let started = Instant::now();
+                loop {
+                    let logs = Command::new("podman").args(["logs", &zot_name]).output()?;
+                    if !logs.status.success() {
+                        bail!("could not read the TLS peer log");
                     }
+                    if [&logs.stdout, &logs.stderr]
+                        .into_iter()
+                        .any(|bytes| saw_cosmos_request(bytes))
+                    {
+                        break;
+                    }
+                    if started.elapsed() >= Duration::from_secs(30) {
+                        bail!("TLS peer saw no dashboard Cosmos request");
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
                 }
             }
 
@@ -1910,7 +2038,7 @@ fn run_smoke_test(root: &Path, image: &str) -> Result<()> {
             let code = String::from_utf8_lossy(&exit_code.stdout)
                 .trim()
                 .to_string();
-            if code != "0" {
+            if !exit_code.status.success() || code != "0" {
                 bail!("expected exit code 0 on graceful SIGTERM, got {code}");
             }
 
@@ -1924,7 +2052,7 @@ fn run_smoke_test(root: &Path, image: &str) -> Result<()> {
     let _ = fs::remove_dir_all(&work_dir);
     if result.is_ok() {
         println!(
-            "smoke ok {image}: bad-config exit 1, read-only rootfs, secret mount, volume, TLS, DNS, health-probe, SIGTERM exit 0"
+            "smoke ok {image}: bad-config exit 1, restricted runtime, driver TLS handshake, health-probe, normal operation, SIGTERM exit 0"
         );
     }
     result
@@ -1933,29 +2061,30 @@ fn run_smoke_test(root: &Path, image: &str) -> Result<()> {
 /// Propose digest updates for every pinned external image.
 fn cmd_check_digests() -> Result<()> {
     let root = crate::workspace_root()?;
-    let today = current_utc_date()?;
     let mut images = Vec::new();
     let mut problems = Vec::new();
     let pinned_rust = read_pinned_rust_version(&root)?;
     for rel in CONTAINERFILES {
-        if let Ok(text) = fs::read_to_string(root.join(rel)) {
-            check_containerfile(rel, &text, &pinned_rust, &mut images, &mut problems);
-        }
+        let text = fs::read_to_string(root.join(rel))?;
+        check_containerfile(rel, &text, &pinned_rust, &mut images, &mut problems);
     }
-    if let Ok(text) = fs::read_to_string(root.join("local/docker-compose.yml")) {
-        check_compose(&text, &mut images, &mut problems);
+    check_compose(
+        &fs::read_to_string(root.join("local/docker-compose.yml"))?,
+        &mut images,
+        &mut problems,
+    );
+    if images.is_empty() || !problems.is_empty() {
+        bail!("invalid or empty upstream inventory: {problems:?}");
     }
-    let _ = today;
     for image in images {
         let Some((name, current_digest)) = image.reference.split_once("@sha256:") else {
-            println!("UNPINNED {}: {}", image.source, image.reference);
-            continue;
+            bail!("UNPINNED {}: {}", image.source, image.reference);
         };
-        let output = Command::new("podman")
-            .args(["manifest", "inspect", name])
+        let output = Command::new("skopeo")
+            .args(["inspect", "--raw", &format!("docker://{name}")])
             .output();
         match output {
-            Ok(out) if out.status.success() => {
+            Ok(out) if out.status.success() && !out.stdout.is_empty() => {
                 let mut hasher = Sha256::new();
                 hasher.update(&out.stdout);
                 let digest = hex_lower(&hasher.finalize());
@@ -1968,13 +2097,44 @@ fn cmd_check_digests() -> Result<()> {
                     );
                 }
             }
-            _ => println!("SKIP    {} ({})", image.reference, image.source),
+            _ => bail!(
+                "skopeo could not inspect {} ({})",
+                image.reference,
+                image.source
+            ),
         }
     }
     Ok(())
 }
 
-/// Rescan locally available service images for a tag.
+/// Scheduled runs must name every release by immutable registry digest.
+fn release_images(inventory: &str) -> Result<Vec<String>> {
+    let mut images = Vec::new();
+    for image in inventory
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        let (name, digest) = image.split_once('@').context("missing release digest")?;
+        digest_hex(digest)?;
+        let (registry, repo) = name.split_once('/').context("missing registry")?;
+        if registry.starts_with('-')
+            || !(registry.contains('.') || registry.contains(':') || registry == "localhost")
+            || repo.is_empty()
+            || repo.contains(':')
+            || name.chars().any(char::is_whitespace)
+        {
+            bail!("expected a fully qualified release repository");
+        }
+        images.push(image.to_owned());
+    }
+    if images.is_empty() {
+        bail!("empty release inventory");
+    }
+    Ok(images)
+}
+
+/// Rescan a deployed inventory, or a local development tag.
 fn cmd_rescan(args: &[String]) -> Result<()> {
     let tag = flag_value(args, "--tag").unwrap_or_else(|| "dev".to_string());
     let skip_db_update = has_flag(args, "--skip-db-update");
@@ -1989,31 +2149,62 @@ fn cmd_rescan(args: &[String]) -> Result<()> {
     if !problems.is_empty() {
         bail!("exception ledger errors:\n  {}", problems.join("\n  "));
     }
-    let list_out = Command::new("podman")
-        .args([
-            "images",
-            "--format",
-            "{{.Repository}}:{{.Tag}}",
-            "--filter",
-            "reference=*ihb-rs/*",
-        ])
-        .output()
-        .context("listing ihb-rs images")?;
-    let suffix = format!(":{tag}");
-    let mut scanned = 0_usize;
-    for line in String::from_utf8_lossy(&list_out.stdout).lines() {
-        let img = line.trim();
-        if !img.ends_with(&suffix) || img.contains("toolchain") || img.contains("ado-agent") {
+    let inventory = flag_value(args, "--inventory");
+    let images = if let Some(path) = &inventory {
+        release_images(&fs::read_to_string(path)?)?
+    } else {
+        if has_flag(args, "--inventory") {
+            bail!("missing --inventory path");
+        }
+        let out = Command::new("podman")
+            .args([
+                "images",
+                "--format",
+                "{{.Repository}}:{{.Tag}}",
+                "--filter",
+                "reference=*ihb-rs/*",
+            ])
+            .output()
+            .context("listing ihb-rs images")?;
+        if !out.status.success() {
+            bail!("podman images failed");
+        }
+        let suffix = format!(":{tag}");
+        String::from_utf8(out.stdout)?
+            .lines()
+            .map(str::trim)
+            .filter(|img| {
+                img.ends_with(&suffix) && !img.contains("toolchain") && !img.contains("ado-agent")
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    if images.is_empty() {
+        bail!("no service images for tag {tag}");
+    }
+    let mut failures = Vec::new();
+    for img in &images {
+        if inventory.is_some()
+            && !Command::new("podman")
+                .args(["pull", "--quiet", img])
+                .status()?
+                .success()
+        {
+            failures.push(format!("cannot pull {img}"));
             continue;
         }
-        let mut scan_args = vec!["--image".to_string(), img.to_string()];
+        let mut scan_args = vec!["--image".to_owned(), img.clone()];
         if skip_db_update {
-            scan_args.push("--skip-db-update".to_string());
+            scan_args.push("--skip-db-update".to_owned());
         }
-        cmd_scan(&scan_args)?;
-        scanned = scanned.checked_add(1).unwrap_or(scanned);
+        if let Err(error) = cmd_scan(&scan_args) {
+            failures.push(format!("{img}: {error:#}"));
+        }
     }
-    println!("rescanned {scanned} image(s) for tag `{tag}`");
+    if !failures.is_empty() {
+        bail!("rescan failed: {failures:?}");
+    }
+    println!("rescanned {} image(s)", images.len());
     Ok(())
 }
 
@@ -2037,7 +2228,10 @@ fn cmd_test_independence(args: &[String]) -> Result<()> {
     let report_dir = root.join("target/container-independence");
 
     let mut passed = Vec::new();
-    let skipped: Vec<String> = Vec::new();
+    let mut skipped = vec![
+        "cross-host transfer: only the local host was used".to_owned(),
+        "independent trust: signer and trust file were generated together".to_owned(),
+    ];
 
     fs::create_dir_all(&report_dir)?;
     fs::create_dir_all(&key_dir)?;
@@ -2121,17 +2315,21 @@ fn cmd_test_independence(args: &[String]) -> Result<()> {
         let pub_text = fs::read_to_string(&pub_path)?;
         fs::write(&allowed_signers, format!("{signer} {}\n", pub_text.trim()))?;
 
-        let manifest_digest = package_bundle(
-            &root,
-            &bin,
-            &offline_img,
-            &bundle_dir,
-            Some(&key_path),
-            true,
-        )?;
-        let _ = Command::new("podman")
-            .args(["rmi", "-f", &offline_img])
-            .output();
+        let manifest_digest =
+            package_bundle(&bin, &offline_img, &bundle_dir, Some(&key_path), true)?;
+        verify_bundle(&bundle_dir, &allowed_signers, signer)?;
+        if !Command::new("podman")
+            .args(["rmi", &offline_img])
+            .status()?
+            .success()
+            || Command::new("podman")
+                .args(["image", "exists", &offline_img])
+                .status()?
+                .code()
+                != Some(1)
+        {
+            bail!("could not prove removal of the offline image before reload");
+        }
 
         let verify_status = Command::new(root.join("containers/verify-and-load.sh"))
             .args(["--bundle"])
@@ -2145,7 +2343,14 @@ fn cmd_test_independence(args: &[String]) -> Result<()> {
             bail!("verify-and-load.sh failed");
         }
         run_smoke_test(&root, &reloaded_img)?;
-        passed.push("step3_transfer_verify_load_and_smoke".to_string());
+        passed.push("step3_same_host_ephemeral_key_verify_reload_smoke".to_string());
+        if bin == "hl7-soap-server" {
+            passed.push("SOAP TLS, WSDL, emulator DNS and verified ER7 egress".to_string());
+        } else if bin == "dashboard" {
+            passed.push("dashboard DNS and TLS request observed at peer".to_string());
+        } else {
+            skipped.push("service-side DNS/TLS request unavailable for this fixture".to_string());
+        }
 
         // Self-hosted zot registry roundtrip on an ephemeral loopback port.
         let zot_ctr = format!("ihb-verify-{pid}-zot");
@@ -2205,8 +2410,12 @@ fn cmd_test_independence(args: &[String]) -> Result<()> {
                     bail!("self-hosted zot push/pull roundtrip failed");
                 }
                 passed.push(format!("step3_zot_registry_roundtrip ({manifest_digest})"));
+            } else {
+                skipped.push("zot roundtrip: registry readiness timed out".to_string());
             }
             let _ = Command::new("podman").args(["rm", "-f", &zot_ctr]).output();
+        } else {
+            skipped.push("zot roundtrip: registry failed to start".to_string());
         }
         Ok(())
     })();
@@ -2226,15 +2435,7 @@ fn cmd_test_independence(args: &[String]) -> Result<()> {
     run?;
 
     // Step 4: Write independence report JSON (never includes secrets).
-    let commit = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(&root)
-        .output()
-        .ok()
-        .map_or_else(
-            || "unknown".to_string(),
-            |out| String::from_utf8_lossy(&out.stdout).trim().to_string(),
-        );
+    let commit = revision(&root)?;
     let report = json!({
         "schema_version": 1,
         "commit": commit,
@@ -2258,6 +2459,74 @@ fn cmd_test_independence(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_inventory_requires_every_image_to_be_pinned() {
+        let first = format!("acr.example/app@sha256:{}", "a".repeat(64));
+        let second = format!("acr.example/soap@sha256:{}", "b".repeat(64));
+        for bad in [
+            "",
+            "  ",
+            "acr.example/app:latest",
+            "app@sha256:ab",
+            &format!("{first}\nmissing"),
+        ] {
+            assert!(release_images(bad).is_err());
+        }
+        assert_eq!(
+            release_images(&format!("{first}\n{second}\n")).unwrap(),
+            [first, second]
+        );
+    }
+
+    #[test]
+    fn provenance_must_match_the_archived_build_and_manifest() {
+        let sha = "a".repeat(64);
+        let digest = format!("sha256:{sha}");
+        let config = json!({"created":"then", "config":{"Labels":{
+            "wales.nhs.ihb.bin":"app", "org.opencontainers.image.revision":"build-A",
+            "wales.nhs.ihb.rust":"1.101.0", "wales.nhs.ihb.containerfile":"cf", "wales.nhs.ihb.lock":"lock"
+        }}});
+        let doc = json!({"bin":"app", "image":"example/app", "manifest_digest":digest});
+        let mut statement = json!({
+            "subject":[{"name":"example/app","digest":{"sha256":sha}}],
+            "predicate":{"buildDefinition":{
+                "externalParameters":{"gitCommit":"build-A","rustVersion":"1.101.0","bin":"app"},
+                "resolvedDependencies":[
+                    {"uri":"file://Containerfile","digest":{"sha256":"cf"}},
+                    {"uri":"file://Cargo.lock","digest":{"sha256":"lock"}}
+                ]
+            },"runDetails":{"metadata":{"finishedOn":"then"}}}
+        });
+        check_binding(&doc, &statement, &digest, &config).unwrap();
+        statement["predicate"]["buildDefinition"]["externalParameters"]["gitCommit"] =
+            json!("checkout-B");
+        assert!(check_binding(&doc, &statement, &digest, &config).is_err());
+        statement["predicate"]["buildDefinition"]["externalParameters"]["gitCommit"] =
+            json!("build-A");
+        statement["subject"][0]["digest"]["sha256"] = json!("b".repeat(64));
+        assert!(check_binding(&doc, &statement, &digest, &config).is_err());
+    }
+
+    #[test]
+    fn tls_check_requires_a_request_at_the_peer() {
+        assert!(!saw_cosmos_request(b""));
+        assert!(!saw_cosmos_request(b"GET /v2/"));
+        assert!(!saw_cosmos_request(br#"{"message":"expected POST /dbs"}"#));
+        assert!(saw_cosmos_request(
+            br#"{"method":"POST","path":"/v2/ihb-smoke/blobs/uploads/?resource=/dbs","statusCode":202}"#
+        ));
+    }
+
+    #[test]
+    fn known_exploited_low_severity_finding_blocks_release() {
+        let report = json!({"Results": [{
+            "Type": "rustbinary", "Packages": vec![json!({}); MIN_RUST_PACKAGE_COUNT],
+            "Vulnerabilities": [{"VulnerabilityID":"CVE-2026-1234","Severity":"LOW","CISA":true}]
+        }]});
+        let summary = evaluate_trivy_report(&report, &[], "2026-12-25", true).unwrap();
+        assert_eq!(summary.blocking_findings.len(), 1);
+    }
 
     #[test]
     fn check_image_ref_enforces_fqn_digest_version_and_blocks_docker_google() {

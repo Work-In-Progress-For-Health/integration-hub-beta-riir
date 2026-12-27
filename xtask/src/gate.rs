@@ -208,10 +208,10 @@ fn smoke_steps(scope: &impact::Scope, verifiers: SmokeVerifiers, nextest: bool) 
 /// The steps of a tier, in order (`spec/21` §1.3: cheapest first).
 ///
 /// The MSRV build is **not** here for [`Tier::Gate`]: whether it runs
-/// depends on the working tree, which this pure function does not look at;
+/// depends on the working tree. Only the stack tier reads Cargo metadata.
 /// [`run`] adds it.
-fn steps(tier: Tier, msrv_version: &str) -> Vec<Step> {
-    match tier {
+fn steps(tier: Tier, msrv_version: &str) -> Result<Vec<Step>> {
+    Ok(match tier {
         Tier::Fast => vec![cargo("fmt-check", &["xtask", "fmt-check"])],
         Tier::Smoke => smoke_steps(&impact::Scope::Workspace, SmokeVerifiers::default(), true),
         Tier::Gate => {
@@ -254,24 +254,19 @@ fn steps(tier: Tier, msrv_version: &str) -> Vec<Step> {
                 cargo("deny", &["deny", "check"]),
             ]
         }
-        Tier::Stack => vec![
-            // Run in parallel as `cargo test` runs everything: these tests
-            // are isolated by construction, and `--test-threads=1` would
-            // hide the contention `spec/17` §9.2.1 exists to prevent.
-            live_tests(),
-            cargo(
-                "in-process chain",
-                &[
-                    "test",
-                    "-p",
-                    "ihb-e2e",
-                    "--features",
-                    "emulator",
-                    "--test",
-                    "phw_to_mpi",
-                ],
-            ),
-        ],
+        Tier::Stack => {
+            let result = Command::new("cargo")
+                .args(["metadata", "--format-version=1", "--no-deps", "--locked"])
+                .current_dir(crate::workspace_root()?)
+                .output()?;
+            if !result.status.success() {
+                bail!(
+                    "cannot discover live tests: {}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+            }
+            live_tests(&serde_json::from_slice(&result.stdout)?)?
+        }
         Tier::Flows => vec![cargo(
             "compose flows",
             // One at a time (`spec/21` §2.2): the emulator's connection
@@ -287,40 +282,54 @@ fn steps(tier: Tier, msrv_version: &str) -> Vec<Step> {
             ],
         )],
         Tier::Msrv => vec![msrv_step(msrv_version)],
-    }
+    })
 }
 
-/// The crates with tests against the broker or the database: the crate, the
-/// feature that compiles them and the test target that holds them.
-///
-/// Named, rather than `--workspace --all-features`, which also ran again every
-/// test that tier 1 had just run (`spec/21` §8.1.2).
-/// `the_stack_tier_runs_every_live_test` reads the crates and fails when one is
-/// missing here.
-const LIVE_TESTS: [(&str, &str, &str); 6] = [
-    ("buswatch", "emulator", "emulator"),
-    ("db-sender", "sqlserver", "against_sql_server"),
-    ("ihb-bus", "emulator", "emulator"),
-    ("ihb-sql", "sqlserver", "against_sql_server"),
-    ("message-replay-job", "sqlserver", "against_sql_server"),
-    ("message-store-service", "sqlserver", "against_sql_server"),
-];
-
-/// `cargo test` for every one of [`LIVE_TESTS`].
-fn live_tests() -> Step {
-    let mut step = cargo("emulator-backed tests", &["test"]);
-    let targets: std::collections::BTreeSet<&str> =
-        LIVE_TESTS.iter().map(|(_, _, target)| *target).collect();
-    for (package, feature, _) in LIVE_TESTS {
-        step.command.extend(["-p".to_string(), package.to_string()]);
-        step.command
-            .extend(["--features".to_string(), format!("{package}/{feature}")]);
+/// Discover every package that opts into a stack service (spec/21 §8.1.2).
+/// Let Cargo select tests, including gated modules and required-features.
+/// The in-process chain keeps its own step to avoid broker interference.
+fn live_tests(metadata: &serde_json::Value) -> Result<Vec<Step>> {
+    let mut services = cargo("emulator-backed tests", &["test", "--tests"]);
+    let mut chain = cargo("in-process chain", &["test", "--tests"]);
+    let packages = metadata
+        .get("packages")
+        .and_then(serde_json::Value::as_array)
+        .context("missing Cargo packages")?;
+    for package in packages {
+        let name = package
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .context("missing package name")?;
+        let features = package
+            .get("features")
+            .and_then(serde_json::Value::as_object)
+            .context("missing package features")?;
+        let selected: Vec<_> = ["emulator", "sqlserver"]
+            .into_iter()
+            .filter(|feature| features.contains_key(*feature))
+            .map(|feature| format!("{name}/{feature}"))
+            .collect();
+        if !selected.is_empty() {
+            let step = if name == "ihb-e2e" {
+                &mut chain
+            } else {
+                &mut services
+            };
+            step.command.extend([
+                "-p".into(),
+                name.into(),
+                "--features".into(),
+                selected.join(","),
+            ]);
+        }
     }
-    for target in targets {
-        step.command
-            .extend(["--test".to_string(), target.to_string()]);
+    if [&services, &chain]
+        .iter()
+        .any(|step| !step.command.iter().any(|arg| arg == "-p"))
+    {
+        bail!("missing stack tests or in-process chain in Cargo metadata");
     }
-    step
+    Ok(vec![services, chain])
 }
 
 /// `cargo +<msrv> check --workspace --all-targets` (`spec/17` §1.4).
@@ -594,7 +603,7 @@ fn pre_push_stamp_path(root: &Path) -> PathBuf {
 }
 
 /// Compute a deterministic SHA via `git hash-object --stdin` for the pre-push fingerprint.
-fn pre_push_fingerprint(root: &Path, mode: PrePushMode) -> Result<String> {
+fn pre_push_fingerprint(root: &Path, mode: PrePushMode) -> Result<Option<String>> {
     let git_out = |args: &[&str]| -> Result<String> {
         let out = Command::new("git")
             .args(args)
@@ -612,21 +621,19 @@ fn pre_push_fingerprint(root: &Path, mode: PrePushMode) -> Result<String> {
     };
 
     let head = git_out(&["rev-parse", "HEAD"])?;
-    let status = git_out(&["status", "--porcelain"])?;
-    let diff = git_out(&["diff", "HEAD"])?;
+    if !git_out(&["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
+        return Ok(None);
+    }
+    let base = impact::push_base(root).unwrap_or_else(|| "workspace".to_string());
     let keep_cache =
         usize::from(std::env::var_os("IHB_KEEP_CACHE").as_deref() == Some(OsStr::new("1")));
     let nextest_off =
         usize::from(std::env::var_os("IHB_NEXTEST").as_deref() == Some(OsStr::new("0")));
 
     let payload = format!(
-        "mode={}\nhead={}\nkeep_cache={}\nnextest_off={}\n--status--\n{}--diff--\n{}",
+        "mode={}\nhead={}\nbase={base}\nkeep_cache={keep_cache}\nnextest_off={nextest_off}\n",
         mode.as_str(),
-        head.trim(),
-        keep_cache,
-        nextest_off,
-        status,
-        diff
+        head.trim()
     );
 
     let mut child = Command::new("git")
@@ -645,12 +652,12 @@ fn pre_push_fingerprint(root: &Path, mode: PrePushMode) -> Result<String> {
     if !hashed.status.success() {
         bail!("git hash-object --stdin failed");
     }
-    Ok(format!(
+    Ok(Some(format!(
         "{}|{}|{}",
         head.trim(),
         mode.as_str(),
         String::from_utf8_lossy(&hashed.stdout).trim()
-    ))
+    )))
 }
 
 /// Check if an existing stamp matches `fingerprint`.
@@ -680,7 +687,10 @@ fn run_pre_push(keep_going: bool, msrv_version: &str) -> Result<()> {
     let stamp_path = pre_push_stamp_path(&root);
     let no_cache = std::env::var_os("IHB_PRE_PUSH_NO_CACHE").as_deref() == Some(OsStr::new("1"));
     let fingerprint = pre_push_fingerprint(&root, mode)?;
-    if !no_cache && stamp_matches(&stamp_path, &fingerprint) {
+    if !no_cache
+        && let Some(fingerprint) = &fingerprint
+        && stamp_matches(&stamp_path, fingerprint)
+    {
         println!(
             "pre-push: cached ({}) for {}; skipping duplicate run.",
             mode.as_str(),
@@ -713,7 +723,11 @@ fn run_pre_push(keep_going: bool, msrv_version: &str) -> Result<()> {
         );
     }
     run_with_options(&options, msrv_version)?;
-    write_stamp(&stamp_path, &fingerprint)?;
+    if let Some(before) = fingerprint
+        && pre_push_fingerprint(&root, mode)?.as_ref() == Some(&before)
+    {
+        write_stamp(&stamp_path, &before)?;
+    }
     Ok(())
 }
 
@@ -780,7 +794,7 @@ fn run_with_options(options: &Options, msrv_version: &str) -> Result<()> {
             use_nextest(),
         )
     } else {
-        steps(options.tier, msrv_version)
+        steps(options.tier, msrv_version)?
     };
     let mut outcomes: Vec<Outcome> = Vec::new();
 
@@ -973,7 +987,11 @@ mod tests {
     use super::*;
 
     fn names(tier: Tier) -> Vec<&'static str> {
-        steps(tier, "1.98").iter().map(|step| step.name).collect()
+        steps(tier, "1.98")
+            .unwrap()
+            .iter()
+            .map(|step| step.name)
+            .collect()
     }
 
     #[test]
@@ -1006,14 +1024,14 @@ mod tests {
     fn formatting_is_the_xtask_task_never_cargo_fmt_all() {
         // spec/21 §1.4, spec/17 §1.0.
         for tier in [Tier::Fast, Tier::Gate] {
-            let first = &steps(tier, "1.98")[0];
+            let first = &steps(tier, "1.98").unwrap()[0];
             assert_eq!(first.command, ["cargo", "xtask", "fmt-check"]);
         }
     }
 
     #[test]
     fn the_doc_step_denies_warnings_for_itself_only() {
-        let plan = steps(Tier::Gate, "1.98");
+        let plan = steps(Tier::Gate, "1.98").unwrap();
         let doc = plan.iter().find(|step| step.name == "doc").unwrap();
         assert_eq!(doc.env, [("RUSTDOCFLAGS", "-D warnings".to_string())]);
         assert!(
@@ -1026,7 +1044,7 @@ mod tests {
     #[test]
     fn tier_one_needs_neither_podman_nor_the_stack() {
         // spec/21 §2.3: Clippy compiles the live tests; nothing runs them.
-        for step in steps(Tier::Gate, "1.98") {
+        for step in steps(Tier::Gate, "1.98").unwrap() {
             let joined = step.command.join(" ");
             assert_eq!(
                 joined.contains("all-features"),
@@ -1041,7 +1059,7 @@ mod tests {
     #[test]
     fn the_flows_run_one_at_a_time() {
         // spec/21 §2.2.
-        let flows = &steps(Tier::Flows, "1.98")[0];
+        let flows = &steps(Tier::Flows, "1.98").unwrap()[0];
         assert!(flows.command.contains(&"--test-threads=1".to_string()));
     }
 
@@ -1049,6 +1067,7 @@ mod tests {
     fn the_stack_tier_leaves_the_compose_tests_to_tier_three() {
         // spec/21 §8.1.1.
         let joined: Vec<String> = steps(Tier::Stack, "1.98")
+            .unwrap()
             .iter()
             .map(|step| step.command.join(" "))
             .collect();
@@ -1111,56 +1130,27 @@ mod tests {
 
     #[test]
     fn the_stack_tier_runs_every_live_test() {
-        // spec/21 §8.1.2: a live test that no tier names is a test that never
-        // runs, and nothing else would say so.
-        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates");
-        let mut found = Vec::new();
-        for package in std::fs::read_dir(crates).unwrap() {
-            let package = package.unwrap();
-            let name = package.file_name().into_string().unwrap();
-            let Ok(tests) = std::fs::read_dir(package.path().join("tests")) else {
-                continue;
-            };
-            for test in tests {
-                let path = test.unwrap().path();
-                if path.extension() != Some(OsStr::new("rs")) {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&path).unwrap();
-                let target = path.file_stem().unwrap().to_str().unwrap().to_string();
-                for feature in ["emulator", "sqlserver"] {
-                    if text.contains(&format!("#![cfg(feature = \"{feature}\")]")) {
-                        found.push((name.clone(), feature.to_string(), target.clone()));
-                    }
-                }
-            }
-        }
-        found.sort();
-        let mut named: Vec<_> = LIVE_TESTS
-            .iter()
-            .map(|(package, feature, target)| {
-                (package.to_string(), feature.to_string(), target.to_string())
-            })
-            .collect();
-        // Its own step, because its other feature is tier 3's.
-        named.push((
-            "ihb-e2e".to_string(),
-            "emulator".to_string(),
-            "phw_to_mpi".to_string(),
-        ));
-        named.sort();
-        assert_eq!(found, named);
-
-        let joined = live_tests().command.join(" ");
-        for (package, feature, target) in LIVE_TESTS {
-            assert!(joined.contains(&format!("-p {package} --features {package}/{feature}")));
-            assert!(joined.contains(&format!("--test {target}")));
-        }
+        // spec/21 §8.1.2. No file name or source spelling is required.
+        let packages = serde_json::json!({"packages": [
+            {"name":"new-service","features":{"sqlserver":[], "emulator":[]}},
+            {"name":"ihb-e2e","features":{"emulator":[], "compose":[]}},
+            {"name":"dashboard","features":{"cosmos":[]}}
+        ]});
+        let plan = live_tests(&packages).unwrap();
+        assert_eq!(
+            plan[0].command.join(" "),
+            "cargo test --tests -p new-service --features new-service/emulator,new-service/sqlserver"
+        );
+        assert_eq!(
+            plan[1].command.join(" "),
+            "cargo test --tests -p ihb-e2e --features ihb-e2e/emulator"
+        );
+        assert!(live_tests(&serde_json::json!({"packages":[]})).is_err());
     }
 
     #[test]
     fn the_msrv_step_names_the_declared_toolchain() {
-        let step = &steps(Tier::Msrv, "1.98")[0];
+        let step = &steps(Tier::Msrv, "1.98").unwrap()[0];
         assert_eq!(
             step.command,
             ["cargo", "+1.98", "check", "--workspace", "--all-targets"]
@@ -1323,6 +1313,46 @@ mod tests {
                 "{setting}"
             );
         }
+    }
+
+    #[test]
+    fn untracked_source_cannot_reuse_a_stamp() {
+        // spec/21 §7.2.1. The path stays the same while its content changes.
+        let root = std::env::temp_dir().join(format!("ihb-untracked-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec![
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "test",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .args(args)
+                    .current_dir(&root)
+                    .env_remove("GIT_DIR")
+                    .env_remove("GIT_WORK_TREE")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let fingerprint = || pre_push_fingerprint(&root, PrePushMode::Smoke).unwrap();
+        assert!(fingerprint().is_some());
+        for source in ["fn main() {}", "invalid"] {
+            std::fs::write(root.join("added.rs"), source).unwrap();
+            assert_eq!(fingerprint(), None);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
