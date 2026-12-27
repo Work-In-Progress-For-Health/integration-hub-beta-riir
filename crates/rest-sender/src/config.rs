@@ -104,7 +104,7 @@ pub struct AppConfig {
     pub ingress: Ingress,
     /// `MAX_BATCH_SIZE`, default 1. Each message may poll for up to the poll
     /// timeout, and a renewed lock is capped at five minutes.
-    pub max_batch_size: usize,
+    pub max_batch_size: u32,
     /// `REST_ENDPOINT_URL`. Required.
     pub endpoint_url: String,
     /// The credentials.
@@ -446,6 +446,19 @@ mod tests {
         let mut pairs = valid();
         pairs.extend_from_slice(extra);
         AppConfig::from_pairs(pairs)
+    }
+
+    #[test]
+    fn the_broker_batch_limit_must_fit_u32() {
+        // spec/02 §5.1, spec/17 §2.4a.
+        let size = |value| with(&[("MAX_BATCH_SIZE", value)]);
+        assert_eq!(size("4294967295").unwrap().max_batch_size, u32::MAX);
+        assert!(
+            size("4294967296")
+                .unwrap_err()
+                .to_string()
+                .contains("MAX_BATCH_SIZE")
+        );
     }
 
     #[test]

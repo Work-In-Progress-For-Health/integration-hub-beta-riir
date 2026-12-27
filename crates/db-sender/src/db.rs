@@ -152,9 +152,13 @@ pub fn from_tiberius(error: &tiberius::error::Error) -> DatabaseError {
         tiberius::error::Error::Server(token) => DatabaseError::new(
             classify(Some(token.code()), token.message()),
             token.code(),
-            token.message(),
+            &ihb_sql::error::driver_reason(error),
         ),
-        other => DatabaseError::new(FailureKind::Transient, 0, &other.to_string()),
+        other => DatabaseError::new(
+            FailureKind::Transient,
+            0,
+            &ihb_sql::error::driver_reason(other),
+        ),
     }
 }
 

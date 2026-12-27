@@ -631,3 +631,34 @@ async fn connections_past_the_limit_wait_for_one_to_close() {
     drop(second);
     server.stop().await;
 }
+
+#[tokio::test]
+async fn frame_budget_holds_back_a_second_peer_until_the_first_releases_it() {
+    // spec/07 §2.8. Only one active frame fits. The first peer stays
+    // connected after its reply, but no longer owns a frame buffer.
+    let limits = Limits {
+        frame_bytes: 1,
+        ..Limits::default()
+    };
+    let server = start_within(&[], limits).await;
+    let bytes = frame(&phw_sample());
+    let mut first = TcpStream::connect(server.address).await.unwrap();
+    let mut second = TcpStream::connect(server.address).await.unwrap();
+    // Synchronize on a successful frame on the first socket. Its next VT
+    // is already in the same write.
+    let mut initial = bytes.clone();
+    initial.push(VT);
+    first.write_all(&initial).await.unwrap();
+    assert!(read_frame(&mut first).await.unwrap().contains("MSA|AA|"));
+    second.write_all(&bytes).await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), second.readable())
+            .await
+            .is_err()
+    );
+    first.write_all(&bytes[1..]).await.unwrap();
+    assert!(read_frame(&mut first).await.unwrap().contains("MSA|AA|"));
+    assert!(read_frame(&mut second).await.unwrap().contains("MSA|AA|"));
+    drop((first, second));
+    server.stop().await;
+}

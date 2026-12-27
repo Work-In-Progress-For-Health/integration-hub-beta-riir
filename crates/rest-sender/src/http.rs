@@ -44,7 +44,7 @@ impl Method {
 }
 
 /// A request to send.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Request {
     /// The method.
     pub method: Method,
@@ -58,8 +58,9 @@ pub struct Request {
     pub timeout: Duration,
 }
 
-/// A response, fully read.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A response. For an accepted POST, an unreadable body is discarded
+/// while the status and headers remain available (§8.2a).
+#[derive(Clone, PartialEq, Eq)]
 pub struct Response {
     /// The status code.
     pub status: u16,
@@ -67,6 +68,23 @@ pub struct Response {
     pub headers: Vec<(String, String)>,
     /// The body, at most [`MAX_RESPONSE_BYTES`].
     pub body: Vec<u8>,
+}
+
+// §8.6. URLs, headers and bodies can all carry secrets or clinical data.
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Response")
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Response {
@@ -99,7 +117,8 @@ pub struct TransportError(pub String);
 
 /// Something that can send a [`Request`].
 pub trait Transport: Send {
-    /// Send it and read the whole response.
+    /// Send it and read the response. Preserve a POST's 202 headers
+    /// even if its body fails or times out (spec/10 `§8.2a`).
     ///
     /// # Errors
     ///
@@ -144,15 +163,51 @@ impl HyperTransport {
 impl Transport for HyperTransport {
     async fn send(&mut self, request: Request) -> Result<Response, TransportError> {
         let timeout = request.timeout;
-        tokio::time::timeout(timeout, self.exchange(request))
+        let method = request.method;
+        let deadline = tokio::time::Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| TransportError("request deadline is out of range".to_string()))?;
+        let timed_out =
+            |_| TransportError(format!("timed out after {:.1}s", timeout.as_secs_f64()));
+        let response = tokio::time::timeout_at(deadline, self.exchange(request))
             .await
-            .map_err(|_| TransportError(format!("timed out after {:.1}s", timeout.as_secs_f64())))?
+            .map_err(timed_out)??;
+        let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
+            })
+            .collect();
+
+        // One deadline covers both phases. Once the POST is accepted,
+        // losing the body can only lose the status URL, never acceptance.
+        let read = Limited::new(response.into_body(), MAX_RESPONSE_BYTES).collect();
+        let body = match tokio::time::timeout_at(deadline, read).await {
+            Ok(Ok(bytes)) => bytes.to_bytes().to_vec(),
+            _ if method == Method::Post && status == 202 => Vec::new(),
+            Ok(Err(error)) => {
+                return Err(TransportError(format!(
+                    "could not read the response: {error}"
+                )));
+            }
+            Err(error) => return Err(timed_out(error)),
+        };
+        Ok(Response {
+            status,
+            headers,
+            body,
+        })
     }
 }
 
 impl HyperTransport {
-    /// Connect, send and read, with no timeout of its own.
-    async fn exchange(&self, request: Request) -> Result<Response, TransportError> {
+    /// Connect and send up to the response headers.
+    async fn exchange(
+        &self,
+        request: Request,
+    ) -> Result<hyper::Response<hyper::body::Incoming>, TransportError> {
         let fail = |error: &dyn std::fmt::Display| TransportError(error.to_string());
         let (secure, connect_host, port, host_header, path_and_query) = parse_target(&request.url)?;
 
@@ -219,8 +274,11 @@ fn authority_header(host: &str, port: Option<u16>) -> String {
     port.map_or_else(|| host.to_string(), |port| format!("{host}:{port}"))
 }
 
-/// Send `request` over `io` and read the whole response.
-async fn exchange<I>(io: I, request: HyperRequest<Full<Bytes>>) -> Result<Response, TransportError>
+/// Return the response as soon as its headers arrive.
+async fn exchange<I>(
+    io: I,
+    request: HyperRequest<Full<Bytes>>,
+) -> Result<hyper::Response<hyper::body::Incoming>, TransportError>
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -232,38 +290,38 @@ where
         let _ = connection.await;
     });
 
-    let response = sender
+    sender
         .send_request(request)
         .await
-        .map_err(|error| fail(&error))?;
-    let status = response.status().as_u16();
-    let headers = response
-        .headers()
-        .iter()
-        .filter_map(|(name, value)| {
-            value
-                .to_str()
-                .ok()
-                .map(|value| (name.as_str().to_string(), value.to_string()))
-        })
-        .collect();
-    let body = Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
-        .collect()
-        .await
-        .map_err(|error| TransportError(format!("could not read the response: {error}")))?
-        .to_bytes()
-        .to_vec();
-
-    Ok(Response {
-        status,
-        headers,
-        body,
-    })
+        .map_err(|error| fail(&error))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wire_debug_excludes_credentials_and_payloads() {
+        // spec/10 §8.4, §8.6.
+        for name in ["Authorization", "X-API-Key", "Content-Type"] {
+            let headers = vec![(name.into(), "SECRET".into())];
+            let body = b"client_secret=SECRET".to_vec();
+            let request = Request {
+                method: Method::Post,
+                url: "https://example.test/?token=SECRET".into(),
+                headers: headers.clone(),
+                body: Some(body.clone()),
+                timeout: Duration::from_secs(1),
+            };
+            let response = Response {
+                status: 200,
+                headers,
+                body,
+            };
+            assert_eq!(format!("{request:?}"), "Request { method: Post, .. }");
+            assert_eq!(format!("{response:?}"), "Response { status: 200, .. }");
+        }
+    }
 
     #[test]
     fn a_header_is_found_whatever_its_case() {

@@ -462,7 +462,7 @@ async fn a_credential_never_reaches_an_error() {
         ("SQL_SERVER", host.as_str()),
         ("SQL_PORT", port.as_str()),
         ("SQL_DATABASE", DATABASE),
-        ("SQL_USERNAME", "sa"),
+        ("SQL_USERNAME", "synthetic_login_sentinel"),
         ("MSSQL_SA_PASSWORD", "a-deliberately-wrong-password-9f3c"),
         ("SQL_ENCRYPT", "Yes"),
         ("SQL_TRUST_SERVER_CERTIFICATE", "Yes"),
@@ -474,13 +474,15 @@ async fn a_credential_never_reaches_an_error() {
 
     let rendered = format!("{error}\n{error:?}");
     assert!(
-        !rendered.contains("a-deliberately-wrong-password-9f3c"),
-        "the password reached an error: {rendered}"
+        rendered.contains("SQL Server error 18456"),
+        "expected a login refusal"
     );
+    assert!(!rendered.contains("synthetic_login_sentinel"));
     assert!(
-        rendered.contains(&host),
-        "the server may appear: {rendered}"
+        !rendered.contains("a-deliberately-wrong-password-9f3c"),
+        "the password reached an error"
     );
+    assert!(rendered.contains(&host), "the server may appear");
 }
 
 #[tokio::test]

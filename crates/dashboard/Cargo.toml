@@ -30,7 +30,7 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 ihb-config.workspace = true
-ihb-runtime.workspace = true
+ihb-runtime = { workspace = true, features = ["web"] }
 ihb-telemetry.workspace = true
 ihb-identity.workspace = true
 ihb-tls.workspace = true

@@ -122,7 +122,7 @@ pub async fn run(default_service: &str) -> ExitCode {
     let finished = worker::run(
         &source,
         &mut submit,
-        u32::try_from(config.max_batch_size).unwrap_or(u32::MAX),
+        config.max_batch_size,
         &metrics,
         &shutdown.watcher(),
     )

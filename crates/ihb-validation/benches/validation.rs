@@ -45,14 +45,28 @@ fn document() -> String {
     ihb_validation::er7_to_xml_for_flow(PHW, Flow::Phw, None).expect("the fixture converts")
 }
 
+/// Keep failed validations out of the conforming benchmark (spec/06 §9.5).
+fn conforms(er7: &str, xml: &str) -> bool {
+    ihb_validation::validate_and_convert(er7, Flow::Phw, None).is_ok_and(|result| result.is_ok())
+        && xsd::validate(xml, Flow::Phw, "ADT_A05")
+            .is_ok_and(|report| report.is_valid() && report.engines_agreed())
+}
+
 /// The three validation routes, head to head.
 fn routes(c: &mut Criterion) {
     let xml = document();
 
     // Warm every cache, so what is measured is steady-state throughput
     // rather than one-off schema compilation. §9.5 measures that separately.
-    let _ = ihb_validation::validate_and_convert(PHW, Flow::Phw, None);
-    let _ = xsd::validate(&xml, Flow::Phw, "ADT_A05");
+    assert!(
+        conforms(PHW, &xml),
+        "invalid benchmark fixture or engine disagreement"
+    );
+    assert!(!conforms(PHW, "<invalid/>"), "invalid XSD control passed");
+    assert!(
+        !conforms("invalid", &xml),
+        "invalid dictionary control passed"
+    );
 
     let mut group = c.benchmark_group("validate one message");
 

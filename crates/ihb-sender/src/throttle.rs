@@ -169,60 +169,30 @@ impl Throttle {
 /// assert_eq!(batch_size(100, Some(Duration::from_secs(600))), 1);
 /// ```
 #[must_use]
-pub fn batch_size(configured: usize, interval: Option<Duration>) -> usize {
+pub fn batch_size(configured: u32, interval: Option<Duration>) -> u32 {
     let Some(interval) = interval else {
         return configured;
     };
-    if interval.is_zero() {
-        return configured;
-    }
-
-    let window = BATCH_WINDOW;
-    // More than a `usize` of messages fit the window: no bound but the
-    // configured one, which is the declared ceiling (`§2.4.3`).
-    let allowable = ihb_runtime::float::div(window.as_secs_f64(), interval.as_secs_f64())
-        .and_then(whole_floor)
+    // Count whole intervals exactly. A zero interval or a window that
+    // accommodates the entire configured batch needs no reduction (§2.4.3).
+    let ceiling = configured.max(1);
+    BATCH_WINDOW
+        .as_nanos()
+        .checked_div(interval.as_nanos())
         .and_then(|whole| whole.checked_add(1))
-        .unwrap_or(usize::MAX);
-
-    // At least 1 (`allowable` is), at most what is configured.
-    allowable.min(configured.max(1))
-}
-
-/// `value` floored, as a `usize`, if it is finite, not negative and exact in
-/// an `f64` (below 2^53); otherwise `None` (RCA-CONV-3).
-fn whole_floor(value: f64) -> Option<usize> {
-    const EXACT_LIMIT: f64 = 9_007_199_254_740_992.0;
-    if !value.is_finite() || value < 0.0 {
-        return None;
-    }
-    let floored = value.floor();
-    if floored >= EXACT_LIMIT {
-        return None;
-    }
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "RCA-CONV-3: finite, non-negative, integral and below 2^53, checked above"
-    )]
-    Some(floored as usize)
+        .and_then(|count| u32::try_from(count).ok())
+        .map_or(ceiling, |count| count.min(ceiling))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// RCA-CONV-3 / the ceiling: a window that fits more messages than a
-    /// `usize` can count is bounded by the configured size, never wrapped.
+    /// A window that fits more than `u32::MAX` messages still has a ceiling.
     #[test]
     fn a_ratio_that_does_not_fit_is_bounded_by_the_configuration() {
         assert_eq!(batch_size(500, Some(Duration::from_nanos(1))), 500);
         assert_eq!(batch_size(0, Some(Duration::from_nanos(1))), 1);
-        assert_eq!(whole_floor(f64::NAN), None);
-        assert_eq!(whole_floor(-1.0), None);
-        assert_eq!(whole_floor(1e300), None);
-        assert_eq!(whole_floor(7.9), Some(7));
     }
 
     #[test]

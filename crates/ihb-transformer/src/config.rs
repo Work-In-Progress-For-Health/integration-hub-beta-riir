@@ -8,7 +8,7 @@ use ihb_config::{ConfigErrors, Reader, Secret};
 
 /// Default `MAX_BATCH_SIZE`: how many messages one receive asks the broker
 /// for (`spec/02-configuration.md` §5). A count of messages, not bytes.
-pub const DEFAULT_MAX_BATCH_SIZE: usize = 100;
+pub const DEFAULT_MAX_BATCH_SIZE: u32 = 100;
 
 /// Where a transformer reads from (`spec/02-configuration.md` §5.2).
 ///
@@ -130,7 +130,7 @@ pub struct Config {
     /// `EGRESS_SESSION_ID`.
     pub egress_session_id: Option<String>,
     /// `MAX_BATCH_SIZE`.
-    pub max_batch_size: usize,
+    pub max_batch_size: u32,
     /// Where the health check binds.
     pub health_check: SocketAddr,
     /// `SERVICE_BUS_CONNECTION_STRING`.
@@ -359,6 +359,19 @@ mod tests {
             pairs.push(((*key).to_string(), (*value).to_string()));
         }
         Config::from_pairs(pairs)
+    }
+
+    #[test]
+    fn the_broker_batch_limit_must_fit_u32() {
+        // spec/02 §5.1, spec/17 §2.4a.
+        let size = |value| with(&[("MAX_BATCH_SIZE", value)]);
+        assert_eq!(size("4294967295").unwrap().max_batch_size, u32::MAX);
+        assert!(
+            size("4294967296")
+                .unwrap_err()
+                .to_string()
+                .contains("MAX_BATCH_SIZE")
+        );
     }
 
     #[test]

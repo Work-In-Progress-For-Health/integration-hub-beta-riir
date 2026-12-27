@@ -37,5 +37,8 @@ jobs:
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
           cargo xtask verify-containers
+          for tool in podman trivy skopeo; do command -v "$tool"; done
+          printf '%s\n' "${IHB_RELEASE_IMAGES:?configure deployed image digests}" > "$(Agent.TempDirectory)/released-images"
+          cargo xtask container rescan --inventory "$(Agent.TempDirectory)/released-images"
           cargo xtask container check-digests
-        displayName: 'Verify container policy and check upstream digests'
+        displayName: 'Rescan release inventory and check upstream digests'

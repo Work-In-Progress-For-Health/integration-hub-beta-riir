@@ -499,6 +499,9 @@ impl<T: Transport, C: Clock> RestClient<T, C> {
             let status = response.status;
             if status == 401 && !token_refreshed && self.auth.invalidate() {
                 token_refreshed = true;
+                if deadline.is_some() {
+                    self.wait(0.0, deadline).await?;
+                }
                 tracing::warn!("received 401; retrying once with fresh credentials");
                 continue;
             }
@@ -577,6 +580,12 @@ impl<T: Transport, C: Clock> RestClient<T, C> {
 
     /// Wait, refusing to pass the polling deadline.
     async fn wait(&mut self, delay: f64, deadline: Option<f64>) -> Result<(), DeliveryError> {
+        // Every retry of a status GET is still a poll (§8.2b).
+        let delay = if deadline.is_some() {
+            delay.max(self.settings.poll_interval_seconds)
+        } else {
+            delay
+        };
         if let Some(deadline) = deadline
             // A moment that cannot be computed is past the deadline (RCA-FLT-2).
             && float::add(self.clock.now(), delay).is_none_or(|at| at >= deadline)
@@ -604,6 +613,33 @@ enum Processing {
     Done,
     /// Still being processed: poll again.
     Pending,
+}
+
+/// Require positive evidence of a non-error outcome (§8.1). An unreadable
+/// issue list could conceal a rejection. Never include receiver text.
+fn validate_outcome(outcome: &serde_json::Value) -> Result<(), DeliveryError> {
+    let valid = is_outcome(outcome)
+        && outcome
+            .get("issue")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|issues| {
+                !issues.is_empty()
+                    && issues.iter().all(|issue| {
+                        matches!(
+                            issue.get("severity").and_then(serde_json::Value::as_str),
+                            Some("information" | "warning" | "error" | "fatal")
+                        ) && issue
+                            .get("code")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|code| !code.trim().is_empty())
+                    })
+            });
+    if !valid {
+        return Err(DeliveryError::Transient(
+            "200 response did not contain a valid OperationOutcome".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Whether an `OperationOutcome` has an `error` or `fatal` issue.
@@ -668,6 +704,7 @@ fn check_outcome(response: &Response) -> Result<Processing, DeliveryError> {
                 detail: summarise_outcome(response),
             })
         } else {
+            validate_outcome(&body)?;
             Ok(Processing::Done)
         };
     }
@@ -692,7 +729,7 @@ fn check_wrapper(http_status: u16, body: &serde_json::Value) -> Result<Processin
         |c| c.is_ascii_alphabetic() || c == '_',
         "unknown status",
     );
-    let outcome = details.get("operationOutcome").filter(|o| o.is_object());
+    let outcome = details.get("operationOutcome").filter(|o| !o.is_null());
 
     let refused = outcome.is_some_and(has_error_issue);
     if refused || said.contains("FAIL") {
@@ -706,6 +743,9 @@ fn check_wrapper(http_status: u16, body: &serde_json::Value) -> Result<Processin
                 .take(MAX_DETAIL_LENGTH)
                 .collect(),
         });
+    }
+    if let Some(outcome) = outcome {
+        validate_outcome(outcome)?;
     }
     // Promptly's onward integration can stay at the `INTEGRATION` stage for
     // good, so passing validation is the point at which it is delivered.
@@ -1170,6 +1210,65 @@ mod tests {
             ));
             assert_eq!(c.transport.sent.len(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn every_retry_of_a_status_get_observes_the_poll_interval() {
+        // spec/10 §8.2b. The first GET is immediate. No retry may
+        // shorten the interval or spend the remaining polling budget.
+        for retry in [
+            reply(429, &[("Retry-After", "1")], ""),
+            reply(503, &[], ""),
+            Err(TransportError("disconnected".into())),
+        ] {
+            let (mut c, clock) = client(
+                vec![accepted(), retry, reply(200, &[], &outcome("information"))],
+                key(),
+            );
+            c.send_bundle("{}").await.unwrap();
+            assert_eq!(*clock.sleeps.lock().unwrap(), [10.0]);
+            assert_eq!(
+                c.transport
+                    .sent
+                    .iter()
+                    .filter(|request| request.method == Method::Get)
+                    .count(),
+                2
+            );
+        }
+        let (mut c, _) = client(vec![accepted(), reply(503, &[], "")], key());
+        c.settings.poll_timeout_seconds = 9.0;
+        assert!(matches!(
+            c.send_bundle("{}").await,
+            Err(DeliveryError::Unconfirmed { .. })
+        ));
+        assert_eq!(c.transport.sent.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_poll_after_refresh_is_also_rate_limited() {
+        // spec/10 §8.2b, §8.3
+        let auth = crate::auth::test_support::by_secret(
+            "https://auth.example/t",
+            "i",
+            Secret::new("s"),
+            "x",
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let (mut c, clock) = client(
+            vec![
+                reply(200, &[], r#"{"access_token":"old"}"#),
+                accepted(),
+                reply(401, &[], ""),
+                reply(200, &[], r#"{"access_token":"new"}"#),
+                reply(200, &[], &outcome("information")),
+            ],
+            auth,
+        );
+        c.send_bundle("{}").await.unwrap();
+        assert_eq!(*clock.sleeps.lock().unwrap(), [10.0]);
+        assert_eq!(c.transport.sent.len(), 5);
     }
 
     #[tokio::test]

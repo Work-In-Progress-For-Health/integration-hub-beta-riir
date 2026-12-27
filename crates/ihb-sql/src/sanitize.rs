@@ -45,6 +45,9 @@ pub fn sanitize_sql_error(message: &str) -> String {
 
 /// The three redactions in turn, or `Unsplittable` if any cut failed.
 fn redact(message: &str) -> Result<String, Unsplittable> {
+    if message.to_ascii_lowercase().contains("login failed") {
+        return Err(Unsplittable);
+    }
     let step = redact_parenthesised(message, "the duplicate key value is")?;
     let step = redact_quoted(&step, "truncated value:")?;
     redact_conversion_value(&step)
@@ -113,10 +116,13 @@ fn redact_parenthesised(text: &str, needle: &str) -> Result<String, Unsplittable
                 out.push('(');
                 out.push_str(MASK);
                 rest = cut(inside, close)?.1;
+                if !matches!(rest.trim_end(), ")" | ").") {
+                    return Err(Unsplittable);
+                }
                 continue;
             }
         }
-        rest = tail;
+        return Err(Unsplittable);
     }
     out.push_str(rest);
     Ok(out)
@@ -133,13 +139,13 @@ fn redact_quoted(text: &str, needle: &str) -> Result<String, Unsplittable> {
         let after_ws = tail.trim_start();
         out.push_str(head);
         out.push_str(matched);
-        if let Some(after) = after_quoted(after_ws) {
-            out.push_str(before(tail, after_ws)?);
-            push_masked_quote(&mut out);
-            rest = after;
-        } else {
-            rest = tail;
+        let after = after_quoted(after_ws).ok_or(Unsplittable)?;
+        if !matches!(after.trim_end(), "" | ".") {
+            return Err(Unsplittable);
         }
+        out.push_str(before(tail, after_ws)?);
+        push_masked_quote(&mut out);
+        rest = after;
     }
     out.push_str(rest);
     Ok(out)
@@ -162,9 +168,12 @@ fn redact_conversion_value(text: &str) -> Result<String, Unsplittable> {
         let (matched, tail) = cut(from_needle, NEEDLE.len())?;
         out.push_str(head);
         out.push_str(matched);
-        if let Some(from_quote) = conversion_quote(tail)?
-            && let Some(after) = after_quoted(from_quote)
-        {
+        if let Some(from_quote) = conversion_quote(tail)? {
+            let after = after_quoted(from_quote).ok_or(Unsplittable)?;
+            let suffix = after.trim_end().to_ascii_lowercase();
+            if !suffix.is_empty() && !suffix.starts_with(" to ") {
+                return Err(Unsplittable);
+            }
             out.push_str(before(tail, from_quote)?);
             push_masked_quote(&mut out);
             rest = after;
@@ -306,9 +315,16 @@ mod tests {
     }
 
     #[test]
-    fn an_unterminated_value_is_left_alone() {
-        let raw = "converting the varchar value 'unterminated";
-        assert_eq!(sanitize_sql_error(raw), raw);
+    fn ambiguous_sql_values_are_suppressed() {
+        for raw in [
+            "converting the varchar value 'SENTINEL",
+            "Truncated value: 'O'SENTINEL'.",
+            "converting varchar value 'O'SENTINEL' to int",
+            "The duplicate key value is (x)SENTINEL).",
+            "Login failed for user 'SENTINEL'.",
+        ] {
+            assert_eq!(sanitize_sql_error(raw), MASK);
+        }
     }
 
     #[test]
@@ -326,13 +342,13 @@ mod tests {
     }
 
     #[test]
-    fn whitespace_before_the_bracket_is_kept_and_an_open_bracket_is_left_alone() {
+    fn whitespace_before_the_bracket_is_kept_and_open_brackets_fail_closed() {
         assert_eq!(
-            sanitize_sql_error("the duplicate key value is \t (SECRET) end"),
-            "the duplicate key value is \t (***) end"
+            sanitize_sql_error("the duplicate key value is \t (SECRET)."),
+            "the duplicate key value is \t (***)."
         );
         let open = "the duplicate key value is (SECRET never closed";
-        assert_eq!(sanitize_sql_error(open), open);
+        assert_eq!(sanitize_sql_error(open), MASK);
     }
 
     #[test]
@@ -344,6 +360,6 @@ mod tests {
             !clean.contains("A1") && !clean.contains("B2") && !clean.contains("C3"),
             "{clean}"
         );
-        assert_eq!(clean.matches("'***'").count(), 3, "{clean}");
+        assert_eq!(clean, MASK, "ambiguous multi-value error");
     }
 }

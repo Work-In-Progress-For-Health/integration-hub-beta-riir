@@ -2,7 +2,9 @@
 //!
 //! Implements `spec/12-message-store.md` §2.1, §2.2 and §5.6.
 
-use ihb_sql::{SqlError, chunks, sanitize_sql_error};
+#[cfg(test)]
+use ihb_sql::sanitize_sql_error;
+use ihb_sql::{SqlError, chunks};
 use time::OffsetDateTime;
 
 use crate::record::Record;
@@ -117,10 +119,10 @@ where
         client
             .query(statement(chunk.len()), &parameters)
             .await
-            .map_err(|error| SqlError::Statement(sanitize_sql_error(&error.to_string())))?
+            .map_err(|error| SqlError::Statement(ihb_sql::error::driver_reason(&error)))?
             .into_results()
             .await
-            .map_err(|error| SqlError::Statement(sanitize_sql_error(&error.to_string())))?;
+            .map_err(|error| SqlError::Statement(ihb_sql::error::driver_reason(&error)))?;
     }
 
     Ok(())

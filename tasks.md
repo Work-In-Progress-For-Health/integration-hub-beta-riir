@@ -1557,7 +1557,7 @@ across the workspace:
       `containers/{supply-chain-inventory,vulnerability-exceptions}.json`,
       `pipeline-ado/container-rescan.yml`, `.github/workflows/containers.yml`,
       and `docs/container-supply-chain.md`.
-- [x] **Live verification**: passed the 4-step Podman independence test for
+- [x] **Historical same-host verification** (scope corrected in F14) for
       `dashboard` (`0.2.3`, Rust `1.101.0`): Docker/Google blocked online build +
       Trivy scan (`os_packages=0, rust_packages=148, blocking=0, excepted=0, unfixed_high_critical=0`),
       offline `cargo vendor --locked` rebuild (`--network=none --pull=never`),
@@ -1583,8 +1583,80 @@ across the workspace:
       deploy jobs.
 - [ ] **Remaining — Hub team**: decide whether to stand up an in-estate `zot`
       registry mirror alongside ACR for container image independence.
-- [ ] **Remaining — Maintainer**: update `cmd_check_digests` in
-      `xtask/src/containers.rs` to query the registry manifest list digest
-      directly (e.g. OCI `Accept: application/vnd.oci.image.index.v1+json` HTTP
-      `HEAD` `Docker-Content-Digest` or `skopeo`) instead of hashing
-      pretty-printed `podman manifest inspect` stdout.
+- [x] **Registry digest comparison** `cmd_check_digests` now hashes
+      the raw registry manifest returned by `skopeo inspect --raw` and
+      reports an error if an upstream cannot be inspected.
+
+## Cutover audit and Claude co-author review (2026-12-27)
+
+Priorities below refer to the [26 December audit](docs/audits/2026-12-26.md).
+The review covered 97 commits crediting Claude between 22 and 25 December.
+F02's wrapper regression came from `9209f58`. The direct outcome defect,
+F01 and F03 were already present. F04 concerns the later container build.
+For delivery changes, reproduce the failure through the actual transport or
+processor and assert the broker disposition as well as the request count.
+
+### P0 — cutover blockers
+
+- [x] **F01** Preserve a Promptly 202 across truncated, oversized and stalled
+  bodies. Poll a usable status header or dead-letter unconfirmed after one POST
+  (spec/10 §8.2a).
+- [x] **F02** Reject malformed direct and wrapped outcomes before recording
+  delivery. Test both immediate and polled responses, including valid controls
+  (spec/10 §8.1–§8.2a).
+- [x] **F03** Keep PID-derived SOAP authorities out of faults, events and logs
+  while retaining the permitted MSH diagnostic (spec/index §0.8, spec/08 §3.1, §4, §5.4).
+- [x] **F04** Fix the hosted x86-64 musl link failure. Verify both executables
+  in the scratch image retain audit metadata and require no interpreter or
+  shared libraries (spec/18 §2).
+
+### P1 — correctness and verification
+
+- [x] **F05** Enforce the minimum poll interval introduced by `9209f58` on
+  every GET retry, including 429, 5xx, refresh and transport failures. Test
+  request timestamps against the overall deadline (spec/10 §8.2b).
+- [x] **F06** Dead-letter invalid UTF-8 without blocking valid successors.
+- [x] **F07** Prevent SQL errors from disclosing echoed values and usernames.
+- [x] **F08** Redact credentials and payloads from REST debug output.
+- [x] **F09** Reject batch sizes outside the broker's range at startup.
+- [x] **F10** Bound aggregate MLLP frame memory across connections.
+- [x] **F11** Exercise SOAP startup and forwarding in its own smoke test.
+- [x] **F12** Fail scheduled rescans on missing images or inventory errors.
+- [x] **F13** Require signing and consistent scan policy before release pushes.
+- [x] **F14** Report independent container checks only when verified.
+- [x] **F15** Bind package provenance to the image's actual build inputs.
+- [x] **F16** Invalidate cached gate passes when untracked sources change.
+- [x] **Live test discovery** Replace the literal source matching added in
+  `ae5c76b` with feature-aware target discovery. Prove new tests cannot be
+  skipped when gated in Cargo manifests or individual modules. Preserve
+  the separate Compose and manual Cosmos suites (spec/21 §8.1.2).
+
+### P2 — maintenance
+
+- [x] **F17** Distinguish nightly lock contention from I/O failure.
+- [x] **F18** Assert successful validation before timing conforming fixtures.
+- [x] **F19** Correct stale MSRV, deployment layout, Compose counts and frame defaults.
+- [x] **Origin checks** Prevent drift between the BusWatch and dashboard
+  middleware duplicated in `1e2bfaa` with shared policy code or a common
+  set of contract tests (spec/14 §3.7, spec/15 §2.4).
+
+### Local verification and rollout
+
+The SOAP image and health probe passed static ELF and dependency metadata
+checks on linux/amd64 and linux/arm64. The ARM64 scan using the cached
+Trivy database identified 227 Rust packages with no blocking findings.
+The 229-component SBOM and signed bundle passed both verifiers locally.
+Both rejected a re-signed statement with a mismatched subject digest.
+
+The SOAP smoke test read the fixture back from Service Bus and confirmed
+clean shutdown. The dashboard test observed the service POST at its TLS
+peer. The validation benchmark passed its conforming and invalid controls.
+Simulated list failures, absent releases and empty inventory failed the
+rescan. In an expanded Azure job with local stand-ins, missing keys and
+scan, package or verification errors each stopped all pushes.
+
+Hosted runs still need the Hub team’s signing material, trusted signer
+configuration and read access to the deployed image inventory. Configure
+`IHB_RELEASE_IMAGES` on both schedulers as described in
+[the supply-chain guide](docs/container-supply-chain.md). A local test
+key and same-host restore do not establish independent trust or portability.

@@ -2,7 +2,7 @@
 //!
 //! Implements `spec/07-hl7-server.md` §2 and the shutdown of §8.
 //!
-//! Framing is [`hl7_2_mllp::Framer`]; everything here is what to do with
+//! Framing is [`hl7_2_mllp::decode`]; everything here is what to do with
 //! what it produces, and when to hang up.
 //!
 //! # A failure is a NACK, then a close
@@ -16,7 +16,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use hl7_2_mllp::{Error as FramingError, Framer};
+use hl7_2_mllp::{CARRIAGE_RETURN, END_BLOCK, START_BLOCK};
 use ihb_bus::sink::MessageSink;
 use ihb_runtime::shutdown::Watcher;
 use ihb_telemetry::events::EventLogger;
@@ -50,6 +50,8 @@ const INVALID_ENCODING: &str = "Invalid message encoding";
 pub struct Limits {
     /// Connections served at once; more wait in the listen backlog.
     pub connections: usize,
+    /// Aggregate framed wire bytes (`§2.8`). One configured frame always fits.
+    pub frame_bytes: usize,
     /// From a frame's first byte to its last. Never less than the read
     /// timeout.
     pub frame: Duration,
@@ -61,6 +63,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             connections: 512,
+            frame_bytes: 64 * 1024 * 1024,
             frame: Duration::from_secs(300),
             drain: Duration::from_secs(20),
         }
@@ -112,6 +115,15 @@ where
     S: MessageSink + 'static,
     M: Mint + 'static,
 {
+    // Reserve a whole frame before buffering any of it. Incremental
+    // reservations could deadlock if every peer holds half a frame.
+    let slots = limits
+        .frame_bytes
+        .checked_div(pipeline.config().max_message_size)
+        .ok_or_else(|| io::Error::other("MAX_MESSAGE_SIZE_BYTES must be positive"))?;
+    let permits = std::sync::Arc::new(tokio::sync::Semaphore::new(
+        slots.max(1).min(limits.connections),
+    ));
     let listener = TcpListener::bind(address).await?;
     let bound = listener.local_addr().unwrap_or(address);
     tracing::info!(%bound, "MLLP listener started");
@@ -138,8 +150,9 @@ where
                 Ok((stream, peer)) => {
                     let pipeline = std::sync::Arc::clone(&pipeline);
                     let watcher = watcher.clone();
+                    let permits = permits.clone();
                     connections.spawn(async move {
-                        let served = handle_connection(stream, &pipeline, &watcher, limits.frame);
+                        let served = handle_connection(stream, &pipeline, &watcher, limits.frame, &permits);
                         if let Err(error) = served.await {
                             // An I/O error on one connection is that
                             // connection's problem. The peer will retry.
@@ -188,11 +201,16 @@ async fn drain(mut connections: tokio::task::JoinSet<()>, limit: Duration) {
     clippy::too_many_lines,
     reason = "one read-frame-ack loop; its arms share the framer and the connection state"
 )]
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "the permit must survive partial reads until the frame buffer is released"
+)]
 async fn handle_connection<E, S, M>(
     mut stream: TcpStream,
     pipeline: &Pipeline<E, S, M>,
     watcher: &Watcher,
     frame_limit: Duration,
+    permits: &tokio::sync::Semaphore,
 ) -> io::Result<()>
 where
     E: MessageSink,
@@ -208,15 +226,10 @@ where
     )
     .with_redaction(pipeline.config().redaction_enabled);
 
-    // `hl7-2-mllp`'s internal 16 MiB default is disabled so `limit`
-    // (`MAX_MESSAGE_SIZE_BYTES`, 100 MiB by default per §6) always governs.
-    let mut framer = Framer::new().with_limit(usize::MAX);
-    // The framer's buffer is not readable, and §2.3 needs the bytes that
-    // accumulated in order to log the first thousand of them. This mirrors
-    // it: after every extraction or skipped inter-frame whitespace it is
-    // trimmed to whatever the framer still holds, so the two stay in step
-    // without guessing at frame widths.
-    let mut accumulated: Vec<u8> = Vec::new();
+    // One wire buffer, also used for partial-message reporting. Borrow
+    // its payload for processing, then release it before the permit.
+    let mut permit = None;
+    let mut accumulated = Vec::new();
     let mut saw_first_frame = false;
     let mut chunk = vec![0_u8; 8192];
     // §2.8 — runs from a frame's first byte, and is only looked at while one is
@@ -242,9 +255,9 @@ where
             Some(Ok(0)) => {
                 // §2.7 — the peer closed. If a frame was half-arrived, say
                 // so: that message is lost and nobody else will report it.
-                if !framer.is_empty() {
+                if !accumulated.is_empty() {
                     tracing::warn!(
-                        buffered = framer.buffered(),
+                        buffered = accumulated.len(),
                         "peer closed mid-frame; the partial message is lost"
                     );
                 }
@@ -276,116 +289,89 @@ where
         let mut received = chunk
             .get(..read)
             .ok_or_else(|| io::Error::other("a read reported more than the buffer"))?;
-        // §2.6.1 — ignore `<CR>`/`<LF>` between complete frames, while still
-        // rejecting leading junk before the first frame (`§2.4`).
-        if saw_first_frame && accumulated.is_empty() {
-            let ws = received
-                .iter()
-                .take_while(|b| matches!(**b, b'\r' | b'\n'))
-                .count();
-            received = received.get(ws..).unwrap_or(&[]);
-            if received.is_empty() {
-                continue;
+        while !received.is_empty() {
+            if accumulated.is_empty() {
+                if saw_first_frame {
+                    // §2.6.1 allows CR/LF only between complete frames.
+                    while let Some((&CARRIAGE_RETURN | &b'\n', rest)) = received.split_first() {
+                        received = rest;
+                    }
+                    if received.is_empty() {
+                        break;
+                    }
+                }
+                if received.first() != Some(&START_BLOCK) {
+                    tracing::debug!("bytes outside a frame; closing");
+                    return Ok(());
+                }
+                frame_clock = Box::pin(tokio::time::sleep(frame_limit));
+                permit = Some(tokio::select! {
+                    biased;
+                    () = watcher.wait() => return Ok(()),
+                    () = frame_clock.as_mut() => return Ok(()),
+                    slot = permits.acquire() => slot.map_err(io::Error::other)?,
+                });
+                accumulated
+                    .try_reserve_exact(limit)
+                    .map_err(io::Error::other)?;
             }
-        }
-        let was_empty = accumulated.is_empty();
-        if was_empty {
-            frame_clock = Box::pin(tokio::time::sleep(frame_limit));
-        }
-        let prev_ended_with_fs = accumulated.last().copied() == Some(0x1c);
-        accumulated.extend_from_slice(received);
-        framer.push(received);
 
-        // `hl7_2_mllp::Framer::next_frame` scans the full buffer linearly per
-        // call. When mid-frame (`!was_empty`), only `<FS>` (0x1c), `<VT>` (0x0b),
-        // or the `<CR>` completing a trailing `<FS>` can change `Ok(None)`;
-        // otherwise `accumulated` cannot yield a frame or framing error yet, and
-        // we still enforce `limit` right away.
-        let need_frame_scan =
-            was_empty || prev_ended_with_fs || received.iter().any(|b| matches!(*b, 0x1c | 0x0b));
-        if !need_frame_scan {
-            if accumulated.len() > limit {
-                reject_oversize(&mut stream, &events, &accumulated, limit, accumulated.len()).await;
+            // Only scan the new bytes. Include the byte after FS if present,
+            // leaving pipelined frames for the next iteration (§2.5).
+            let width = if accumulated.last() == Some(&END_BLOCK) {
+                1
+            } else if let Some(end) = received.iter().position(|byte| *byte == END_BLOCK) {
+                end.checked_add(2)
+                    .ok_or_else(|| io::Error::other("frame offset overflow"))?
+                    .min(received.len())
+            } else {
+                received.len()
+            };
+            let (piece, rest) = received
+                .split_at_checked(width)
+                .ok_or_else(|| io::Error::other("invalid frame boundary"))?;
+            received = rest;
+            let size = accumulated
+                .len()
+                .checked_add(piece.len())
+                .ok_or_else(|| io::Error::other("frame size overflow"))?;
+            if size > limit {
+                if accumulated.len() < MAX_PARTIAL_MESSAGE_LOG_SIZE {
+                    accumulated.extend(
+                        piece.iter().take(
+                            MAX_PARTIAL_MESSAGE_LOG_SIZE
+                                .checked_sub(accumulated.len())
+                                .ok_or_else(|| io::Error::other("partial size overflow"))?,
+                        ),
+                    );
+                }
+                reject_oversize(&mut stream, &events, &accumulated, limit, size).await;
                 return Ok(());
             }
-            continue;
-        }
-
-        // §2.5 — every frame in this read gets its own reply. The Python
-        // read until its buffer *ended* with <FS><CR> and so answered two
-        // frames once; see plan.md §9.1.
-        loop {
-            match framer.next_frame() {
-                Ok(Some(frame)) => {
-                    saw_first_frame = true;
-                    // Keep `accumulated` aligned with what the framer still
-                    // holds, which is exactly its tail.
-                    // The framer cannot hold more than was read; if it claims
-                    // to, the two have diverged and the connection is closed
-                    // rather than draining a wrong amount (RCA-INT-4).
-                    let consumed = accumulated
-                        .len()
-                        .checked_sub(framer.buffered())
-                        .ok_or_else(|| io::Error::other("the framer holds more than was read"))?;
-
-                    // §2.3 — check framed wire size (`<VT>` + payload + `<FS><CR>`)
-                    // per frame so pipelined valid frames in one read never
-                    // trip the limit together.
-                    let framed_size = frame.len().checked_add(3);
-                    if framed_size.is_none_or(|size| size > limit) {
-                        let raw_frame = accumulated.get(..consumed).unwrap_or(&accumulated);
-                        let reported_size = framed_size.unwrap_or(raw_frame.len());
-                        reject_oversize(&mut stream, &events, raw_frame, limit, reported_size)
-                            .await;
-                        return Ok(());
-                    }
-
-                    accumulated.drain(..consumed);
-                    // Drain any `<CR>`/`<LF>` separator before the next frame in the same read (§2.6.1).
-                    let inter_ws = accumulated
-                        .iter()
-                        .take_while(|b| matches!(**b, b'\r' | b'\n'))
-                        .count();
-                    if inter_ws > 0 {
-                        accumulated.drain(..inter_ws);
-                        framer = Framer::new().with_limit(usize::MAX);
-                        framer.push(&accumulated);
-                    }
-
-                    if !serve_frame(&mut stream, pipeline, &events, &frame).await? {
-                        return Ok(());
-                    }
-                    // What is left starts another frame, and the time spent
-                    // serving this one is not the peer's.
-                    frame_clock = Box::pin(tokio::time::sleep(frame_limit));
-                }
-                Ok(None) => {
-                    if accumulated.len() > limit {
-                        reject_oversize(
-                            &mut stream,
-                            &events,
-                            &accumulated,
-                            limit,
-                            accumulated.len(),
-                        )
-                        .await;
-                        return Ok(());
-                    }
-                    break;
-                }
-                Err(FramingError::LeadingBytes(count)) => {
-                    // §2.4 — closed without a reply **and without an
-                    // event**. This is a peer speaking something that is
-                    // not MLLP, not a message that failed; logging it as a
-                    // message failure would fill the event stream with
-                    // port scans.
-                    tracing::debug!(count, "bytes outside a frame; closing");
+            if piece
+                .iter()
+                .skip(usize::from(accumulated.is_empty()))
+                .any(|b| *b == START_BLOCK)
+            {
+                tracing::debug!("embedded start block; closing");
+                return Ok(());
+            }
+            let complete = accumulated.last() == Some(&END_BLOCK)
+                || piece
+                    .split_last()
+                    .is_some_and(|(_, prefix)| prefix.last() == Some(&END_BLOCK));
+            accumulated.extend_from_slice(piece);
+            if complete {
+                let Ok(frame) = hl7_2_mllp::decode(&accumulated) else {
+                    tracing::debug!("invalid MLLP trailer; closing");
+                    return Ok(());
+                };
+                if !serve_frame(&mut stream, pipeline, &events, frame).await? {
                     return Ok(());
                 }
-                Err(error) => {
-                    tracing::error!(%error, "MLLP framing failed; closing");
-                    return Ok(());
-                }
+                saw_first_frame = true;
+                drop(std::mem::take(&mut accumulated));
+                drop(permit.take());
             }
         }
     }

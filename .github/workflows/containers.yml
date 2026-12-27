@@ -78,6 +78,15 @@ jobs:
       - name: Verify static container policy
         run: cargo xtask verify-containers
 
+      - name: Rescan deployed releases
+        if: github.event_name == 'schedule'
+        env:
+          RELEASE_IMAGES: ${{ vars.IHB_RELEASE_IMAGES }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$RELEASE_IMAGES" > "$RUNNER_TEMP/released-images"
+          cargo xtask container rescan --inventory "$RUNNER_TEMP/released-images"
+
       - name: Run 4-step independence test and smoke check
         env:
           CONTAINERS_REGISTRIES_CONF: ${{ github.workspace }}/containers/registries-independent.conf

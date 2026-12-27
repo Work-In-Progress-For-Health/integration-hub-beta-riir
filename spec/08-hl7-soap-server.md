@@ -128,7 +128,8 @@ the process with it when it was told to stop. Tests:
 | Structure not allowed | 400 | `Client.Validation` | `Unsupported HL7 message structure '{s}'. Allowed values: {sorted, comma-space}` |
 | No schema for the group and structure | 500 | `Server.Configuration` | `SOAP schema mapping is not configured.` |
 | Schema validation failed | 400 | `Client.Validation` | `Payload schema validation failed: {reason}` |
-| Authority not allowed | 403 | `Client.Authorization` | `Assigning authority '{a}' is not authorised. Allowed values: {sorted, comma-space}` |
+| MSH authority not allowed | 403 | `Client.Authorization` | `Assigning authority '{a}' is not authorised. Allowed values: {sorted, comma-space}` |
+| PID authority not allowed | 403 | `Client.Authorization` | `Assigning authority at PID.3/CX.4/HD.1 is not authorised.` |
 | XML → ER7 conversion failed | 400 | `Client.Validation` | `Unable to convert XML payload to ER7 format.` |
 | Anything else | 500 | `Server` | `Unexpected server error while processing SOAP request.` |
 
@@ -226,8 +227,10 @@ missing message control id renders as empty.
 §5.4 A fault string MUST NOT contain a field value; §3.1's schema-validation
 fault carries the reason and path from
 [`06-validation.md`](06-validation.md) §3.3.3 and nothing more. The two
-exceptions are §3.1's own: the structure and the authority, which the sender
-chose and operators match on.
+exceptions are the structure and the MSH-3 or MSH-4 authority (§3.1).
+The PID fallback is used only for authorization. Its value must never enter
+faults, logs or events. This correction (2026-12-27, audit F03) follows
+spec/index §0.8 and the MSH allow-list in spec/04 §2.6.
 
 §5.5 The conversion of step 10 refuses a payload that does not convert exactly
 ([`06-validation.md`](06-validation.md) §5.10): an element whose name gives no

@@ -42,7 +42,7 @@ is read-only apart from `/tmp`.
 §2.1 ~~Two-stage build, distroless (`gcr.io/distroless/cc-debian12:nonroot`) built from `docker/Dockerfile` and `docker.io/library/rust:1.100.1-bookworm`.~~ *Superseded by [`containerization-with-podman/index.md`](containerization-with-podman/index.md):* three-stage build in root **`Containerfile`**, built with `podman build --format oci`:
 
 - **Stage 1 (`toolchain`)**: `public.ecr.aws/debian/debian:12-slim` pinned by SHA-256 digest (no Docker Hub, no Google), installing verified Debian build tools, linking Linux UAPI headers for musl, and installing SHA-256-verified standalone Rust matching `rust-toolchain.toml` from `static.rust-lang.org` plus `cargo-auditable v0.7.8`.
-- **Stage 2 (`build`)**: builds static `*-unknown-linux-musl` executables (`+crt-static`, `--locked`) via `cargo auditable build` so `.dep-v0` crate dependency metadata is embedded for scanners; verifies with `readelf` that neither `PT_INTERP` nor `DT_NEEDED` exists and that `.dep-v0` is present; assembles minimal `/rootfs` (`/etc/passwd`, `/etc/group`, `/usr/share/zoneinfo`, `/etc/ssl/certs`, `/tmp`).
+- **Stage 2 (`build`)**: builds static `*-unknown-linux-musl` executables (self-contained Rust LLD, `+crt-static`, `--locked`) via `cargo auditable build` so `.dep-v0` crate dependency metadata is embedded for scanners; verifies with `readelf` that neither `PT_INTERP` nor `DT_NEEDED` exists and that `.dep-v0` is present; assembles minimal `/rootfs` (`/etc/passwd`, `/etc/group`, `/usr/share/zoneinfo`, `/etc/ssl/certs`, `/tmp`).
 - **Stage 3 (runtime)**: `FROM scratch`, `USER 5678:5678`, `ENV HEALTH_CHECK_HOST=0.0.0.0`, `ENV HOST=0.0.0.0`, `ENV SSL_CERT_FILE=""`, exec-form `ENTRYPOINT ["/usr/local/bin/service"]`, no shell or package manager.
 
 ```sh
@@ -52,6 +52,18 @@ podman build --format oci -f Containerfile --build-arg BIN=<service> -t ihb-rs/<
 §2.1.1 **Policy & supply-chain verification.** `cargo xtask verify-containers` enforces `Containerfile`-only builds, SHA-256 pinning, version notes, blocked Docker/Google registries, secret exclusions in `.containerignore`, loopback-bound Compose ports, least-privilege Compose defaults (`user: 5678:5678`, `read_only: true`, `tmpfs /tmp`, `cap_drop: [ALL]`, `no-new-privileges`, `cpus`, `mem_limit`, `pids_limit`), valid vulnerability exceptions, and complete supply-chain inventory (`containers/supply-chain-inventory.json`).
 
 §2.1.2 **Scanning, SBOM, provenance & signing.** `cargo xtask container scan|package|verify-release|smoke|check-digests|rescan|test-independence` scans unpacked OCI layouts with Trivy against `ghcr.io/aquasecurity/trivy-db:2` (never `mirror.gcr.io`), enforces `rustbinary` package coverage (`>= 50`), blocks fixable HIGH/CRITICAL and KEV findings, generates CycloneDX SBOM + SLSA v1 build provenance, and signs/verifies with independent OpenSSH Ed25519 keys (`ssh-keygen -Y`, namespace `ihb-oci-release-v1`). Standalone host verification lives in `containers/verify-and-load.sh`.
+
+For audit F11–F15, release jobs must apply that same policy, sign and verify
+before pushing. The build records its binary, revision, Rust version and
+Containerfile and Cargo.lock hashes in the image config. Packaging and both
+verifiers bind provenance to this config, its creation time and the manifest
+digest so a different checkout cannot supply the build identity. Weekly
+scans require a nonempty inventory of deployed digests and fail on missing
+coverage. The SOAP smoke test requires TLS, WSDL, a synthetic forward
+verified at the broker and clean shutdown. Report same-host reload, separate
+host verification, independent trust and registry round trips separately.
+A service DNS/TLS check needs positive evidence at the peer.
+
 
 §2.1.3 **Self-hosted OCI registry.** `local/docker-compose.yml` provides `zot` (`--profile registry`, digest-pinned, read-only, loopback `127.0.0.1:5050:5000`) as a replaceable primary/local OCI registry. `containers/publish-release.sh` and `containers/restore-release.sh` verify and push portable OCI archives to any OCI 1.1 registry.
 

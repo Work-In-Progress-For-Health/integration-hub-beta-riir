@@ -101,9 +101,16 @@ is far above what a working sender does.
 | A frame, first byte to last | 300 s, or `MLLP_TIMEOUT_SECONDS` when that is longer | As a timeout in the middle of a frame (§2.6) |
 | Pause after a failed accept | 100 ms | |
 
+To keep partial frames within the 256 MiB container (audit F10), share
+64 MiB of frame buffers across connections. A slot reserves one configured
+maximum frame, with one slot for a maximum above 64 MiB. Wait for a slot
+after the first read, bounded by the frame deadline and shutdown. Release
+the single wire buffer and slot after serving a frame or closing the
+connection. Each connection also has an 8 KiB socket read buffer.
+
 The read timeout alone bounds nothing: it restarts at every byte, so a peer
 sending one every 29 seconds held its connection, and shutdown, for ever. At
-300 s a message of the largest size allowed by default (100 MiB) needs under
+300 s a message at the 100 MiB ceiling (1 MiB by default) needs under
 3 Mbit/s. A failed accept is retried after a pause because the usual cause, no
 file descriptors left, fails every accept at once and the loop then spun.
 The time taken to serve a frame does not count against the next. Tests:

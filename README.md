@@ -39,7 +39,7 @@ cargo test  --workspace
 ```
 
 Development happens on current stable. The **minimum supported Rust version
-is current stable minus two** — 1.98 at the time of writing — recorded in
+is current stable minus two** — 1.99 at the time of writing — recorded in
 the root `Cargo.toml` and checked by the gate. See
 [`spec/rust-msrv-n-minus-2.md`](spec/rust-msrv-n-minus-2.md).
 
@@ -148,7 +148,7 @@ agents/             longer per-area guides for agents
 docs/               cutover runbook, deviation sign-off
 xtask/              workspace automation
 local/              Compose stack, .env files, sample messages
-docker/             one parameterised Dockerfile for every service
+Containerfile       one parameterised Podman build for every service
 pipeline-ado/       Azure DevOps build definitions
 fuzz/               fuzz targets (own workspace; needs nightly)
 crates/

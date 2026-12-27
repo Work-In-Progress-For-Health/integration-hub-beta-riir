@@ -321,10 +321,12 @@ async fn a_body_that_is_not_utf8_is_refused() {
     let message = bus.receive(INGRESS, 1).pop().unwrap();
 
     let (mut runtime, egress) = runtime(false);
-    let outcomes = runtime.process_batch(std::slice::from_ref(&message)).await;
-
-    assert!(!outcomes[0].is_handled());
-    assert_eq!(egress.all_sent(EGRESS), Vec::new());
+    let next = received(MESSAGE, tracking()).await;
+    let outcomes = runtime.process_batch(&[message, next]).await;
+    assert!(
+        matches!(&outcomes[..], [Outcome::DeadLetter {reason, ..}, Outcome::Handled] if reason == "InvalidMessageEncoding")
+    );
+    assert_eq!(egress.all_sent(EGRESS).len(), 1);
 }
 
 /// A transformer that corrects one outgoing property, as PIMS does.

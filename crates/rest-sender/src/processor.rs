@@ -328,6 +328,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn malformed_outcomes_never_confirm_delivery() {
+        // spec/10 §8.1–§8.2a. Both the direct and wrapped forms can
+        // arrive immediately or on a poll after acceptance.
+        let memory = opentelemetry_sdk::metrics::InMemoryMetricExporter::default();
+        let provider = opentelemetry_sdk::metrics::SdkMeterProvider::builder()
+            .with_periodic_exporter(memory.clone())
+            .build();
+        let metrics = Metrics::new("w", "m", "h", "p").reporting_to(&provider);
+        let events = EventLogger::new("w", "m");
+        let message = inbound(BUNDLE);
+        for malformed in [
+            r#"{"resourceType":"Patient"}"#,
+            r#"{"resourceType":"OperationOutcome","issue":{"severity":"error"}}"#,
+            r#"{"resourceType":"OperationOutcome"}"#,
+            r#"{"resourceType":"OperationOutcome","issue":[]}"#,
+            r#"{"resourceType":"OperationOutcome","issue":[{}]}"#,
+            r#"{"resourceType":"OperationOutcome","issue":[{"severity":"information"}]}"#,
+            r#"{"resourceType":"OperationOutcome","issue":[{"severity":"unknown","code":"invalid"}]}"#,
+        ] {
+            let wrapper = format!(
+                r#"{{"status":"DONE","details":{{"currentStage":"COMPLETE","operationOutcome":{malformed}}}}}"#
+            );
+            for body in [malformed, &wrapper] {
+                let mut direct = client(vec![reply(200, body)]);
+                assert_eq!(
+                    process_one(&message, &mut direct, &events, &metrics).await,
+                    Disposition::Abandon
+                );
+                assert_eq!(direct.transport_requests(), 1);
+                let mut poll = client(vec![
+                    reply(202, r#"{"statusUrl":"/s/1"}"#),
+                    reply(200, body),
+                ]);
+                assert!(
+                    matches!(process_one(&message, &mut poll, &events, &metrics).await,
+                    Disposition::DeadLetter { reason, .. } if reason == "PromptlyUnconfirmed")
+                );
+                assert_eq!(poll.transport_requests(), 2);
+            }
+        }
+        provider.force_flush().unwrap();
+        let sent = || {
+            memory
+                .get_finished_metrics()
+                .unwrap()
+                .iter()
+                .flat_map(opentelemetry_sdk::metrics::data::ResourceMetrics::scope_metrics)
+                .flat_map(opentelemetry_sdk::metrics::data::ScopeMetrics::metrics)
+                .any(|metric| metric.name() == ihb_telemetry::metrics::MESSAGES_SENT)
+        };
+        assert!(!sent());
+        let mut valid = client(vec![reply(200, OK)]);
+        assert_eq!(
+            process_one(&message, &mut valid, &events, &metrics).await,
+            Disposition::Complete
+        );
+        provider.force_flush().unwrap();
+        assert!(sent());
+    }
+
+    #[tokio::test]
     async fn a_body_that_is_not_a_message_bundle_is_dead_lettered_without_a_request() {
         for body in [
             "not json",

@@ -105,7 +105,7 @@ pub async fn run_with_config<T: PayloadTransformer + 'static>(
     shutdown.listen_for_signals();
 
     let source = LiveSource::new(&bus, config.receives_from());
-    let limit = u32::try_from(config.max_batch_size).unwrap_or(u32::MAX);
+    let limit = config.max_batch_size;
     let mut runtime = Runtime::new(config, transformer, egress);
     let metrics = runtime.metrics.clone();
 

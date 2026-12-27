@@ -154,8 +154,10 @@ RUN --mount=type=cache,id=ihb-rs-cargo-registry-v1,target=/usr/local/cargo/regis
     linker_env_key="CARGO_TARGET_$(echo "$musl_target" | tr 'a-z-' 'A-Z_')_LINKER"; \
     rustflags_env_key="CARGO_TARGET_$(echo "$musl_target" | tr 'a-z-' 'A-Z_')_RUSTFLAGS"; \
     export "${musl_env_key}=musl-gcc"; \
-    export "${linker_env_key}=musl-gcc"; \
-    export "${rustflags_env_key}=-C target-feature=+crt-static"; \
+    # Debian's musl-gcc specs inject an interpreter for -static-pie.
+    # Compile C with musl-gcc, then link with Rust's bundled musl CRT and LLD.
+    export "${linker_env_key}=rust-lld"; \
+    export "${rustflags_env_key}=-C target-feature=+crt-static -C link-self-contained=yes"; \
     export CARGO_NET_OFFLINE="${CARGO_NET_OFFLINE}"; \
     cargo auditable build --release --locked --target "${musl_target}" --bin "${BIN}" --bin health-probe; \
     cp "target/${musl_target}/release/${BIN}" /usr/local/bin/service; \

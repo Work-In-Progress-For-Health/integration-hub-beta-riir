@@ -14,15 +14,22 @@ use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 pub type Connected = Client<Compat<TcpStream>>;
 
 /// Why a connection did not open.
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 pub enum LoginError {
     /// No TCP connection. Says where to, which after a redirect is not the
     /// configured server.
     #[error("{0}")]
     Tcp(String),
     /// The server, or the protocol, refused.
-    #[error(transparent)]
-    Login(#[from] Error),
+    #[error("{}", crate::error::driver_reason(.0))]
+    Login(Error),
+}
+
+// Driver Debug and Display can both contain login names (§5.7).
+impl std::fmt::Debug for LoginError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
 }
 
 /// Connect to `server` and log in, following one redirect.
@@ -75,7 +82,9 @@ async fn login_to(
         .map_err(LoginError::Tcp)?;
     stream.set_nodelay(true).ok();
     // Boxed: the TLS handshake future is ~17 KB (`large_futures`).
-    Ok(Box::pin(Client::connect(config, stream.compat_write())).await?)
+    Box::pin(Client::connect(config, stream.compat_write()))
+        .await
+        .map_err(LoginError::Login)
 }
 
 /// Wait for `connecting`, but no longer than `limit` (§5.9).
@@ -104,6 +113,13 @@ fn format_host_port(server: &str, port: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_text_never_reaches_debug_or_display() {
+        let error = LoginError::Login(Error::Protocol("Login failed for user 'SENTINEL'".into()));
+        assert!(!format!("{error:?} {error}").contains("SENTINEL"));
+        assert!(std::error::Error::source(&error).is_none());
+    }
 
     const LIMIT: Duration = Duration::from_secs(15);
 

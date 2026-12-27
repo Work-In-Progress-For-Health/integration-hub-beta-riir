@@ -20,14 +20,11 @@ parameters:
   dockerfilePath: 'Containerfile'
   buildContext: '.'
   buildArgs: '' # e.g. "BIN=hl7-server"
-  enableVulnerabilityScanning: true
-  enableImageSigning: false
   retainImageCount: 50
   SEMANTIC_VERSION: ''
   releaseTag: ''
   protectedTags: 'prd,dr'
   protectedTagPattern: '(^|-)(dev|dte|tst|uat|ppd|load|prd|dr)$'
-  trivyDbRepository: 'ghcr.io/aquasecurity/trivy-db:2'
 
 jobs:
   - job: ${{ parameters.jobName }}
@@ -92,19 +89,22 @@ jobs:
           echo "##[endgroup]"
         displayName: 'Set up Podman'
 
-      - ${{ if eq(parameters.enableVulnerabilityScanning, true) }}:
-        - script: |
-            echo "##[group]Install Trivy and jq"
-            set -e
-            sudo apt-get update
-            sudo apt-get install -y wget apt-transport-https gnupg lsb-release jq
-            wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | sudo tee /usr/share/keyrings/trivy.gpg > /dev/null
-            echo "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb $(lsb_release -sc) main" | sudo tee /etc/apt/sources.list.d/trivy.list
-            sudo apt-get update
-            sudo apt-get install -y trivy
-            trivy --version
-            echo "##[endgroup]"
-          displayName: 'Install Container Security Tools'
+      - script: |
+          echo "##[group]Install Trivy and jq"
+          set -e
+          sudo apt-get update
+          sudo apt-get install -y wget apt-transport-https gnupg lsb-release jq
+          wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | sudo tee /usr/share/keyrings/trivy.gpg > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb $(lsb_release -sc) main" | sudo tee /etc/apt/sources.list.d/trivy.list
+          sudo apt-get update
+          sudo apt-get install -y trivy
+          trivy --version
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          echo "##vso[task.prependpath]$HOME/.cargo/bin"
+          echo "##[endgroup]"
+        displayName: 'Install Container Security Tools'
 
       - task: AzureCLI@2
         displayName: 'Authenticate with Azure Container Registry'
@@ -147,13 +147,13 @@ jobs:
           BUILD+=(--label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)")
           BUILD+=(--label "org.opencontainers.image.revision=$(Build.SourceVersion)")
           BUILD+=(--label "org.opencontainers.image.source=$(Build.Repository.Uri)")
-          BUILD+=(--file "${{ parameters.dockerfilePath }}")
-          if [ -n "${{ parameters.buildArgs }}" ]; then
-            IFS=',' read -ra ARGS <<< "${{ parameters.buildArgs }}"
-            for arg in "${ARGS[@]}"; do
-              BUILD+=(--build-arg "$arg")
-            done
-          fi
+          ARG='${{ parameters.buildArgs }}'
+          [[ "$ARG" =~ ^BIN=[a-zA-Z0-9_-]+$ ]]
+          BUILD+=(--label "wales.nhs.ihb.bin=${ARG#BIN=}")
+          BUILD+=(--label "wales.nhs.ihb.containerfile=$(sha256sum "${{ parameters.dockerfilePath }}" | awk '{print $1}')")
+          BUILD+=(--label "wales.nhs.ihb.lock=$(sha256sum Cargo.lock | awk '{print $1}')")
+          BUILD+=(--label "wales.nhs.ihb.rust=$(awk -F'"' '/^channel = / {print $2}' rust-toolchain.toml)")
+          BUILD+=(--file "${{ parameters.dockerfilePath }}" --build-arg "$ARG")
           BUILD+=("${{ parameters.buildContext }}")
 
           echo "Executing build command:"
@@ -163,105 +163,21 @@ jobs:
           echo "##[endgroup]"
         displayName: 'Build OCI Image'
 
-      - ${{ if eq(parameters.enableVulnerabilityScanning, true) }}:
-        # Scan BEFORE pushing any tag; fail the release on fixable HIGH/CRITICAL
-        # findings or missing `rustbinary` scanner coverage.
-        - script: |
-            echo "##[group]Scan OCI Image and Emit SBOM + Provenance"
-            set -euo pipefail
-            BUNDLE_DIR="$(Agent.TempDirectory)/release-bundle"
-            OCI_DIR="$(Agent.TempDirectory)/oci-unpack"
-            ARCHIVE="${BUNDLE_DIR}/$(IMAGE_NAME).oci.tar"
-            SBOM="${BUNDLE_DIR}/$(IMAGE_NAME).sbom.cdx.json"
-            SCAN_JSON="${BUNDLE_DIR}/$(IMAGE_NAME).trivy.json"
-            PROVENANCE="${BUNDLE_DIR}/$(IMAGE_NAME).provenance.json"
-            DIGEST_FILE="${BUNDLE_DIR}/$(IMAGE_NAME).digest.json"
-            mkdir -p "$BUNDLE_DIR" "$OCI_DIR"
-
-            podman save --format oci-archive --output "$ARCHIVE" \
-              "$(REGISTRY)/$(IMAGE_NAME):$(Build.BuildId)-$(SHORT_SHA)"
-            tar -xf "$ARCHIVE" -C "$OCI_DIR"
-
-            trivy image --input "$OCI_DIR" \
-              --db-repository "${{ parameters.trivyDbRepository }}" \
-              --scanners vuln,secret \
-              --list-all-pkgs \
-              --format json \
-              --output "$SCAN_JSON"
-
-            RUST_PKGS=$(jq '[.Results[]? | select(.Type == "rustbinary") | (.Packages // []) | length] | add // 0' "$SCAN_JSON")
-            echo "Detected rustbinary packages: ${RUST_PKGS}"
-            if [ "${RUST_PKGS}" -lt 50 ]; then
-              echo "##[error]Insufficient Trivy rustbinary coverage (${RUST_PKGS} < 50)"
-              exit 1
-            fi
-
-            trivy image --input "$OCI_DIR" \
-              --skip-db-update \
-              --scanners vuln,secret \
-              --ignore-unfixed \
-              --exit-code 1 \
-              --severity HIGH,CRITICAL \
-              --format table
-
-            trivy image --input "$OCI_DIR" \
-              --skip-db-update \
-              --format cyclonedx \
-              --output "$SBOM"
-
-            MANIFEST_DIGEST=$(jq -r '.manifests[0].digest' "${OCI_DIR}/index.json")
-            MANIFEST_HEX="${MANIFEST_DIGEST#sha256:}"
-            ARCHIVE_SHA=$(sha256sum "$ARCHIVE" | awk '{print $1}')
-            SBOM_SHA=$(sha256sum "$SBOM" | awk '{print $1}')
-            CONTAINERFILE_SHA=$(sha256sum "${{ parameters.dockerfilePath }}" | awk '{print $1}')
-            CARGO_LOCK_SHA=$(sha256sum Cargo.lock | awk '{print $1}')
-
-            cat > "$PROVENANCE" << EOF
-            {
-              "_type": "https://in-toto.io/Statement/v1",
-              "subject": [{ "name": "$(REGISTRY)/$(IMAGE_NAME):$(FULL_SEMANTIC_VERSION)", "digest": { "sha256": "${MANIFEST_HEX}" } }],
-              "predicateType": "https://slsa.dev/provenance/v1",
-              "predicate": {
-                "buildDefinition": {
-                  "buildType": "https://dhcw.nhs.wales/ihb-rs/podman-containerfile/v1",
-                  "externalParameters": { "gitCommit": "$(Build.SourceVersion)", "buildId": "$(Build.BuildId)" },
-                  "resolvedDependencies": [
-                    { "uri": "file://${{ parameters.dockerfilePath }}", "digest": { "sha256": "${CONTAINERFILE_SHA}" } },
-                    { "uri": "file://Cargo.lock", "digest": { "sha256": "${CARGO_LOCK_SHA}" } }
-                  ]
-                }
-              }
-            }
-            EOF
-            PROV_SHA=$(sha256sum "$PROVENANCE" | awk '{print $1}')
-
-            cat > "$DIGEST_FILE" << EOF
-            {
-              "schema_version": 1,
-              "image": "$(REGISTRY)/$(IMAGE_NAME):$(FULL_SEMANTIC_VERSION)",
-              "manifest_digest": "${MANIFEST_DIGEST}",
-              "oci_archive_sha256": "${ARCHIVE_SHA}",
-              "sbom_sha256": "${SBOM_SHA}",
-              "provenance_sha256": "${PROV_SHA}"
-            }
-            EOF
-            rm -rf "$OCI_DIR"
-            echo "##[endgroup]"
-          displayName: 'Scan OCI Image and Emit SBOM + Provenance'
-
-      - ${{ if eq(parameters.enableImageSigning, true) }}:
-        - script: |
-            echo "##[group]Sign Container Image Release Bundle"
-            set -euo pipefail
-            BUNDLE_DIR="$(Agent.TempDirectory)/release-bundle"
-            if [ -z "${SIGNING_KEY_FILE:-}" ] || [ ! -f "${SIGNING_KEY_FILE}" ]; then
-              echo "##[error]SIGNING_KEY_FILE secret file mount is required when enableImageSigning is true"
-              exit 1
-            fi
-            ssh-keygen -Y sign -f "${SIGNING_KEY_FILE}" -n ihb-oci-release-v1 "${BUNDLE_DIR}/$(IMAGE_NAME).digest.json"
-            ssh-keygen -Y sign -f "${SIGNING_KEY_FILE}" -n ihb-oci-release-v1 "${BUNDLE_DIR}/$(IMAGE_NAME).provenance.json"
-            echo "##[endgroup]"
-          displayName: 'Sign OCI Release Bundle'
+      - script: |
+          set -euo pipefail
+          test -r "${SIGNING_KEY_FILE:?missing signing key}"
+          test -r "${ALLOWED_SIGNERS_FILE:?missing trusted signer file}"
+          : "${RELEASE_SIGNER:?missing trusted signer identity}"
+          IMAGE="$(REGISTRY)/$(IMAGE_NAME):$(Build.BuildId)-$(SHORT_SHA)"
+          BUNDLE_DIR="$(Agent.TempDirectory)/release-bundle"
+          ARG='${{ parameters.buildArgs }}'
+          cargo xtask verify-containers
+          cargo xtask container scan --image "$IMAGE"
+          cargo xtask container package --image "$IMAGE" --bin "${ARG#BIN=}" \
+            --out "$BUNDLE_DIR" --signing-key "$SIGNING_KEY_FILE" --skip-db-update
+          cargo xtask container verify-release --bundle "$BUNDLE_DIR" \
+            --allowed-signers "$ALLOWED_SIGNERS_FILE" --signer "$RELEASE_SIGNER"
+        displayName: 'Scan OCI Image and Emit SBOM + Provenance'
 
       - script: |
           echo "##[group]Push Image"
@@ -401,9 +317,8 @@ jobs:
           pathToPublish: 'imageTag.txt'
           artifactName: 'imageTag'
 
-      - ${{ if eq(parameters.enableVulnerabilityScanning, true) }}:
-        - task: PublishBuildArtifacts@1
-          displayName: 'Publish OCI Verification Bundle'
-          inputs:
-            pathToPublish: '$(Agent.TempDirectory)/release-bundle'
-            artifactName: 'oci-verification'
+      - task: PublishBuildArtifacts@1
+        displayName: 'Publish OCI Verification Bundle'
+        inputs:
+          pathToPublish: '$(Agent.TempDirectory)/release-bundle'
+          artifactName: 'oci-verification'

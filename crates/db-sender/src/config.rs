@@ -172,7 +172,7 @@ pub struct AppConfig {
     /// `MAX_BATCH_SIZE`, in messages, default 10: how many are received per
     /// round. A transient failure abandons the rest of the batch, so a larger
     /// batch means more redelivery after one.
-    pub max_batch_size: usize,
+    pub max_batch_size: u32,
     /// `HL7_LOG_REDACTION_ENABLED`, default `true`: whether audit events
     /// redact the MSH text (`spec/04-observability.md` §2).
     pub redaction_enabled: bool,
@@ -396,6 +396,19 @@ mod tests {
         let mut pairs = valid();
         pairs.extend_from_slice(extra);
         AppConfig::from_pairs(pairs)
+    }
+
+    #[test]
+    fn the_broker_batch_limit_must_fit_u32() {
+        // spec/02 §5.1, spec/17 §2.4a.
+        let size = |value| with(&[("MAX_BATCH_SIZE", value)]);
+        assert_eq!(size("4294967295").unwrap().max_batch_size, u32::MAX);
+        assert!(
+            size("4294967296")
+                .unwrap_err()
+                .to_string()
+                .contains("MAX_BATCH_SIZE")
+        );
     }
 
     #[test]

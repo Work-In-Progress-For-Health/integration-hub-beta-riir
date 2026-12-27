@@ -837,3 +837,47 @@ async fn a_stalled_request_does_not_hold_shutdown_open() {
         .await
         .expect("the drain gave up on it");
 }
+
+#[tokio::test]
+async fn a_refused_pid_authority_never_reaches_a_fault_or_event() {
+    // spec/08 §3.1, §3.3, §4 and §5.4, spec/index §0.8.
+    // The server and its connection tasks run on this test's one thread.
+    use tracing_subscriber::fmt::MakeWriter;
+    struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl<'a> MakeWriter<'a> for Capture {
+        type Writer = <std::sync::Mutex<Vec<u8>> as MakeWriter<'a>>::Writer;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.0.make_writer()
+        }
+    }
+    let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let writer = Arc::clone(&output);
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(Capture(writer))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let server = start(&[]).await;
+    let request = concat!(
+        "<Envelope><Body><ADT_A05><PID><PID.3><CX.4>",
+        "<HD.1>PID_SENTINEL</HD.1>",
+        "</CX.4></PID.3></PID></ADT_A05></Body></Envelope>",
+    );
+    let answer = post(server.address, request).await;
+    assert_eq!(answer.status, 403);
+    assert!(answer.body.contains("Client.Authorization"));
+    assert!(!answer.body.contains("PID_SENTINEL"));
+    assert_eq!(server.bus.all_sent(EGRESS).len(), 0);
+    assert_eq!(server.bus.all_sent(STORE).len(), 0);
+    server.stop().await;
+    let log = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+    for expected in [
+        "VALIDATION_FAILED",
+        "MESSAGE_FAILED",
+        "SOAP request rejected",
+    ] {
+        assert!(log.contains(expected), "missing {expected}");
+    }
+    assert!(!log.contains("PID_SENTINEL"));
+}

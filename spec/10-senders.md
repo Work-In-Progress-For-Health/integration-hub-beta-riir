@@ -49,7 +49,12 @@ complete a message it did not deliver.
 12 return the acknowledgement's verdict
 ```
 
-§2.1 Step 11 emits `MESSAGE_PROCESSED` **even when the acknowledgement was
+§2.1 Invalid UTF-8 at step 1 is dead-lettered as InvalidMessageEncoding.
+The bytes never reach the store, receiver or log. Continue with the next
+message because redelivery cannot repair the encoding (spec/index §0.9,
+audit F06). Receiver NACK ordering in §3.7.1 is unchanged.
+
+Step 11 emits `MESSAGE_PROCESSED` **even when the acknowledgement was
 negative**. The Python does this, and the verdict is carried by the return
 value rather than the event. A negative acknowledgement is therefore visible
 as a `MESSAGE_PROCESSED` whose audit text names the code — not as a
@@ -496,12 +501,11 @@ Three patterns are replaced, case-insensitively: the parenthesised list
 after `The duplicate key value is` becomes `(***)`; the quoted text after
 `Truncated value:` becomes `'***'`; the quoted text after `converting [the]
 [type] value` becomes `'***'`. Quotes may contain a doubled `''`.
-**The redactor fails closed:** if it cannot prove that a cut lands inside the
-message (a split that is out of range or off a character boundary, which no
-input reaches today), the whole message becomes `***`, never the unredacted
-rest (RCA-P-9). The scanners hold remainders of the text, not byte offsets;
-they were checked against the offset-based version on 400,000 generated
-messages, and the two agreed on every one.
+Ambiguous boundaries and login refusals suppress the whole message.
+Driver diagnostics for SQL execution and login retain the native code
+where available and omit all free text. A delimiter inside an echoed
+value cannot be distinguished reliably from the end of a field (audit F07,
+spec/index §0.8, spec/12 §5.7). Classify failures before removing the text.
 
 §7.5 **Only the MSH is ever logged** (Caldicott principle 3). The extractor
 accepts ER7 (the first line starting `MSH`) or HL7 v2 XML (the `MSH` element,
@@ -772,6 +776,14 @@ GET   {status URL}                 until processing ends
   **delivered**, whatever the stage, because the `INTEGRATION` stage that
   follows may never end; any stage but `COMPLETE` means poll again; `COMPLETE`
   with an `OperationOutcome` is delivered.
+
+For immediate and wrapped outcomes, require resourceType OperationOutcome
+and a nonempty issue array with a recognized severity and nonblank code on
+each issue. A malformed outcome cannot establish success, even when the
+wrapper says COMPLETE (audit F02). VALIDATED can omit the outcome.
+A POST is accepted as soon as its 202 headers arrive. A missing, oversized
+or incomplete body cannot undo acceptance. Use Content-Location if available,
+otherwise apply §8.2a (audit F01).
 
 §8.2 **Outcomes.** One class per failure, each with one Service Bus action.
 

@@ -179,6 +179,8 @@ pub enum Settlement {
     Delivered,
     /// Not delivered. Abandon it, and everything behind it.
     Retry,
+    /// Invalid UTF-8 (`§2.1`). Dead-letter and continue with the next message.
+    InvalidEncoding,
     /// Rejected for good (`MSA-1 = AR`, `spec/10-senders.md` §3.7.1).
     /// Dead-letter it, and abandon everything behind it.
     DeadLetter {
@@ -255,12 +257,12 @@ where
         let error = DeliveryError::Unexpected("the message body is not valid UTF-8".to_string());
         tracing::error!("{}", error.log_line("unknown"));
         events.log_message_failed(
-            &String::from_utf8_lossy(&message.body),
+            "[Invalid message encoding]",
             &error.to_string(),
             Some(error.validation_result()),
             None,
         );
-        return Settlement::Retry;
+        return Settlement::InvalidEncoding;
     };
 
     // ---- Steps 2 and 3: the received metadata. ---------------------
@@ -786,7 +788,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_body_that_is_not_utf8_is_retried_and_never_delivered() {
+    async fn a_body_that_is_not_utf8_is_terminal_and_never_delivered() {
         // §2.1 step 1: undecodable text is not guessed at, and it does not
         // reach the receiver.
         let (settlement, stored) = run_with_store(
@@ -795,7 +797,7 @@ mod tests {
             "fallback",
         )
         .await;
-        assert_eq!(settlement, Settlement::Retry);
+        assert_eq!(settlement, Settlement::InvalidEncoding);
         assert_eq!(stored.len(), 0);
     }
 

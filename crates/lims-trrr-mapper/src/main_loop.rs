@@ -27,7 +27,7 @@ use crate::processor::{Disposition, process_one};
 
 /// The batch size when `MAX_BATCH_SIZE` is unset: upstream's `or 10`
 /// (`§11.2`), not the shared runtime's 100.
-pub const DEFAULT_BATCH_SIZE: usize = 10;
+pub const DEFAULT_BATCH_SIZE: u32 = 10;
 
 /// The identifiers when they are unset, which are upstream's (`§11.2`).
 pub const IDENTITY: Identity = Identity {
@@ -188,7 +188,7 @@ pub async fn run(default_service: &str) -> ExitCode {
     let finished = worker::run(
         &source,
         &mut handler,
-        u32::try_from(config.max_batch_size).unwrap_or(u32::MAX),
+        config.max_batch_size,
         &metrics,
         &shutdown.watcher(),
     )

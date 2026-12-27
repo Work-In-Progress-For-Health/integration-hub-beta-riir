@@ -96,12 +96,15 @@ where
         let reason = "the message body is not valid UTF-8".to_string();
         tracing::error!("Unexpected error during message processing: {reason}");
         events.log_message_failed(
-            &String::from_utf8_lossy(&message.body),
+            "[Invalid message encoding]",
             &reason,
             Some("Unexpected processing error"),
             None,
         );
-        return Outcome::not_handled(reason);
+        return Outcome::DeadLetter {
+            reason: "InvalidMessageEncoding".into(),
+            description: reason,
+        };
     };
 
     // ---- Steps 2 and 3: the incoming metadata. ---------------------

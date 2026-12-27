@@ -7,8 +7,8 @@
 /// # No credential, ever
 ///
 /// §5.7: a connection string, a username or a password MUST NOT appear in
-/// any log line or error, at any level. `tiberius`'s own errors do not
-/// carry them, and the variants here carry a *reason*, never the
+/// any log line or error, at any level. A driver can echo them, so the
+/// variants here carry a *reason*, never the
 /// configuration that produced it.
 ///
 /// That is why [`SqlError::Connect`] holds a string rather than the
@@ -36,6 +36,16 @@ pub enum SqlError {
     /// An AAD token could not be obtained.
     #[error("could not obtain a database access token: {0}")]
     Token(String),
+}
+
+/// A driver diagnostic with no server or credential text (spec/12 `§5.7`).
+/// The server's numeric error code remains available to operators.
+#[must_use]
+pub fn driver_reason(error: &tiberius::error::Error) -> String {
+    error.code().map_or_else(
+        || "SQL driver failure".to_string(),
+        |code| format!("SQL Server error {code}"),
+    )
 }
 
 #[cfg(test)]

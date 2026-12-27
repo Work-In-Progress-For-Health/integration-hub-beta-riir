@@ -113,7 +113,7 @@ pub async fn run(default_service: &str, default_procedure: ProcedureType) -> Exi
     let finished = worker::run(
         &source,
         &mut execute,
-        u32::try_from(config.max_batch_size).unwrap_or(u32::MAX),
+        config.max_batch_size,
         &metrics,
         &shutdown.watcher(),
     )

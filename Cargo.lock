@@ -1460,6 +1460,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -1825,8 +1826,10 @@ dependencies = [
 name = "ihb-runtime"
 version = "0.2.3"
 dependencies = [
+ "axum",
  "graceful-worker",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2740,6 +2743,7 @@ dependencies = [
  "ihb-sender",
  "ihb-telemetry",
  "ihb-tls",
+ "opentelemetry_sdk",
  "rustls-pki-types",
  "serde_json",
  "thiserror 2.0.24",

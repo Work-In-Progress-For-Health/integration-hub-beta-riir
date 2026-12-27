@@ -264,11 +264,11 @@ async fn statement(client: &mut Connected, sql: &str) -> Result<(), String> {
     client
         .simple_query(sql)
         .await
-        .map_err(|error| error.to_string())?
+        .map_err(|error| crate::error::driver_reason(&error))?
         .into_results()
         .await
         .map(|_| ())
-        .map_err(|error| error.to_string())
+        .map_err(|error| crate::error::driver_reason(&error))
 }
 
 #[cfg(test)]

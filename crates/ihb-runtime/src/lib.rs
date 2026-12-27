@@ -184,6 +184,9 @@ pub mod shutdown {
     pub use graceful_worker::{Shutdown, Watcher};
 }
 
+#[cfg(feature = "web")]
+pub mod origin;
+
 pub use backoff::Backoff;
 pub use shutdown::{Shutdown, Watcher};
 

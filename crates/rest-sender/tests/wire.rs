@@ -21,6 +21,11 @@ const OUTCOME: &str = r#"{"resourceType":"OperationOutcome","issue":[{"severity"
 
 /// Serve one canned response per connection, recording each raw request.
 async fn serve(responses: Vec<String>) -> (String, Arc<Mutex<Vec<String>>>) {
+    serve_replies(responses, false).await
+}
+
+/// A stalled peer sends the headers and holds the incomplete body open.
+async fn serve_replies(responses: Vec<String>, stall: bool) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -53,7 +58,12 @@ async fn serve(responses: Vec<String>) -> (String, Arc<Mutex<Vec<String>>>) {
                 .unwrap()
                 .push(String::from_utf8_lossy(&buffer).into_owned());
             stream.write_all(response.as_bytes()).await.unwrap();
-            stream.shutdown().await.unwrap();
+            if stall {
+                // Wait for the client to give up reading the response.
+                let _ = stream.read(&mut chunk).await;
+            } else {
+                stream.shutdown().await.unwrap();
+            }
         }
     });
     (format!("http://{address}"), seen)
@@ -73,6 +83,8 @@ fn client(base: &str) -> RestClient<HyperTransport, TokioClock> {
         Settings {
             allow_insecure_http: true,
             poll_interval_seconds: 0.01,
+            timeout_seconds: 1.0,
+            backoff_seconds: 0.01,
             ..Settings::default()
         },
         HyperTransport::new().unwrap(),
@@ -167,4 +179,39 @@ async fn an_unreachable_endpoint_is_transient_after_its_attempts() {
         matches!(&error, DeliveryError::Transient(text) if text.starts_with("POST failed after 2 attempt(s)")),
         "{error:?}"
     );
+}
+
+#[tokio::test]
+async fn acceptance_survives_an_unreadable_body() {
+    // spec/10 §8.2a. A second response makes a repeated POST observable.
+    let short = "HTTP/1.1 202 Accepted\r\ncontent-length: 100\r\n\r\nx";
+    let oversized = http("202 Accepted", "", &"x".repeat(1_048_577));
+    for (reply, stall) in [(short, false), (&oversized, false), (short, true)] {
+        let (base, seen) =
+            serve_replies(vec![reply.to_owned(), http("200 OK", "", OUTCOME)], stall).await;
+        let result = client(&base).send_bundle("{}").await;
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("POST "));
+        assert!(
+            matches!(result, Err(DeliveryError::Unconfirmed { .. })),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_truncated_accepted_body_can_still_be_confirmed_by_its_header() {
+    // spec/10 §8.1a, §8.2a. Only a same-origin GET can follow this POST.
+    let (base, seen) = serve(vec![
+        "HTTP/1.1 202 Accepted\r\ncontent-location: /status/1\r\ncontent-length: 100\r\n\r\nx"
+            .into(),
+        http("200 OK", "", OUTCOME),
+    ])
+    .await;
+    client(&base).send_bundle("{}").await.unwrap();
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].starts_with("POST "));
+    assert!(requests[1].starts_with("GET /status/1 "));
 }

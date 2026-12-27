@@ -167,6 +167,39 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Processor<E, S, M> {
         }
     }
 
+    /// Check the configured authority without exposing a PID field (§4, §5.4).
+    fn authorize(&self, payload: &hl7_2_soap::xml::Element) -> Result<(), Fault> {
+        // Only MSH-3 and MSH-4 may be quoted (§5.4). Keep the source
+        // alongside the value so the PID fallback never enters a fault.
+        let header = payload
+            .text_at(&["MSH", "MSH.3", "HD.1"])
+            .or_else(|| payload.text_at(&["MSH", "MSH.4", "HD.1"]));
+        let authority = header
+            .or_else(|| payload.text_at(&["PID", "PID.3", "CX.4", "HD.1"]))
+            .ok_or_else(|| {
+                // §4.1.
+                Fault::validation("Unable to determine assigning authority from payload.")
+            })?;
+        if !self
+            .config
+            .allowed_authorities
+            .iter()
+            .any(|a| a == authority)
+        {
+            let Some(authority) = header else {
+                return Err(Fault::authorization(
+                    "Assigning authority at PID.3/CX.4/HD.1 is not authorised.",
+                ));
+            };
+            return Err(Fault::authorization(format!(
+                "Assigning authority '{authority}' is not authorised. Allowed values: {}",
+                sorted(&self.config.allowed_authorities)
+            )));
+        }
+
+        Ok(())
+    }
+
     /// Steps 3 to 16, with every failure a [`Fault`].
     async fn process_inner(&self, request: &str) -> Result<Accepted, Fault> {
         // ---- Step 3: the envelope and its single business payload. -----
@@ -229,21 +262,7 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Processor<E, S, M> {
         //
         // Read before conversion, so an unauthorised sender is refused
         // before this process does any more work on its behalf.
-        let authority = hl7_2_soap::message::assigning_authority(payload).ok_or_else(|| {
-            // §4.1.
-            Fault::validation("Unable to determine assigning authority from payload.")
-        })?;
-        if !self
-            .config
-            .allowed_authorities
-            .iter()
-            .any(|a| a == authority)
-        {
-            return Err(Fault::authorization(format!(
-                "Assigning authority '{authority}' is not authorised. Allowed values: {}",
-                sorted(&self.config.allowed_authorities)
-            )));
-        }
+        self.authorize(payload)?;
 
         // ---- Step 10: XML to ER7. --------------------------------------
         let er7 = ihb_validation::xml_to_er7(&payload_xml).map_err(|error| {

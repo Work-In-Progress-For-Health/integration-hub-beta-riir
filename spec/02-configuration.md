@@ -268,7 +268,7 @@ security defect and is corrected here).
 | `EGRESS_QUEUE_NAME` | string | — | Destination queue. Exactly one egress transport; see §5.2. |
 | `EGRESS_TOPIC_NAME` | string | — | Destination topic. |
 | `EGRESS_SESSION_ID` | string | *(unset)* | |
-| `MAX_BATCH_SIZE` | usize | `100` | Messages requested per receive. |
+| `MAX_BATCH_SIZE` | u32 | `100` | Messages requested per receive. |
 | `LOG_LEVEL` | level | `ERROR` | The Python's transformer default. |
 
 §5.0 **`HEALTH_BOARD` defaults to `UNKNOWN` and `PEER_SERVICE` to `service_bus`** in a
@@ -278,6 +278,9 @@ the Python and stopped at once in the Rust. `lims-trrr-mapper` has upstream's de
 for all four identifiers ([`09-transformers.md`](09-transformers.md) §11.2). Tests:
 `a_metric_dimension_is_defaulted_and_an_identifier_is_not` and
 `the_identifiers_have_the_defaults_of_the_python`.
+
+Every receiver parses MAX_BATCH_SIZE directly as a positive u32, the
+broker API type. Reject larger values at startup (audit F09, spec/17 §2.4a).
 
 §5.1 `MAX_BATCH_SIZE` came from a `config.ini` shipped inside each Python
 package (`[DEFAULT] MAX_BATCH_SIZE = 100`). In Rust it is an environment
@@ -328,7 +331,7 @@ a plain one; with it set, a session receiver.
 | `MESSAGE_STORE_ENABLED` | bool | `false` | Gates the store (§2.1.2). |
 | `ACK_TIMEOUT_SECONDS` | u64 | `30` | |
 | `MAX_MESSAGES_PER_MINUTE` | u32 | *(unset)* | Absent means unthrottled. A value ≤ 0 is a startup failure. |
-| `MAX_BATCH_SIZE` | usize | `100` | Positive; zero is a startup failure ([`10-senders.md`](10-senders.md) §2.3.1). Reduced automatically per §2.3 there. |
+| `MAX_BATCH_SIZE` | u32 | `100` | Positive; zero is a startup failure ([`10-senders.md`](10-senders.md) §2.3.1). Reduced automatically per §2.3 there. |
 | `LOG_LEVEL` | level | `ERROR` | |
 
 §6.1.1 Ingress is a queue **xor** a topic with its subscription, with the
@@ -393,7 +396,7 @@ between the two.
 | Variable | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `INGRESS_QUEUE_NAME` | string | — | **Required.** The message-store queue. |
-| `MAX_BATCH_SIZE` | usize | `100` | |
+| `MAX_BATCH_SIZE` | u32 | `100` | |
 | `SQL_SERVER` | string | — | **Required.** As ODBC names a server: `host`, `host,port` or `tcp:host,port` ([`12-message-store.md`](12-message-store.md) §5.11). |
 | `SQL_PORT` | u16 | `1433` | Positive TCP port; mirrors `DB_PORT` (`10-senders.md` §7.6) so local and test runs can target a non-default port when 1433 is occupied. |
 | `SQL_DATABASE` | string | — | **Required.** |

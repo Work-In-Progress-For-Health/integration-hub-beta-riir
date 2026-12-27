@@ -88,6 +88,8 @@ when `MSH-3.1` cannot be read.
 | Anything else | `Unexpected error during message processing: {e}` at error | `Unexpected processing error` | not handled |
 
 §1.6a **A refusal that depends on the message alone is dead-lettered at once.**
+This includes invalid UTF-8 at step 1 (InvalidMessageEncoding). Carry on
+with the next message per spec/index §0.9 (audit F06).
 No redelivery can change it, and abandoning it holds back every message behind it
 until its deliveries run out. The transformer says so with
 `TransformError::DeadLetter`, which carries a reason and a description. The

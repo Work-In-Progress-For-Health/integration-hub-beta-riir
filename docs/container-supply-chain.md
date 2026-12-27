@@ -14,10 +14,29 @@ without Docker Hub, Google, or Azure Container Registry credentials:
 
 ```sh
 cargo xtask verify-containers
-podman build --format oci -f Containerfile --build-arg BIN=hl7-soap-server -t localhost/ihb-rs/hl7-soap-server:dev .
+cargo xtask container build --bin hl7-soap-server --tag dev
 cargo xtask container scan --image localhost/ihb-rs/hl7-soap-server:dev
 cargo xtask container smoke --image localhost/ihb-rs/hl7-soap-server:dev
 ```
+
+The SOAP smoke test requires an unused loopback port 5672. It starts a
+disposable SQL Edge and Service Bus emulator pair, checks the WSDL over TLS,
+posts a synthetic fixture and verifies its ER7 message on the queue. It
+stops the service and checks the exit status. The independence report
+records same-host reload with an ephemeral key separately from evidence
+requiring a second host and an independently trusted release key.
+
+Use the build command above for packaging. It records the source revision
+(with a dirty suffix for local changes), binary, Rust version and input
+hashes in the OCI config. Packaging reads these fields and the creation
+time from the archived image. Both verifiers compare the signed claims
+with the archived manifest and config. Rebuild images missing those labels.
+
+Azure agents need a mounted signing key and a separately provisioned
+allowed-signers file. Set the paths in `SIGNING_KEY_FILE` and
+`ALLOWED_SIGNERS_FILE` and the expected identity in `RELEASE_SIGNER`.
+Before any push the job applies the shared scan policy, signs the bundle
+and verifies it against that identity.
 
 Publishing to Azure Container Registry or a production registry is restricted
 to authorized maintainers or release pipeline jobs (`pipeline-ado/`).
@@ -61,10 +80,17 @@ No service runs privileged and no host engine socket (`podman.sock` or
 
 - **Owner:** DHCW Integration Hub Platform Maintainers.
 - **Automated digest updates:** `.github/dependabot.yml` (`package-ecosystem: docker`)
-  and `cargo xtask container check-digests`.
+  and `cargo xtask container check-digests` (requires `skopeo` to read raw registry manifests).
 - **Weekly rescan:** `.github/workflows/containers.yml` and
   `pipeline-ado/container-rescan.yml` run every Monday even when application
-  code has not changed.
+  code has not changed. Configure the GitHub Actions repository variable
+  and Azure pipeline variable `IHB_RELEASE_IMAGES` with the complete deployment
+  inventory, one `registry.example/repository@sha256:<64 hex digits>` per
+  line. Update both inventories after each deployment. Runners need Podman,
+  Trivy and read access to every listed repository. The Azure pool also
+  needs skopeo. An empty list, invalid entry, failed pull or failed scan
+  fails the job. Reproduce with `cargo xtask container rescan --inventory FILE`.
+  The local `--tag` mode checks only images already on the machine.
 - **Exceptions:** Recorded in `containers/vulnerability-exceptions.json` with
   `id`, `reason`, `owner`, `mitigation`, and `expires` (`YYYY-MM-DD`). Expired
   or incomplete exceptions fail `cargo xtask verify-containers`.

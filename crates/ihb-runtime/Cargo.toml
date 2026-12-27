@@ -8,7 +8,12 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+web = ["dep:axum", "dep:tracing"]
+
 [dependencies]
+axum = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 graceful-worker.workspace = true
 
 [dev-dependencies]

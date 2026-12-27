@@ -98,10 +98,10 @@ async fn fetch_once(
     let held = client
         .query(HOLD_SQL, &[&lock])
         .await
-        .map_err(|error| SqlError::Statement(error.to_string()))?
+        .map_err(|error| SqlError::Statement(ihb_sql::error::driver_reason(&error)))?
         .into_row()
         .await
-        .map_err(|error| SqlError::Statement(error.to_string()))?
+        .map_err(|error| SqlError::Statement(ihb_sql::error::driver_reason(&error)))?
         .and_then(|row| row.try_get::<i32, _>("Held").ok().flatten())
         .ok_or_else(|| SqlError::Statement("sp_getapplock gave no answer".to_string()))?;
     // 0 and 1 are granted; -1 is another session holding it, and the other
@@ -122,10 +122,10 @@ async fn fetch_once(
     let rows = client
         .query(FETCH_SQL, &parameters)
         .await
-        .map_err(|error| SqlError::Statement(error.to_string()))?
+        .map_err(|error| SqlError::Statement(ihb_sql::error::driver_reason(&error)))?
         .into_first_result()
         .await
-        .map_err(|error| SqlError::Statement(error.to_string()))?;
+        .map_err(|error| SqlError::Statement(ihb_sql::error::driver_reason(&error)))?;
 
     let mut page = Vec::with_capacity(rows.len());
     for row in rows {
@@ -377,10 +377,10 @@ async fn mark_once(
         client
             .query(mark_sql(chunk.len()), &parameters)
             .await
-            .map_err(|error| SqlError::Statement(error.to_string()))?
+            .map_err(|error| SqlError::Statement(ihb_sql::error::driver_reason(&error)))?
             .into_results()
             .await
-            .map_err(|error| SqlError::Statement(error.to_string()))?;
+            .map_err(|error| SqlError::Statement(ihb_sql::error::driver_reason(&error)))?;
     }
 
     sql.restore(client);

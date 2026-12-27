@@ -132,14 +132,7 @@ where
             metrics: &metrics,
         },
     };
-    let finished = worker::run(
-        &source,
-        &mut deliver,
-        u32::try_from(batch).unwrap_or(u32::MAX),
-        &metrics,
-        &shutdown.watcher(),
-    )
-    .await;
+    let finished = worker::run(&source, &mut deliver, batch, &metrics, &shutdown.watcher()).await;
 
     health.stop().await;
     if finished == Finished::Unhealthy {
@@ -151,7 +144,7 @@ where
 
 /// The throttle, and the batch size it allows. `None` when the rate is
 /// unusable, having logged why.
-fn pacing(config: &Config) -> Option<(Throttle, usize)> {
+fn pacing(config: &Config) -> Option<(Throttle, u32)> {
     // §2.4.3 — a configured zero fails here rather than at the first
     // message.
     let throttle = match Throttle::per_minute(config.max_messages_per_minute) {
@@ -205,12 +198,15 @@ impl<D: Delivery, S: MessageSink> Handler for Deliver<'_, D, S> {
         .await;
 
         // §1.1 — a message that was not positively acknowledged is abandoned,
-        // never completed. The one exception is an `AR`, which is dead-lettered
-        // (`spec/10-senders.md` §3.7.1): moved aside for escalation, not
-        // discarded, and still ahead of everything behind it.
+        // never completed. An `AR` rejection stops the batch (§3.7.1).
+        // Undecodable bytes are terminal and do not block the next send.
         match settlement {
             Settlement::Delivered => Decision::one(worker::Settlement::Complete),
             Settlement::Retry => Decision::one(worker::Settlement::Abandon),
+            Settlement::InvalidEncoding => Decision::one(worker::Settlement::DeadLetter {
+                reason: "InvalidMessageEncoding".into(),
+                description: "the message body is not valid UTF-8".into(),
+            }),
             Settlement::DeadLetter {
                 reason,
                 description,
@@ -298,11 +294,21 @@ mod tests {
     /// Run the container's own loop over three messages for `seconds`, with
     /// `first` as the answer to the first delivery.
     async fn run_for(seconds: u64, first: Result<Verdict, DeliveryError>) -> (FakeBus, usize) {
+        run_with_first_body(seconds, first, MSG.as_bytes()).await
+    }
+
+    async fn run_with_first_body(
+        seconds: u64,
+        first: Result<Verdict, DeliveryError>,
+        body: &[u8],
+    ) -> (FakeBus, usize) {
         let bus = FakeBus::new();
         for id in ["1", "2", "3"] {
             bus.send(
                 "in",
-                Outgoing::new(MSG).with_message_id(id).with_session("s1"),
+                Outgoing::new(if id == "1" { body } else { MSG.as_bytes() })
+                    .with_message_id(id)
+                    .with_session("s1"),
             )
             .unwrap();
         }
@@ -345,6 +351,19 @@ mod tests {
             .into_iter()
             .map(|m| (m.message_id.unwrap(), m.delivery_count))
             .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn invalid_utf8_is_set_aside_and_the_next_messages_are_delivered() {
+        // spec/10 §2.1. Count calls through the real receive loop.
+        let ack = Ok(Verdict::Accepted {
+            acknowledgement: "MSA|AA|M1".into(),
+        });
+        let (bus, calls) = run_with_first_body(4, ack, &[0xff]).await;
+        assert_eq!(calls, 2);
+        assert_eq!(bus.dead_lettered("in").len(), 1);
+        assert_eq!(bus.completed("in").len(), 2);
+        assert_eq!(waiting(&bus).len(), 0);
     }
 
     #[tokio::test(start_paused = true)]

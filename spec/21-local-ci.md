@@ -178,7 +178,8 @@ print what it changed. It MUST NOT modify global git configuration.
 
 §7.2 The pre-commit hook runs tier 0 (`--tier fast`). The pre-push hook
 invokes `cargo xtask gate --pre-push`, which defaults to `--tier smoke --changed`
-(`IHB_PRE_PUSH_MODE=smoke|gate|off`) and deduplicates unchanged tree pushes
+(`IHB_PRE_PUSH_MODE=smoke|gate|off`) and deduplicates clean, unchanged tree pushes
+with the same comparison base
 via a `git hash-object --stdin` fingerprint stored in
 `target/gate/pre-push.stamp` (overridable via `IHB_PRE_PUSH_STAMP`;
 `IHB_PRE_PUSH_NO_CACHE=1` disables the stamp cache).
@@ -226,13 +227,13 @@ Every other suite ran green on the runner in that run: the `ihb-bus`
 emulator tests (70 s), the SQL Server tests and the rest. That is the first
 time the emulator tier has had a hosted record.
 
-§8.1.2 **Tier 2 runs the live tests and nothing else** (2026-12-24). It was
-`cargo test --workspace --all-features`, which ran again every test tier 1 had
-just run. It now names the six crates that have live tests, and
-`the_stack_tier_runs_every_live_test` reads the crates and fails when one is not
-named. Tier 1's Clippy has `--all-features`, so a live test that no longer
-compiles is found in tier 1; before, only tier 2 compiled them. On an M4 Max
-the tier took 320 s, was 532 s, with the same 54 live tests.
+§8.1.2 **Tier 2 discovers live packages from Cargo metadata** (2026-12-27).
+Select the emulator and sqlserver features of every package declaring them.
+Cargo runs all its test targets, including individual gated modules and
+manifest-gated targets. This repeats some unit tests in those packages to
+avoid silently omitting a new live test. Run ihb-e2e separately without
+compose. The old list depended on the exact spelling of a source attribute.
+Tier 1 Clippy still compiles all features.
 The dashboard's `cosmos` tests are in no tier: they need a third service, and
 are run by hand (`15-dashboard.md` §5.6.5).
 
@@ -282,6 +283,9 @@ processes (`MSSQL_SA_PASSWORD`, §3.2).
 tree is dirty, when another scheduled run holds the lock, or when the commit's
 record already shows tiers 2 and 3 passed on a clean tree. It never posts a
 commit status and never pushes.
+
+An exclusive file lock is held throughout the run. Only contention counts
+as a competing job. Lock I/O errors fail the run (audit F17).
 
 §10.4 **Order.** Tier 2 (`stack`) after `stack up`, then `stack down`, then
 tier 3 (`flows`), so the Service Bus emulator's connection quota is never

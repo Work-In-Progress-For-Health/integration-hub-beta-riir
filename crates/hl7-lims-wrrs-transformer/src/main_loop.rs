@@ -27,7 +27,7 @@ use crate::processor::{Disposition, process_one};
 
 /// The batch size when `MAX_BATCH_SIZE` is unset: the Python's `config.ini`
 /// (`§10.7`), not the shared runtime's 100.
-pub const DEFAULT_BATCH_SIZE: usize = 1;
+pub const DEFAULT_BATCH_SIZE: u32 = 1;
 
 /// Check that the shared configuration has the shape `§10.7` needs.
 ///
@@ -174,7 +174,7 @@ pub async fn run(default_service: &str) -> ExitCode {
     let finished = worker::run(
         &source,
         &mut handler,
-        u32::try_from(config.max_batch_size).unwrap_or(u32::MAX),
+        config.max_batch_size,
         &metrics,
         &shutdown.watcher(),
     )

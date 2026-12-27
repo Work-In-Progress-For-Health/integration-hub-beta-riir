@@ -27,7 +27,7 @@ axum.workspace = true
 futures-util = { workspace = true, features = ["alloc"] }
 ihb-bus.workspace = true
 ihb-config.workspace = true
-ihb-runtime.workspace = true
+ihb-runtime = { workspace = true, features = ["web"] }
 ihb-telemetry.workspace = true
 ihb-tls.workspace = true
 serde.workspace = true

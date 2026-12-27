@@ -49,7 +49,7 @@ and fail at handshake time instead (§4.7).
 podman-compose -f local/docker-compose.yml --profile phw-to-mpi up -d
 ```
 
-21 services, 9 profiles. Two things to know:
+See `local/docker-compose.yml` for the current services and profiles.
 
 **One profile at a time.** The emulator has a hard connection quota
 (`spec/14-buswatch.md` §6.1); several profiles at once exhaust it and the

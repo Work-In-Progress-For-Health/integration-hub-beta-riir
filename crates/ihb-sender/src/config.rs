@@ -10,7 +10,7 @@ use ihb_config::{ConfigErrors, Reader, Secret};
 /// Default for `MAX_BATCH_SIZE`: messages requested per receive, before
 /// the throttle-driven reduction of `spec/10-senders.md` §2.3 clamps it so a
 /// whole batch fits inside the lock-renewal window.
-pub const DEFAULT_MAX_BATCH_SIZE: usize = 100;
+pub const DEFAULT_MAX_BATCH_SIZE: u32 = 100;
 
 /// Default `ACK_TIMEOUT_SECONDS`: the read timeout on the receiver's reply
 /// (`spec/10-senders.md` §3). A timeout counts as "not delivered", so the
@@ -145,7 +145,7 @@ pub struct Config {
     /// neither the message nor `INGRESS_SESSION_ID` supplies one.
     pub replay_session_id: Option<String>,
     /// `MAX_BATCH_SIZE`, before §2.3's reduction.
-    pub max_batch_size: usize,
+    pub max_batch_size: u32,
     /// `MAX_MESSAGES_PER_MINUTE`.
     pub max_messages_per_minute: Option<u32>,
     /// Where the health check binds.
@@ -368,6 +368,19 @@ mod tests {
             ("INGRESS_SESSION_ID", "mpi"),
             ("MESSAGE_STORE_QUEUE_NAME", "messagestore"),
         ]
+    }
+
+    #[test]
+    fn the_broker_batch_limit_must_fit_u32() {
+        // spec/02 §5.1, spec/17 §2.4a.
+        let size = |value| sender_with(&[("INGRESS_QUEUE_NAME", "q"), ("MAX_BATCH_SIZE", value)]);
+        assert_eq!(size("4294967295").unwrap().max_batch_size, u32::MAX);
+        assert!(
+            size("4294967296")
+                .unwrap_err()
+                .to_string()
+                .contains("MAX_BATCH_SIZE")
+        );
     }
 
     #[test]

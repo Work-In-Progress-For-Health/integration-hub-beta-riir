@@ -126,6 +126,30 @@ if [ "$actual_blob_hex" != "$blob_hex" ]; then
     exit 1
 fi
 
+# The image config is content-addressed by the manifest. Compare the
+# signed build claims with its labels before loading anything.
+manifest="$tmp_oci/blobs/sha256/$blob_hex"
+config_hex=$(jq -er '.config.digest | select(test("^sha256:[a-f0-9]{64}$")) | sub("^sha256:";"")' "$manifest")
+config="$tmp_oci/blobs/sha256/$config_hex"
+test "$(sha256_of "$config")" = "$config_hex"
+jq -e '.manifests | length == 1' "$tmp_oci/index.json" >/dev/null
+jq -e --slurpfile cfg "$config" --slurpfile doc "$digest_file" --arg bin "$(basename "$prefix")" '
+    $cfg[0].config.Labels as $labels |
+    .predicate.buildDefinition as $build |
+    $build.externalParameters as $params |
+    (.subject | length == 1) and .subject[0].name == $doc[0].image and
+    $doc[0].bin == $bin and $params.bin == $bin and $labels["wales.nhs.ihb.bin"] == $bin and
+    ($params.gitCommit | length > 0) and $params.gitCommit == $labels["org.opencontainers.image.revision"] and
+    ($params.rustVersion | length > 0) and $params.rustVersion == $labels["wales.nhs.ihb.rust"] and
+    $build.resolvedDependencies[0].uri == "file://Containerfile" and
+    ($build.resolvedDependencies[0].digest.sha256 | length > 0) and
+    $build.resolvedDependencies[0].digest.sha256 == $labels["wales.nhs.ihb.containerfile"] and
+    $build.resolvedDependencies[1].uri == "file://Cargo.lock" and
+    ($build.resolvedDependencies[1].digest.sha256 | length > 0) and
+    $build.resolvedDependencies[1].digest.sha256 == $labels["wales.nhs.ihb.lock"] and
+    ($cfg[0].created | length > 0) and .predicate.runDetails.metadata.finishedOn == $cfg[0].created
+' "$provenance" >/dev/null || { echo "error: provenance does not describe the archived image" >&2; exit 1; }
+
 # 3. Load OCI archive without touching any registry.
 loaded_out="$(podman load -i "$archive")"
 echo "$loaded_out"
