@@ -37,7 +37,7 @@ parameters:
   - name: SEMANTIC_VERSION
     displayName: 'Semantic Version'
     type: string
-    default: 'v0.1.0'
+    default: 'v0.2.4'
   - name: PUSH_PRD_TAG
     displayName: 'Push :prd tag (promotes this build as the live PRD/DR image)'
     type: boolean

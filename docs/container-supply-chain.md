@@ -115,5 +115,5 @@ containers/restore-release.sh \
   --bundle ./release-bundle \
   --allowed-signers ./trusted_allowed_signers \
   --signer release-signer@dhcw.nhs.wales \
-  --target registry.example.internal/ihb-rs/hl7-server:0.2.3
+  --target registry.example.internal/ihb-rs/hl7-server:0.2.4
 ```
