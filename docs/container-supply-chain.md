@@ -79,8 +79,9 @@ No service runs privileged and no host engine socket (`podman.sock` or
 ## 4. Security update ownership & cadence
 
 - **Owner:** DHCW Integration Hub Platform Maintainers.
-- **Automated digest updates:** `.github/dependabot.yml` (`package-ecosystem: docker`)
-  and `cargo xtask container check-digests` (requires `skopeo` to read raw registry manifests).
+- **Automated digest updates** use `docker` for Containerfiles and
+  `docker-compose` for `/local` in `.github/dependabot.yml`.
+  Run `cargo xtask container check-digests` with `skopeo` to check registry manifests.
 - **Weekly rescan:** `.github/workflows/containers.yml` and
   `pipeline-ado/container-rescan.yml` run every Monday even when application
   code has not changed. Configure the GitHub Actions repository variable

@@ -18,7 +18,7 @@ updates:
     directory: /docker/ado-agent
     schedule:
       interval: weekly
-  - package-ecosystem: docker
+  - package-ecosystem: docker-compose
     directory: /local
     schedule:
       interval: weekly
