@@ -65,7 +65,7 @@ services:
   sqlserver:
     container_name: "ihb-rs-sqlserver"
     # version: 2022-CU18 (SQL Server 16.0.4335.5)
-    image: "mcr.microsoft.com/mssql/server@sha256:aa8b3d8c1fcfbc2613c30c9f47df4cdb83cca7d1af3793809be23d9268dc8aff"
+    image: "mcr.microsoft.com/mssql/server@sha256:8b39805405ae65bd6342cc9e848ee8fe33f7af819b85899654610c368ebfb901"
     profiles: ["sql"]
     restart: on-failure
     ports:
