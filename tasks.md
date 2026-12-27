@@ -1670,6 +1670,9 @@ key and same-host restore do not establish independent trust or portability.
   `docker-compose` for its Compose manifests. The successful run opened
   #3 and #4. Update the optional amd64 SQL profile to SQL Server 2025
   and Zot to v2.1.24. Verify a loopback registry push and pull.
+- [x] Isolate the worker span assertions from concurrent tracing callsites.
+  The hosted emulator failure reproduced on parallel run 7. All 100 runs
+  passed with a dedicated test process and explicit settlement checks.
 - [x] Update WebAssembly bindings in both lockfiles and align the workspace
   and 27 Azure build defaults at `0.2.4`. All 42 workspace packages
   have `publish = false`. This repository has no Pages, Homebrew or

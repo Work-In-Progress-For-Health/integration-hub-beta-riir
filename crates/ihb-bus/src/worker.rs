@@ -1163,61 +1163,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn each_message_is_a_span_and_a_whole_batch_is_none() {
-        // `spec/04-observability.md` §4.7.2 and §4.7.5.
-        struct Whole;
-        impl Handler for Whole {
-            fn takes_batches(&self) -> bool {
-                true
-            }
-            #[allow(clippy::unused_async_trait_impl, reason = "a fake answers at once")]
-            async fn handle(&mut self, batch: &[Incoming]) -> Decision {
-                Decision::all(batch.len(), Settlement::Complete)
-            }
-        }
-
-        let exporter = opentelemetry_sdk::trace::InMemorySpanExporter::default();
-        let provider = opentelemetry_sdk::trace::SdkTracerProvider::builder()
-            .with_simple_exporter(exporter.clone())
-            .build();
-        let subscriber = ihb_telemetry::otel::subscriber(
-            "off".parse().unwrap(),
-            Some(&ihb_telemetry::export::Providers {
-                traces: provider,
-                ..Default::default()
-            }),
-        );
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        let broker = Broker::with(&["a", "b"]);
-        broker.stop_after(Duration::from_secs(1));
-        let mut handler = Each::new(|id| match id {
-            "a" => Settlement::DeadLetter {
-                reason: "r".into(),
-                description: "d".into(),
-            },
-            _ => Settlement::Complete,
-        });
-        assert_eq!(broker.run(&mut handler).await, Finished::Stopped);
-
-        let spans = exporter.get_finished_spans().unwrap();
-        let statuses: Vec<String> = spans
-            .iter()
-            .map(|span| format!("{:?}", span.status))
-            .collect();
-        assert_eq!(statuses.len(), 2, "{statuses:?}");
-        assert!(statuses[0].contains("dead-lettered"), "{statuses:?}");
-        assert_eq!(statuses[1], "Unset");
-
-        exporter.reset();
-        let broker = Broker::with(&["a", "b"]);
-        broker.stop_after(Duration::from_secs(1));
-        assert_eq!(broker.run(&mut Whole).await, Finished::Stopped);
-        assert_eq!(broker.state.borrow().completed.len(), 2);
-        assert_eq!(exporter.get_finished_spans().unwrap().len(), 0);
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn a_clean_batch_starts_the_schedule_again() {
         // spec/03-message-bus.md §5.4.2
         let broker = Broker::with(&["M1"]);
