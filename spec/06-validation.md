@@ -292,7 +292,14 @@ what it carried was lost and the message was acknowledged.
 §5.5 `MSH` is written from field 2 onwards, since `MSH-1` is the separator
 itself; every other segment is written from field 1.
 
-§5.6 A segment with no numbered field elements renders as `"{TAG}|"`.
+§5.6 A segment with no numbered field elements renders as `"{TAG}|"`
+with the usual field separator. Use the separator from the header. Keep
+the segment in order even when §5.8 removes every field in it. On
+2026-12-29 the SOAP endpoint accepted a second empty `MSH` because padding
+removal discarded the segment before §5.10.6 could check it. The tests
+`an_empty_second_header_is_refused_before_storage_or_delivery` and
+`xml_keeps_empty_segments_but_refuses_a_second_header` cover both HTTP
+responses and the outgoing queues.
 
 §5.7 Segments join with `\r`, with no trailing terminator.
 
@@ -328,7 +335,7 @@ regression arrives only on a deliberate version bump — but it would take
 the whole LIMS flow down silently if it did. Deleting the workaround without leaving a test behind would have
 traded a known problem for an unmonitored one.
 
-§5.8.2 **Empty elements are dropped.** Earlier converters rendered an empty
+§5.8.2 **Drop empty fields and their empty parts.** Earlier converters rendered an empty
 element as HL7's explicit null, `""`. These were the results that required
 the workaround:
 
@@ -350,9 +357,9 @@ name**, not from its order among its siblings. `HD.3` lands in component 3
 whether or not `HD.2` is present. §5.9 is the same fact seen from the other
 side.
 
-§5.8.4 The drop runs to a fixed point. A container whose children were all
-empty becomes empty only *because* they were removed, and nesting in these
-documents goes three deep.
+§5.8.4 The drop runs to a fixed point within each field. A container whose
+children were all empty becomes empty only *because* they were removed,
+and nesting in these documents goes three deep. Stop at the segment (§5.6).
 
 The complete document must pass §5.10.5 before padding is removed. On
 2026-12-29 `padding_cannot_hide_a_second_root_or_malformed_markup` showed

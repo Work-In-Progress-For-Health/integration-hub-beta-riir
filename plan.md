@@ -504,16 +504,13 @@ and each is specified in the relevant `spec/` section.
    Python does this in most places and not others (`_read_env` vs
    `_read_int_env`, which would `int("")` and panic). The Rust does it
    everywhere.
-8. **v2.xml → ER7 keeps components in their own positions.** The Python's
-   converter joins an element's non-empty children positionally, so an empty
-   component shifts every component after it — sending MPI a patient
-   identifier whose assigning authority sits in the wrong place, on every
-   LIMS SOAP message. The Rust reads position from the element name and is
-   deliberately **not** bug-compatible here. Evidence and the affected
-   fields: [`spec/06-validation.md`](spec/06-validation.md) §5.9. The
-   Python's source was fixed on 2026-11-17 (`#459`) and its output is now
-   identical to this one (`spec/06-validation.md` §5.9); the Hub team should
-   confirm that the fix is deployed.
+8. **v2.xml → ER7 keeps components in their own positions.** Before
+   `#459` (2026-11-17), Python shifted components after a blank and sent
+   MPI an identifier with its assigning authority in the wrong position.
+   Both converters now read positions from element names. All 12 captured
+   documents produce identical ER7 ([`spec/06`](spec/06-validation.md)
+   §5.9). Confirm the deployed Python includes the fix. For deletion
+   markers, padding and malformed documents see deviation 26.
 
 9. **Shutdown stops listening before it closes the sender.**
    `spec/07-hl7-server.md` §8.2 records the Python's order — Service Bus
@@ -626,11 +623,13 @@ The rest were added by the fixes to the 2026-12-22 audit. Each is set out in
     never `N/A`, and is not sent without a receive time; the message is still
     delivered. [`spec/13-message-replay.md`](spec/13-message-replay.md)
     §4.1.3, [`spec/10-senders.md`](spec/10-senders.md) §2.5.1.
-26. **v2.xml that cannot be converted exactly is refused.** Refuses them, and
-    content after the SOAP envelope. Errors name only recognised HL7 codes.
+26. **v2.xml that cannot be converted exactly is refused.** Keep empty
+    segments, trim trailing field padding and preserve the scope of a
+    deletion. Escape literal delimiters. Refuse a second header even when
+    empty, and content after the SOAP envelope. Errors name only recognised HL7 codes.
     ACKs echo header values as they were sent. A SOAP refusal names the
     location of a PID-derived assigning authority and omits its value.
-    [`spec/06-validation.md`](spec/06-validation.md) §5.10, §8.2a,
+    [`spec/06-validation.md`](spec/06-validation.md) §5.2.1, §5.6, §5.8, §5.10, §8.2a,
     [`spec/08-hl7-soap-server.md`](spec/08-hl7-soap-server.md) §3.1, §3.1a, §5.4.
 27. **Limits on what one connection can hold.** 512 connections; 300 s for one
     MLLP frame or HTTP body; 30 s for HTTP headers and an idle connection; 20

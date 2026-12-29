@@ -17,7 +17,7 @@
 use std::collections::BTreeSet;
 
 use hl7_2_from_xml_into_er7::er7::escape::{Escape, escape, escapes};
-use hl7_2_from_xml_into_er7::er7::{Message, Segment, Separators};
+use hl7_2_from_xml_into_er7::er7::{Field, Message, Segment, Separators};
 use hl7_2_from_xml_into_er7::xml::Element;
 
 use crate::codes;
@@ -276,13 +276,14 @@ fn check_delimiters(node: &Element, code: &str) -> Result<(), ValidationError> {
     }
 }
 
-/// Preserve complete sequences from SOAP input (§5.10.7). The reverse
+/// Preserve field separators on empty segments (`§5.6`) and complete
+/// escape sequences from SOAP input (`§5.10.7`). The reverse
 /// converter assumes XML came from its sibling and has already had separator
 /// and hex escapes decoded. A sender can instead supply them verbatim.
 ///
 /// Visit just the affected values in the reconstructed tree. Replacing text
 /// in the rendered ER7 would also change literal data and header delimiters.
-pub(crate) fn preserve_escapes(
+pub(crate) fn prepare_for_render(
     root: &Element,
     message: &mut Message,
 ) -> Result<(), ValidationError> {
@@ -314,7 +315,11 @@ fn visit_group(
             .next()
             .filter(|s| s.name == node.local_name())
             .ok_or_else(misplaced)?;
-        if has_escape(node, separators.escape) {
+        if node.children.is_empty() {
+            // The renderer emits a separator for each field. Without one
+            // it would write a bare tag. Headers cannot be empty (§5.10.6).
+            segment.fields.push(Field::default());
+        } else if has_escape(node, separators.escape) {
             visit_fields(node, segment, separators)?;
         }
     }
@@ -449,6 +454,38 @@ mod tests {
         ] {
             assert_eq!(convert(body).as_deref(), Ok(expected), "{body}");
         }
+    }
+
+    #[test]
+    fn empty_segments_keep_their_place_and_separator() {
+        // spec/06-validation.md §5.1, §5.6–§5.8.4. Even when the last
+        // field disappears, the segment is still part of the message.
+        let body = concat!(
+            "<EVN/><ADT_A05.PATIENT><PID><PID.1>1</PID.1></PID>",
+            "<NK1><NK1.2><XPN.1/></NK1.2></NK1><NK1/></ADT_A05.PATIENT>",
+            "<PV1></PV1>",
+        );
+        let xml = document(body);
+        let expected = "MSH|^~\\&||||||||M1\rEVN|\rPID|1\rNK1|\rNK1|\rPV1|";
+        assert_eq!(xml_to_er7(&xml).unwrap(), expected);
+        assert_eq!(
+            xml_to_er7(&xml.replace('|', "$")).unwrap(),
+            expected.replace('|', "$")
+        );
+    }
+
+    #[test]
+    fn empty_headers_still_count_as_headers() {
+        // spec/06-validation.md §5.10.6. Padding cannot conceal a second
+        // header or a segment that preceded the first header.
+        for body in [
+            "<MSH/>",
+            "<BHS><BHS.1/></BHS>",
+            "<ADT_A05.X><FHS/></ADT_A05.X>",
+        ] {
+            assert!(convert(body).is_err());
+        }
+        assert!(xml_to_er7(&document("").replace("<MSH>", "<PID/><MSH>")).is_err());
     }
 
     #[test]

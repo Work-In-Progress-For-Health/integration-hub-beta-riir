@@ -59,7 +59,7 @@ messages converted before it.
 | 23 | When the receive loop waits, and when it gives up | every queue consumer | Behaviour change, bounded |
 | 24 | More database errors are retried | `db-sender`, `message-store-service`, `message-replay-job` | Behaviour change, bounded |
 | 25 | Replay restores the receive time and source | `message-replay-job`, the senders, `message-store-service` | Fixes a Python defect |
-| 26 | v2.xml that cannot be converted exactly is refused | `hl7-soap-server`, `rest-server` | Safety tightening |
+| 26 | v2.xml conversion, deletion scope and refusals | `hl7-soap-server`, `hl7-rest-server`, `rest-server` | Safety tightening |
 | 27 | Limits on what one connection can hold | `hl7-server`, `hl7-soap-server`, `hl7-rest-server`, `rest-server`, `hl7-mock-receiver` | Behaviour change, bounded |
 | 28 | A listen address or batch size that cannot work stops startup | all | Fails earlier and louder |
 | 29 | The dashboard reads each flow's queues from configuration | `dashboard` | Visible difference |
@@ -112,6 +112,11 @@ The identifier's assigning authority (`PID-3.4`) arrives at MPI in
 
 **Rust.** Reads the component's position from the element's name, so an
 absent component leaves a gap. Byte-identical to the source ER7.
+
+On 2026-12-29 both Rust and the Python checkout at `ac16e83` reproduced the
+committed ER7 for all 12 documents in `crates/ihb-validation/tests/corpus`
+that have an entry in `python-er7.json`. The comparison covers the LIMS
+sample and eleven other documents. See item 26 for cases outside that set.
 
 **What is being decided.** Whether the fixed Python is deployed, and what to do
 about the identifiers MPI received in the wrong place before it was. If it is
@@ -617,10 +622,32 @@ When the SOAP server refuses an assigning authority read from PID, the
 403 fault names `PID.3/CX.4/HD.1` and omits its value. The diagnostic for
 an authority read from MSH is unchanged.
 
-**What is being decided.** That the LIMS sends no elements outside the HL7
-v2.xml names and that support can investigate a PID refusal by field path.
+**Additional cases checked on 2026-12-29.** These are synthetic inputs to
+`hl7_validation.convert.xml_to_er7` at `ac16e83` and the Rust converter,
+using the usual separators. The table shows the affected portion of ER7.
 
-Evidence: [`spec/06-validation.md`](../spec/06-validation.md) §5.10, §8.2a, [`spec/08-hl7-soap-server.md`](../spec/08-hl7-soap-server.md) §3.1, §3.1a, §5.4.
+| XML input | Python | Rust |
+|---|---|---|
+| Only `XPN.1` carries `""` in `PID.5` | `""` clears the whole field | `""^` clears the first component |
+| Only `FN.1` carries `""` in `XPN.1` | `""` clears the whole field | `""&` clears the first subcomponent |
+| Field text `a\F\b` | `a\F\b` | `a\F\b` |
+| Field text `a\|b` | `a\|b` spans two fields | `a\F\b` stays in one field |
+| `<NK1/>` | `NK1\|` | `NK1\|` |
+| Only an empty `NK1.2` in `NK1` | `NK1\|\|` | `NK1\|` |
+| Second `<MSH/>` | Emits another `MSH\|` | Refuses the message |
+
+The SOAP endpoint returns 400 for the second header. The HL7 REST endpoint
+returns 500 with an `AE` negative acknowledgement. Neither sends a store
+or delivery message. These are HTTP tests with a local test bus. The Python
+column covers the converter alone, independently of endpoint checks.
+
+**What is being decided.** Confirm that senders use the expected v2.xml
+names and that receivers interpret the component and subcomponent deletions
+as intended. Check that support can investigate a PID refusal by field path.
+
+Evidence includes [spec/06](../spec/06-validation.md) §5.2.1, §5.6, §5.8,
+§5.10 and §8.2a, [spec/08](../spec/08-hl7-soap-server.md) §3.1 and §5.4–§5.5,
+and [spec/19](../spec/19-rest-servers.md) §2.2.
 
 | Confirmed by | Date | Decision |
 |---|---|---|
@@ -730,6 +757,12 @@ Evidence: [`spec/14-buswatch.md`](../spec/14-buswatch.md) §3.6.
 
 **Python.** Its audit events carry the whole Bundle or HL7 message. Its log lines
 and dead letters for Promptly carry the text of each `OperationOutcome` issue.
+
+**Where the implementations agree.** Since `#535` (`da4d287`), a 404 while
+polling after a 202 means the outcome is unknown in both implementations.
+A 404 on the initial POST is a rejection. Check the deployed revision before
+interpreting an older `PromptlyRejected` dead letter as evidence that a
+resubmission is safe.
 
 **Rust.** The events carry the size. A refusal is described by its codes, with
 Promptly's `traceId` or the CDR's `x-request-id` to look the rest up by. A status

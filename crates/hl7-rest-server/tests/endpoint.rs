@@ -231,6 +231,32 @@ async fn valid_xml_is_converted_and_returns_201() {
 }
 
 #[tokio::test]
+async fn xml_keeps_empty_segments_but_refuses_a_second_header() {
+    // spec/19 §2.2–§2.3 and spec/06 §5.6, §5.10.6.
+    let server = start(&[], 1_048_576).await;
+    let with_header = MIN_XML.replace("</PID>", "</PID><BHS><BHS.1/></BHS>");
+    assert_ne!(with_header, MIN_XML);
+    let refused = post(&server, &with_header).await;
+    assert_eq!(refused.status, 500);
+    assert!(
+        refused.json()["ErrorMessage"]
+            .as_str()
+            .unwrap()
+            .contains("MSA|AE|GENERATED|")
+    );
+    assert_eq!(server.bus.all_sent("store-queue").len(), 0);
+    assert_eq!(server.bus.all_sent("egress-queue").len(), 0);
+
+    let accepted = post(&server, &MIN_XML.replace("</PID>", "</PID><NK1/>")).await;
+    assert_eq!(accepted.status, 201);
+    assert!(accepted.body.contains("MSA|AA|MSGID12345"));
+    let sent = server.bus.all_sent("egress-queue");
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].text().unwrap().ends_with("\rNK1|"));
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn crlf_in_the_content_reaches_the_bus_as_cr() {
     // spec/19 §2.2 and spec/index.md §0.6.
     let server = start(&[], 1_048_576).await;

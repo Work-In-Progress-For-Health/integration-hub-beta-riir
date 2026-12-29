@@ -788,6 +788,11 @@ mocks.
   for the latest delivery, privacy and resource limits. All 35 decisions
   remain with the Hub team.
 
+  On 2026-12-29 rechecked the 12 XML → ER7 captures against the Python
+  checkout at `ac16e83`. Updated items 8, 26 and 32 with the scope of the
+  comparison, synthetic conversion differences and the status-poll 404
+  fix in `#535`. Deployment and sign-off remain unconfirmed.
+
   **Deviation 8 needs the Hub team regardless of the rewrite.** The Python's
   XML → ER7 converter misfiled HL7 components on the LIMS SOAP flow until
   `#459` (2026-11-17). Someone has to confirm that the fix is deployed.
@@ -1775,3 +1780,8 @@ key and same-host restore do not establish independent trust or portability.
   `soap_forwards_the_exact_escape_and_deletion_scope` checks the ER7 in
   the outgoing queue. All 140 validation tests and the locked nightly
   fuzz build passed.
+- [x] **Empty segments on XML ingress** ([`spec/06`](spec/06-validation.md)
+  §5.6, §5.8 and §5.10.6). Padding removal dropped whole segments and
+  the SOAP server answered 200 to a second empty header. Preserve ordinary
+  empty segments with their field separator. Both HTTP endpoint tests
+  verify that a second header is refused before storage or forwarding.

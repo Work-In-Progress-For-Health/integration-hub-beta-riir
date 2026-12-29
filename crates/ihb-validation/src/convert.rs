@@ -238,7 +238,7 @@ pub fn xml_to_er7(xml: &str) -> Result<String, ValidationError> {
     // §5.10.5 applies to the original document. Removing empty tags from
     // the raw XML first could hide a second root or malformed markup.
     let mut root = parse_single(xml).map_err(|error| malformed(&error))?;
-    root.children.retain_mut(keep_populated);
+    trim_field_padding(&mut root);
     crate::xml_shape::check(&root)?;
     crate::xml_shape::fold(&mut root);
     let mut message = reconstruct(&root).map_err(|error| match error {
@@ -246,7 +246,7 @@ pub fn xml_to_er7(xml: &str) -> Result<String, ValidationError> {
         Hl7Error::BadMshHeader(_) => ValidationError::xml("malformed MSH header"),
         other => ValidationError::xml(other),
     })?;
-    crate::xml_shape::preserve_escapes(&root, &mut message)?;
+    crate::xml_shape::prepare_for_render(&root, &mut message)?;
     Ok(message.to_er7_with(RenderOptions::default()))
 }
 
@@ -263,6 +263,18 @@ fn malformed(error: &hl7_2_from_xml_into_er7::xml::Error) -> ValidationError {
         _ => "the document is not well-formed".to_string(),
     };
     ValidationError::xml(format!("malformed XML: {reason}"))
+}
+
+/// Only fields and their parts can be padding (§5.6, §5.8.2). Keep the
+/// segments in each group for the shape check, even an empty second header.
+fn trim_field_padding(group: &mut Element) {
+    for child in &mut group.children {
+        if child.local_name().contains('.') {
+            trim_field_padding(child);
+        } else {
+            child.children.retain_mut(keep_populated);
+        }
+    }
 }
 
 /// Drop empty padding from the leaves up (§5.8.2–§5.8.4). A container

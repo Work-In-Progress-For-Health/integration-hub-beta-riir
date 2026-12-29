@@ -734,6 +734,25 @@ async fn soap_forwards_the_exact_escape_and_deletion_scope() {
 }
 
 #[tokio::test]
+async fn an_empty_second_header_is_refused_before_storage_or_delivery() {
+    // spec/06 §5.10.6 and spec/08 §3.1, §5.5. Removing blank field
+    // padding used to hide a second MSH and acknowledge the altered payload.
+    let server = start(&[]).await;
+    let request = LIMS.replacen("</ns0:MSH>", "</ns0:MSH><ns0:MSH/>", 1);
+    assert_ne!(request, LIMS);
+    let answer = post(server.address, &request).await;
+    assert_eq!(answer.status, 400);
+    assert!(
+        answer
+            .body
+            .contains("Unable to convert XML payload to ER7 format.")
+    );
+    assert_eq!(server.bus.all_sent(STORE).len(), 0);
+    assert_eq!(server.bus.all_sent(EGRESS).len(), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn an_unrepresentable_escape_is_never_dropped_and_acknowledged() {
     // spec/08 §5.5 and spec/06 §5.10.4. The empty-looking element carries
     // data. Dropping it used to leave a valid, altered LIMS message.
