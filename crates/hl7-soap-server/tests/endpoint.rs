@@ -709,6 +709,31 @@ async fn only_the_body_payload_is_stored_and_forwarded() {
 }
 
 #[tokio::test]
+async fn soap_forwards_the_exact_escape_and_deletion_scope() {
+    // spec/08 §5.5 and spec/06 §5.2, §5.10.7. The receiver must see a
+    // deletion of FN.1 and the encoded separator in XPN.2 on the wire.
+    let server = start(&[]).await;
+    let (before, rest) = LIMS.split_once("<ns0:PID.5>").unwrap();
+    let (_, after) = rest.split_once("</ns0:PID.5>").unwrap();
+    let name = concat!(
+        r#"<ns0:XPN.1><ns0:FN.1>""</ns0:FN.1></ns0:XPN.1>"#,
+        r"<ns0:XPN.2>a\F\b</ns0:XPN.2>",
+    );
+    let request = format!("{before}<ns0:PID.5>{name}</ns0:PID.5>{after}");
+    let answer = post(server.address, &request).await;
+    assert_eq!(answer.status, 200);
+    let sent = server.bus.all_sent(EGRESS);
+    assert_eq!(sent.len(), 1);
+    let er7 = sent[0].text().unwrap();
+    let name = er7
+        .split('\r')
+        .find(|segment| segment.starts_with("PID|"))
+        .and_then(|pid| pid.split('|').nth(5));
+    assert_eq!(name, Some(r#"""&^a\F\b"#));
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn an_unrepresentable_escape_is_never_dropped_and_acknowledged() {
     // spec/08 §5.5 and spec/06 §5.10.4. The empty-looking element carries
     // data. Dropping it used to leave a valid, altered LIMS message.

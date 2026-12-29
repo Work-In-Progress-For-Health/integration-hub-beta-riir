@@ -167,12 +167,6 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "er7"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2495dc0a44dfebe8595757972ab221be465f7aeab0d31f2c82102af612816d5"
-
-[[package]]
-name = "er7"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a79bba49360c33cfee20439e8322fe218e817c45d16fb36f88f63d8128c05275"
@@ -331,7 +325,7 @@ version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b71ea1043819cf77932b9f059d5838559015abb8f76639dd435787f7fde7871"
 dependencies = [
- "er7 0.5.4",
+ "er7",
 ]
 
 [[package]]
@@ -346,11 +340,11 @@ dependencies = [
 
 [[package]]
 name = "hl7-2-from-xml-into-er7"
-version = "0.7.2"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b3619c7bce6dfbd45cfc2334e930a67ccb88969ef3cbb365ba6cbc124d7dc830"
+checksum = "8e021febe206e476dd8d1a5ca36daf012743d2b0d2675d4c8200fc1d5c4374e1"
 dependencies = [
- "er7 0.2.2",
+ "er7-core",
  "hl7-2-xml-lite-helper",
 ]
 

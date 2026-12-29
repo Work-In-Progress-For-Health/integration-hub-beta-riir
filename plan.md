@@ -307,7 +307,7 @@ now needs a publish, or a `[patch.crates-io]` entry that is not committed.
 | `hl7-2-soap` | SOAP envelope, faults with their HTTP statuses, payload carriage, response evaluation |
 | `hl7-core` | Renderer dictionary loaded from the same embedded per-flow JSON as validation (spec/06 §3.2.5) |
 | `hl7-2-from-er7-into-xml` | ER7 → `urn:hl7-org:v2xml`, for the message store and SOAP egress |
-| `hl7-2-from-xml-into-er7` | v2.xml → ER7, for SOAP ingress |
+| `hl7-2-from-xml-into-er7` | v2.xml → ER7 for SOAP ingress. The converter preserves deletion scope and the Hub preserves already encoded escapes (spec/06 §5.2.1 and §5.10.7). |
 | `hl7-2-from-xsd-into-json-dictionary` | Build-time: the flow XSDs → the JSON dictionaries `hl7-2` validates against |
 
 This mapping is what makes [§8](#8-known-gaps-and-how-they-are-closed)'s XSD

@@ -275,6 +275,14 @@ same ER7.
 §5.2 A field element's text is its value; an element with children joins
 their texts with `^`, recursively.
 
+§5.2.1 An explicit null applies at the level of the element that carries
+it (§4.7.1). With the usual delimiters, `""` clears the field, `""^`
+clears its first component and `""&` clears the first subcomponent of that
+component. Preserve the distinguishing separator even when §5.8.2 removes
+all the other children. On 2026-12-29 the test
+`a_deletion_stays_at_the_level_named_in_xml` showed that 0.7.2 widened a
+deletion of `XPN.1` to all of `PID.5`. Version 0.11.1 preserves the scope.
+
 §5.3 Repeated field elements join with `~`.
 
 §5.4 Positions come from the number after the element name's last `.`. An
@@ -455,9 +463,16 @@ character and its second at most five, none of them a letter, a digit, white
 space or the field separator. The converter writes both out unescaped, so
 anything else there would become fields or segments nobody checked.
 
-§5.10.7 An escape sequence in a field's text does not hold a delimiter or a line
-ending. The converter writes a sequence out as it stands, so `\Za|b\` would
-have added a field.
+§5.10.7 Preserve complete ER7 escape sequences in XML text as written.
+Refuse any sequence containing a delimiter or a line ending, including
+the command character. For example, `\Za|b\` would add a field, as would
+`\.br\` where the field separator is a dot. Encode literal delimiters and
+an unmatched escape character as data using the message's own separators.
+
+On 2026-12-29 both 0.11.0 and 0.11.1 read `a\F\b` as literal backslashes,
+producing `a\E\F\E\b`. SOAP senders may already have encoded those values.
+The Hub therefore applies this rule to each affected value at its original
+position and repetition before rendering the reconstructed message.
 
 §5.10.8 The positions a document asks for, counting every one up to the highest
 named, total at most 500,000. The converter fills the gaps, so a small document

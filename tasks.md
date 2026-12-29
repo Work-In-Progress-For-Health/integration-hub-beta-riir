@@ -1214,7 +1214,7 @@ the fix unblocks.
 
 ### Open from this run
 
-- [ ] **U1 · Remaining upgrade, `hl7-2-from-xml-into-er7`.** Tested
+- [x] **U1 · HL7 parser, transport and converter upgrades.** Tested
       in December: `hl7-2` `0.7.1`/`0.7.2`, `hl7-2-mllp` `0.6.1`,
       `hl7-2-from-er7-into-xml` `0.11.1` and `hl7-2-from-xml-into-er7`
       `0.10.1` (`0.7.2`, `hl7-2-soap` `0.3.2` and `hl7-2-from-xsd-into-json-dictionary`
@@ -1227,14 +1227,12 @@ the fix unblocks.
       time, and record any output change as a deviation (`plan.md` §9); these
       are clinical transforms.
 
-      **2026-12-29**. The reverse converter can now be tested independently.
-      Version `0.11.0` passed all 132 existing validation tests but changed
-      `a\F\b` into `a\E\F\E\b`. Keep `0.7.2` until
-      `encoded_sequences_survive_xml_ingress` and the Python fixtures pass
-      unchanged. The independent SOAP, MLLP and forward XML upgrades are
-      complete. The main parser upgrade is recorded below. Only the
-      reverse converter remains open. Its 0.11.1 escape reader still
-      treats encoded field separators as literal text.
+      **2026-12-29**. Upgraded SOAP, MLLP, the main parser and both XML
+      converters independently. The reverse converter `0.11.0` passed all
+      132 original validation tests but changed `a\F\b` into `a\E\F\E\b`.
+      The Hub now preserves encoded values with `0.11.1`. Both
+      `encoded_sequences_survive_xml_ingress` and the Python fixtures
+      pass unchanged. See the individual U1 entries below.
 - [x] **U2 · `time-tz` 4** upgraded `2.0.0 -> 4.1.1` on 2026-12-20
       (`features = ["db", "db_impl"]` in `Cargo.toml`; `dashboard` adapted to
       `ToTimezone` and `Result<_, OffsetError<_>>` in `period.rs` and
@@ -1761,8 +1759,19 @@ key and same-host restore do not establish independent trust or portability.
   resolved 52. Using `set_null` for the PHW and PIMS death-date rules
   resolved the other four. All 66 transformer tests passed with unchanged
   Python fixtures. The fuzz target and mock use the same parser as ingress.
-  The reverse converter still uses `er7` 0.2.2 alongside the parser's 0.5.4.
+  At this point the reverse converter still used `er7` 0.2.2 alongside
+  the parser's 0.5.4.
 - [x] **Dispatch and diagnostics** ([`spec/07`](spec/07-hl7-server.md)
   §7.1a). Share the complete `MSH-9` check with the component preview.
   Reject additional repetitions, components and subcomponents before
   forwarding. Keep rejected parser values out of transformer errors.
+- [x] **U1, reverse XML** ([`spec/06`](spec/06-validation.md) §5.2.1,
+  §5.10.7). Upgraded `hl7-2-from-xml-into-er7` from 0.7.2 to 0.11.1,
+  removing `er7` 0.2.2 from both lockfiles. Keep a deletion at its original
+  level after empty siblings disappear. Preserve existing escapes in
+  repeated, out-of-order and grouped values with the sender's delimiters.
+  Check for separators in the entire sequence, including the formatting
+  command prefix. The HTTP test
+  `soap_forwards_the_exact_escape_and_deletion_scope` checks the ER7 in
+  the outgoing queue. All 140 validation tests and the locked nightly
+  fuzz build passed.

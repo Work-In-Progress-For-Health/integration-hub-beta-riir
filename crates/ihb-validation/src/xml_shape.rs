@@ -16,8 +16,8 @@
 
 use std::collections::BTreeSet;
 
-use hl7_2_from_xml_into_er7::er7::Separators;
-use hl7_2_from_xml_into_er7::er7::escape::{Escape, escapes};
+use hl7_2_from_xml_into_er7::er7::escape::{Escape, escape, escapes};
+use hl7_2_from_xml_into_er7::er7::{Message, Segment, Separators};
 use hl7_2_from_xml_into_er7::xml::Element;
 
 use crate::codes;
@@ -276,47 +276,130 @@ fn check_delimiters(node: &Element, code: &str) -> Result<(), ValidationError> {
     }
 }
 
-/// Refuse text whose escape sequence holds a delimiter or a line ending.
+/// Preserve complete sequences from SOAP input (§5.10.7). The reverse
+/// converter assumes XML came from its sibling and has already had separator
+/// and hex escapes decoded. A sender can instead supply them verbatim.
 ///
-/// The converter writes a sequence it finds in the text out as it stands,
-/// which is right for `\.br\` and wrong for one whose body contains a
-/// separator: that would become structure in the ER7.
-///
-/// # Errors
-///
-/// [`ValidationError::Xml`] with a structural reason.
-pub fn check_escapes(node: &Element, separators: &Separators) -> Result<(), ValidationError> {
-    if node.children.is_empty() {
-        let structural = |c: char| {
-            [
-                separators.field,
-                separators.component,
-                separators.repetition,
-                separators.subcomponent,
-                '\r',
-                '\n',
-            ]
-            .contains(&c)
-        };
-        let unsafe_sequence = |token: Escape<'_>| match token {
-            Escape::Hex(body)
-            | Escape::Formatting(body)
-            | Escape::Local(body)
-            | Escape::SingleByteCharacterSet(body)
-            | Escape::MultiByteCharacterSet(body)
-            | Escape::Unknown(body) => body.contains(structural),
-            _ => false,
-        };
-        // Only a complete escape can carry structure. The true delimiter
-        // fields contain the escape character at most once. A component
-        // elsewhere with the same local name must still be checked.
-        if escapes(&node.text, separators).any(unsafe_sequence) {
-            return refuse("an escape sequence in a field holds a delimiter");
+/// Visit just the affected values in the reconstructed tree. Replacing text
+/// in the rendered ER7 would also change literal data and header delimiters.
+pub(crate) fn preserve_escapes(
+    root: &Element,
+    message: &mut Message,
+) -> Result<(), ValidationError> {
+    let mut segments = message.segments.iter_mut();
+    visit_group(root, &mut segments, &message.separators)?;
+    if segments.next().is_some() {
+        return Err(misplaced());
+    }
+    Ok(())
+}
+
+/// Fail closed if reconstruction ever stops matching the checked positions.
+fn misplaced() -> ValidationError {
+    ValidationError::xml("the reconstructed message differs from the XML positions")
+}
+
+/// Groups disappear in ER7, leaving segments in document order (§5.1).
+fn visit_group(
+    group: &Element,
+    segments: &mut std::slice::IterMut<'_, Segment>,
+    separators: &Separators,
+) -> Result<(), ValidationError> {
+    for node in &group.children {
+        if node.local_name().contains('.') {
+            visit_group(node, segments, separators)?;
+            continue;
+        }
+        let segment = segments
+            .next()
+            .filter(|s| s.name == node.local_name())
+            .ok_or_else(misplaced)?;
+        if has_escape(node, separators.escape) {
+            visit_fields(node, segment, separators)?;
         }
     }
-    node.children
-        .iter()
-        .try_for_each(|child| check_escapes(child, separators))
+    Ok(())
+}
+
+/// Whether any leaf below this segment needs the SOAP escape rules.
+fn has_escape(node: &Element, marker: char) -> bool {
+    node.text.contains(marker) || node.children.iter().any(|child| has_escape(child, marker))
+}
+
+/// A field, component or subcomponent's checked one-based position (§5.4).
+fn number(node: &Element) -> Result<usize, ValidationError> {
+    node.local_name()
+        .rsplit_once('.')
+        .and_then(|(_, n)| position(n))
+        .ok_or_else(misplaced)
+}
+
+/// A leaf with no child elements occupies the first position itself (§5.2).
+fn parts(node: &Element) -> impl Iterator<Item = Result<(usize, &Element), ValidationError>> {
+    let leaf = node.children.is_empty().then_some(Ok((1, node)));
+    leaf.into_iter()
+        .chain(node.children.iter().map(|part| Ok((number(part)?, part))))
+}
+
+/// Fields can be interleaved. Consume each field's repetitions in source
+/// order (§5.3), looking up both levels below them by number (§5.4).
+fn visit_fields(
+    node: &Element,
+    segment: &mut Segment,
+    separators: &Separators,
+) -> Result<(), ValidationError> {
+    let mut fields: Vec<_> = segment
+        .fields
+        .iter_mut()
+        .map(|field| field.repetitions.iter_mut())
+        .collect();
+    for field in &node.children {
+        let n = number(field)?;
+        if n <= 2 && HEADERS.contains(&node.local_name()) {
+            continue;
+        }
+        let repetition = n
+            .checked_sub(1)
+            .and_then(|i| fields.get_mut(i)?.next())
+            .ok_or_else(misplaced)?;
+        for component in parts(field) {
+            let (c, component) = component?;
+            for part in parts(component) {
+                let (s, leaf) = part?;
+                if leaf.text.contains(separators.escape) {
+                    let value = repetition
+                        .component_mut(c)
+                        .and_then(|part| part.subcomponent_mut(s))
+                        .ok_or_else(misplaced)?;
+                    value.raw = encode_leaf(&leaf.text, separators)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Encode literal runs and a lone escape character as data. Check the entire
+/// result, including sequence selectors, before allowing it into one ER7 leaf.
+fn encode_leaf(text: &str, separators: &Separators) -> Result<String, ValidationError> {
+    let mut raw = String::with_capacity(text.len());
+    for token in escapes(text, separators) {
+        match token {
+            Escape::Text(run) | Escape::Unterminated(run) => raw.push_str(&escape(run, separators)),
+            sequence => sequence.write_er7(&mut raw, separators),
+        }
+    }
+    if raw.contains([
+        separators.field,
+        separators.component,
+        separators.repetition,
+        separators.subcomponent,
+        '\r',
+        '\n',
+    ]) {
+        return refuse("an escape sequence in a field holds a delimiter");
+    }
+    Ok(raw)
 }
 
 #[cfg(test)]
@@ -366,6 +449,49 @@ mod tests {
         ] {
             assert_eq!(convert(body).as_deref(), Ok(expected), "{body}");
         }
+    }
+
+    #[test]
+    fn a_deletion_stays_at_the_level_named_in_xml() {
+        // spec/06-validation.md §4.7.1, §5.2 and §5.8.2. Removing padding
+        // must not turn deletion of the first part into deletion of its parent.
+        for (value, expected) in [
+            (r#""""#, r#""""#),
+            (r#"<XPN.1>""</XPN.1><XPN.2/>"#, r#"""^"#),
+            (r#"<XPN.1><FN.1>""</FN.1></XPN.1>"#, r#"""&"#),
+            (r#"<XPN.1>""</XPN.1><XPN.2>A</XPN.2>"#, r#"""^A"#),
+            (r"<XPN.1>\X2222\</XPN.1>", r"\X2222\"),
+        ] {
+            let body = format!("<PID><PID.5>{value}</PID.5></PID>");
+            assert_eq!(convert(&body), Ok(format!("PID|||||{expected}")));
+        }
+    }
+
+    #[test]
+    fn encoded_values_stay_in_their_own_repetition_and_position() {
+        // spec/06-validation.md §5.1–§5.4 and §5.10.7.
+        let body = concat!(
+            r"<ADT_A05.X><PID><PID.5>one</PID.5><PID.3>\S\</PID.3>",
+            r"<PID.5><XPN.3>\T\</XPN.3><XPN.1><FN.2>\Q\|</FN.2>",
+            r"<FN.1>\E\</FN.1></XPN.1></PID.5></PID></ADT_A05.X>",
+            r"<PID><PID.5>a\R\b\F\</PID.5></PID>",
+        );
+        assert_eq!(
+            convert(body).as_deref(),
+            Ok(concat!(
+                r"PID|||\S\||one~\E\&\Q\\F\^^\T\",
+                "\r",
+                r"PID|||||a\R\b\F\"
+            ))
+        );
+        let custom = document("<PID><PID.5>a/F/b$</PID.5></PID>")
+            .replace('|', "$")
+            .replace('\\', "/");
+        assert!(xml_to_er7(&custom).unwrap().ends_with("PID$$$$$a/F/b/F/"));
+        // The dot that selects a formatting command can itself be the
+        // field separator. Checking just the command body would miss it.
+        let conflict = document(r"<PID><PID.5>\.br\</PID.5></PID>").replace('|', ".");
+        assert!(xml_to_er7(&conflict).is_err());
     }
 
     #[test]

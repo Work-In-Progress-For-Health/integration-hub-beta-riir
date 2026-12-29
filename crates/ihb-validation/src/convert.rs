@@ -241,12 +241,12 @@ pub fn xml_to_er7(xml: &str) -> Result<String, ValidationError> {
     root.children.retain_mut(keep_populated);
     crate::xml_shape::check(&root)?;
     crate::xml_shape::fold(&mut root);
-    let message = reconstruct(&root).map_err(|error| match error {
+    let mut message = reconstruct(&root).map_err(|error| match error {
         Hl7Error::Xml(error) => malformed(&error),
         Hl7Error::BadMshHeader(_) => ValidationError::xml("malformed MSH header"),
         other => ValidationError::xml(other),
     })?;
-    crate::xml_shape::check_escapes(&root, &message.separators)?;
+    crate::xml_shape::preserve_escapes(&root, &mut message)?;
     Ok(message.to_er7_with(RenderOptions::default()))
 }
 
