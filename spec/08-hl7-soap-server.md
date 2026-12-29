@@ -189,6 +189,12 @@ reached WRRS or TRRR although the sender was answered 200. Test:
 `the_forwarded_message_carries_what_subscriptions_filter_on`
 (`tests/endpoint.rs`).
 
+§3.9 **Use the schema selected in step 6.** The converted ER7 must resolve
+to the payload's declared structure ([spec/06](06-validation.md) §3.3.5).
+On disagreement return §3.1's schema validation fault with HTTP 400 before
+storage or forwarding. The test `the_declared_schema_must_match_the_message_inside_it`
+exercises two structures configured in the same flow.
+
 ---
 
 ## §4 Assigning authority

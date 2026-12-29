@@ -16,6 +16,37 @@ tracks what is done.
   `#![forbid(unsafe_code)]` — apply to every task and are not repeated.
 - Status: `[ ]` not started · `[~]` in progress · `[x]` done · `[!]` blocked
 
+## Handoff, 2026-12-29
+
+**Local work is complete through the SOAP ingress review.** The changes on
+`main` after `320f2bc` are local. See the [follow-up review](#follow-up-review-2026-12-29)
+for the U1 upgrades, XML conversion fixes and endpoint tests. The sibling
+`../integration-hub-beta` checkout was read at `ac16e83` (local commit on
+top of `9411113`, #536) and left unchanged. Recheck its log for new work
+before comparing the Python fixtures again.
+
+**Verification.** The final `cargo xtask gate` passed all 12 steps with
+2,673 tests, 305 doctests and Rust 1.99. The HTTP tests used loopback
+and a fake bus. Python and Rust matched all 12 captured XML → ER7 cases
+and rejected the LIMS sample with only its root changed to `ADT_A39`.
+No hosted, emulator, Compose or Azure run was made for these commits.
+
+**Where to resume**
+
+1. Check local Podman storage and the bus stack, then run
+   `cargo xtask gate --tier stack` and `cargo xtask gate --tier flows`
+   as described in [spec/21](spec/21-local-ci.md). Verify the LIMS
+   message reaches its intended subscriptions with the expected
+   `SourceSystem` and `MessageType`. Record the results against the
+   tested revision.
+2. P9.6 remains with the Hub team. The [sign-off pack](docs/deviation-sign-off.md)
+   has updated evidence for items 8, 26 and 32. Confirm deployment of
+   Python #459 and #535. R5b still needs decisions about response limits
+   and broker error text. No cutover or traffic change was made.
+3. U3 depends on `azservicebus` moving off `fe2o3-amqp-types` 0.14.
+   P10.8 remains deferred by the user. The release and platform owners'
+   outstanding work is listed above the 2026-12-28 follow-up review.
+
 ---
 
 ## Phase 0 — Foundation
@@ -1785,3 +1816,12 @@ key and same-host restore do not establish independent trust or portability.
   the SOAP server answered 200 to a second empty header. Preserve ordinary
   empty segments with their field separator. Both HTTP endpoint tests
   verify that a second header is refused before storage or forwarding.
+- [x] **SOAP ingress parity** ([`spec/06`](spec/06-validation.md) §3.3.5,
+  [`spec/08`](spec/08-hl7-soap-server.md) §3.9,
+  [`spec/19`](spec/19-rest-servers.md) §9.4.4, §9.5.1, §11.1a). Both
+  endpoints used to accept an `ADT_A05` sample under an `ADT_A39` root.
+  Require the resolved structure to agree with the selected schema.
+  The generic SOAP adapter now takes one direct body and reports the
+  PID authority path in a refusal (F03). Reuse the validated ER7 for
+  delivery, keeping validation-only repairs out of the outgoing message.
+  All 292 tests across the three affected crates passed.

@@ -618,9 +618,19 @@ in one position, and drops the elements beside text, all without a warning.
 
 **Rust.** Refuses them, and content after the SOAP envelope. Errors name only
 recognised HL7 codes. ACKs echo header values as they were sent.
-When the SOAP server refuses an assigning authority read from PID, the
+When either SOAP endpoint refuses an assigning authority read from PID, the
 403 fault names `PID.3/CX.4/HD.1` and omits its value. The diagnostic for
 an authority read from MSH is unchanged.
+
+Python's generic SOAP adapter selects the first descendant named `Body`.
+Both Rust endpoints read one direct `Body` child of the envelope. They
+ignore a nested header entry with that name and refuse multiple direct bodies.
+
+For flow validation, Rust requires the XML root and the structure resolved
+from `MSH-9` to agree. Python checks the document against the root's XSD.
+Both reject the LIMS sample with only its root changed from `ADT_A05` to
+`ADT_A39`. The Rust check also applies when both grammars could accept
+the segments.
 
 **Additional cases checked on 2026-12-29.** These are synthetic inputs to
 `hl7_validation.convert.xml_to_er7` at `ac16e83` and the Rust converter,
@@ -645,9 +655,10 @@ column covers the converter alone, independently of endpoint checks.
 names and that receivers interpret the component and subcomponent deletions
 as intended. Check that support can investigate a PID refusal by field path.
 
-Evidence includes [spec/06](../spec/06-validation.md) §5.2.1, §5.6, §5.8,
-§5.10 and §8.2a, [spec/08](../spec/08-hl7-soap-server.md) §3.1 and §5.4–§5.5,
-and [spec/19](../spec/19-rest-servers.md) §2.2.
+Evidence includes [spec/06](../spec/06-validation.md) §3.3.5, §5.2.1, §5.6,
+§5.8, §5.10 and §8.2a, [spec/08](../spec/08-hl7-soap-server.md) §3.1, §3.9
+and §5.4–§5.5, and [spec/19](../spec/19-rest-servers.md) §2.2, §9.4.4,
+§9.5.1 and §11.1a.
 
 | Confirmed by | Date | Decision |
 |---|---|---|

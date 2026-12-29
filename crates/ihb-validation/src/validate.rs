@@ -122,7 +122,59 @@ pub fn validate_and_convert_parsed(
     trigger_mapping: Option<&TriggerMapping>,
 ) -> Result<ValidationResult, ValidationError> {
     let resolved = structure::resolve(message, trigger_mapping)?;
+    validate_resolved(message, flow, resolved)
+}
 
+/// Validate the ER7 from a v2.xml payload against its declared structure
+/// (`spec/06-validation.md` `§1.1`, `§3.3`).
+///
+/// # Errors
+///
+/// A parse error or any failure of [`validate_payload_parsed`].
+pub fn validate_payload(
+    er7: &str,
+    flow: Flow,
+    declared: &str,
+) -> Result<ValidationResult, ValidationError> {
+    validate_payload_parsed(&parse(er7)?, flow, declared)
+}
+
+/// Validate parsed ER7 against the structure selected by the XML root.
+///
+/// Implements `spec/08-hl7-soap-server.md` `§3.9` and
+/// `spec/19-rest-servers.md` `§9.5.1`. Resolve an absent MSH-9.3 by
+/// trigger before comparing (`spec/06-validation.md` `§2`).
+///
+/// # Errors
+///
+/// Reject a conflicting structure before selecting a dictionary grammar.
+/// Return schema failures directly because XML ingress already has the
+/// sender's original XML and must never forward a failed validation.
+pub fn validate_payload_parsed(
+    message: &Message,
+    flow: Flow,
+    declared: &str,
+) -> Result<ValidationResult, ValidationError> {
+    let resolved = structure::resolve(message, None)?;
+    if resolved.structure_id != declared {
+        return Err(ValidationError::schema(
+            "MSH-9",
+            "the message structure does not match the XML root",
+        ));
+    }
+    let result = validate_resolved(message, flow, resolved)?;
+    match result.error {
+        Some(error) => Err(error),
+        None => Ok(result),
+    }
+}
+
+/// Validate and render using the same structure resolution at both ingresses.
+fn validate_resolved(
+    message: &Message,
+    flow: Flow,
+    resolved: structure::Resolved,
+) -> Result<ValidationResult, ValidationError> {
     if !flow.has_structure(&resolved.structure_id) {
         return Err(ValidationError::NoSchema {
             flow: flow.as_str().to_string(),
@@ -461,6 +513,22 @@ mod tests {
         assert_eq!(result.message_type, "ADT");
         assert_eq!(result.trigger_event, "A31");
         assert_eq!(result.message_control_id, "M1");
+    }
+
+    #[test]
+    fn payload_structure_comparison_includes_inferred_structures() {
+        // spec/06 §2.1–§2.4, §3.3, §8.2a. Compare the resolved structure,
+        // preserving A31 carried by A05 even when MSG.3 is absent.
+        let inferred = PHW.replace("^ADT_A05", "");
+        let validated = validate_payload(&inferred, Flow::Phw, "ADT_A05").unwrap();
+        assert_eq!(validated.trigger_event, "A31");
+        for er7 in [inferred, PHW.replace("ADT_A05", "PRIVATE_SENTINEL")] {
+            let error = validate_payload(&er7, Flow::Phw, "ADT_A39").unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "the message structure does not match the XML root (path: MSH-9)"
+            );
+        }
     }
 
     #[test]

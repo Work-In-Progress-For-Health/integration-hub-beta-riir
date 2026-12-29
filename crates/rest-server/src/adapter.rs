@@ -60,6 +60,9 @@ pub struct Extracted {
     pub structure_id: Option<String>,
     /// Who sent it.
     pub source_identifier: Option<String>,
+    /// When the source came from PID, a refusal can name only its
+    /// structural path (`spec/19-rest-servers.md` `§11.1a`).
+    pub(crate) protected_source_path: Option<&'static str>,
     /// For the Service Bus message id and the response.
     pub message_control_id: Option<String>,
     /// `MSH-9.2`, the trigger event (`spec/19-rest-servers.md` §10).
@@ -202,10 +205,18 @@ fn extract_soap(raw_body: &str) -> Result<Extracted, RequestError> {
         return Err(RequestError::client("SOAP Envelope element is missing."));
     }
 
-    let body = root
-        .descendants()
-        .find(|node| node.is_element() && local_name(*node) == "Body")
+    // A header entry named Body is not the envelope's business payload.
+    let mut bodies = root
+        .children()
+        .filter(|node| node.is_element() && local_name(*node) == "Body");
+    let body = bodies
+        .next()
         .ok_or_else(|| RequestError::client("SOAP Body element is missing."))?;
+    if bodies.next().is_some() {
+        return Err(RequestError::client(
+            "SOAP Envelope must contain a single Body element.",
+        ));
+    }
 
     let mut payloads = body.children().filter(roxmltree::Node::is_element);
     let (Some(payload), None) = (payloads.next(), payloads.next()) else {
@@ -216,14 +227,13 @@ fn extract_soap(raw_body: &str) -> Result<Extracted, RequestError> {
 
     // The assigning authority: sending application, then facility, then the
     // patient identifier's authority. The first that has a value.
-    let candidates: [&[&str]; 3] = [
-        &["MSH", "MSH.3", "HD.1"],
-        &["MSH", "MSH.4", "HD.1"],
-        &["PID", "PID.3", "CX.4", "HD.1"],
-    ];
-    let source = candidates
-        .iter()
-        .find_map(|path| find_first_text(payload, path))
+    let (source, protected_source_path) = find_first_text(payload, &["MSH", "MSH.3", "HD.1"])
+        .or_else(|| find_first_text(payload, &["MSH", "MSH.4", "HD.1"]))
+        .map(|source| (source, None))
+        .or_else(|| {
+            find_first_text(payload, &["PID", "PID.3", "CX.4", "HD.1"])
+                .map(|source| (source, Some("PID.3/CX.4/HD.1")))
+        })
         .ok_or_else(|| {
             RequestError::new(
                 "Client.Validation",
@@ -236,6 +246,7 @@ fn extract_soap(raw_body: &str) -> Result<Extracted, RequestError> {
         payload_xml: standalone(raw_body, payload),
         structure_id: Some(local_name(payload).to_string()),
         source_identifier: Some(source),
+        protected_source_path,
         message_control_id: find_first_text(payload, &["MSH", "MSH.10"]),
         // MSH.9.2, the trigger event; for subscription filtering (§10).
         message_type: find_first_text(payload, &["MSH", "MSH.9", "MSG.2"]),
@@ -266,6 +277,9 @@ fn extract_xml_raw(
         payload_xml: raw_body.to_string(),
         structure_id: Some(local_name(root).to_string()),
         source_identifier: source_identifier_path.and_then(|path| find_first_text(root, path)),
+        protected_source_path: source_identifier_path
+            .filter(|path| local_name(root) == "PID" || path.iter().any(|part| part == "PID"))
+            .map(|_| "PID"),
         message_control_id: message_control_id_path.and_then(|path| find_first_text(root, path)),
         message_type: None,
     })
@@ -357,6 +371,10 @@ mod tests {
             ("<Other/>", "SOAP Envelope element is missing."),
             (
                 "<Envelope><NoBody/></Envelope>",
+                "SOAP Body element is missing.",
+            ),
+            (
+                "<Envelope><Header><Body/></Header></Envelope>",
                 "SOAP Body element is missing.",
             ),
             (

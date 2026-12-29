@@ -446,8 +446,8 @@ Four layers, all required (see `spec/17-testing-and-quality.md`):
   limit). The `roadmaps` API reached it as CHO-047 after a 422 echoed an
   unknown key the caller had sent. Reviewed November 2026: two faults do
   repeat a caller-chosen routing identifier, by wire contract
-  ([`spec/19`](spec/19-rest-servers.md) §11.1); every other refusal was
-  tested and does not.
+  ([`spec/19`](spec/19-rest-servers.md) §11.1). A source read from PID
+  is outside that exception. The fault names its location (§11.1a).
 
 ### Reviewing sibling DHCW repositories
 
@@ -627,10 +627,13 @@ The rest were added by the fixes to the 2026-12-22 audit. Each is set out in
     segments, trim trailing field padding and preserve the scope of a
     deletion. Escape literal delimiters. Refuse a second header even when
     empty, and content after the SOAP envelope. Errors name only recognised HL7 codes.
-    ACKs echo header values as they were sent. A SOAP refusal names the
+    ACKs echo header values as they were sent. Both SOAP endpoints require
+    one direct body and agreement between the XML root and the structure
+    resolved from MSH-9 during flow validation. A refusal names the
     location of a PID-derived assigning authority and omits its value.
-    [`spec/06-validation.md`](spec/06-validation.md) §5.2.1, §5.6, §5.8, §5.10, §8.2a,
-    [`spec/08-hl7-soap-server.md`](spec/08-hl7-soap-server.md) §3.1, §3.1a, §5.4.
+    [`spec/06-validation.md`](spec/06-validation.md) §3.3.5, §5.2.1, §5.6, §5.8, §5.10, §8.2a,
+    [`spec/08-hl7-soap-server.md`](spec/08-hl7-soap-server.md) §3.1, §3.1a, §3.9, §5.4,
+    [`spec/19-rest-servers.md`](spec/19-rest-servers.md) §9.4.4, §9.5.1, §11.1a.
 27. **Limits on what one connection can hold.** 512 connections; 300 s for one
     MLLP frame or HTTP body; 30 s for HTTP headers and an idle connection; 20
     s to finish at shutdown. `hl7-server` shares 64 MiB across frame buffers,

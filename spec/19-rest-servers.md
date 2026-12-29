@@ -401,6 +401,15 @@ error `<error><code>{code}</code><message>{message}</message></error>`.
 exactly (`06-validation.md` §5.10). `{a}` in the `hl7apy` mismatch fault is
 rendered through `06-validation.md` §8.2a.
 
+§9.4.4 The SOAP adapter reads the single `Body` child of the root
+`Envelope`, as in [spec/08](08-hl7-soap-server.md) §3.6. A nested
+`Body` cannot supply the payload. With no direct `Body` use the missing
+body fault. With several return `Client` / 400 and
+`SOAP Envelope must contain a single Body element.` On 2026-12-29 the
+generic endpoint returned 200 for two bodies. Python's `soap_adapter.py`
+at `ac16e83` takes the first descendant. The Rust adapters agree on which
+payload to process and refuse ambiguous envelopes before either send.
+
 §9.5 **Validators** (`VALIDATOR_TYPE`):
 
 | Value | Behaviour |
@@ -410,10 +419,12 @@ rendered through `06-validation.md` §8.2a.
 | `hl7apy` | convert to ER7 (`Unable to convert XML payload to ER7 format for validation.`), parse (`Unable to parse converted ER7 payload for structure verification.`), the structure derived from `MSH-9` must equal the declared one (`Declared message structure '{d}' does not match the structure '{a}' specified in MSH.9 of the payload.`) and be allowed, then standard-release validation (`Payload validation failed: {reason}`) |
 | `xsd` | validate against the XSD file at `VALIDATION_SCHEMA`: `Payload schema validation failed: {reason}`; an unreadable file is `Configured schema file '{path}' could not be read` |
 
-§9.5.1 **`hl7-xsd` validates through the flow dictionary**, not the XSD: the
-payload is converted to ER7 and checked by `validate_and_convert`, exactly as
-`hl7-soap-server` does (`08-hl7-soap-server.md` §3 steps 6, 7 and 10). That
-is `06-validation.md` §3's substitution, inherited.
+§9.5.1 **`hl7-xsd` validates through the flow dictionary.** The converted
+ER7 must resolve to the structure selected by the XML root, as in
+[spec/06](06-validation.md) §3.3.5 and [spec/08](08-hl7-soap-server.md)
+§3.9. Both HL7 validators retain the converted ER7 for §9.2 step 6 when
+the output is ER7. Segments supplied only for validation stay out of the
+forwarded message. Raw output still uses the extracted XML.
 
 §9.5.2 **`hl7apy` is `hl7-2`'s standard-release validation.** There is no
 hl7apy in Rust (`06-validation.md` §10.7). The release is the message's own
@@ -511,6 +522,15 @@ fails on any other refusal that returns it. `hl7-rest-server` has the same test.
 echoed text is XML-escaped but not length-capped, so a body up to
 `MAX_REQUEST_SIZE` can reflect that much into the fault. Capping it changes
 the wire for no real caller, and is a decision for them, not a silent fix.
+
+§11.1a **A PID-derived source is excluded from §11.1.** On 2026-12-29
+`a_refused_pid_authority_never_reaches_a_fault_or_event` showed that the
+generic SOAP adapter repeated a PID fallback value in a 403. The same
+reason reaches the log and both failure events. Under [spec/index](index.md)
+§0.8, use `Source identifier at PID.3/CX.4/HD.1 is not authorised.`
+For an `xml-raw` source locator under a PID element, use
+`Source identifier at PID is not authorised.` The source check and
+the 403 status stay the same. This leaves the MSH diagnostic unchanged.
 
 §11.2 **The ACK is addressed to its sender, and a bus failure names the
 broker.** Two further echoes in `hl7-rest-server`, both by contract and both

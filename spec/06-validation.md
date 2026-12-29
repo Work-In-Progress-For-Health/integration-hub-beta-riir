@@ -171,6 +171,20 @@ field meant to hold a value, and §8.2a governs the names that go into them.
 {reason} (path: {path})
 ```
 
+§3.3.5 **An incoming v2.xml document selects one flow schema.** The root's
+local name selects it. Resolve the converted message's `MSH-9` under §2
+and require that same structure before applying the flow dictionary.
+Report a disagreement as `the message structure does not match the XML root
+(path: MSH-9)`. Never quote either input in that diagnostic.
+
+On 2026-12-29 both SOAP endpoints accepted the LIMS `ADT_A05` sample
+with only its root renamed to `ADT_A39`. The PHW group has both schemas.
+The endpoints checked that the declared schema existed, then used the
+other one to validate the message. Python at `ac16e83` validated the
+sample against the declared schema and rejected the renamed document.
+The dictionary route checks agreement explicitly because conversion to ER7
+discards the root name. An omitted `MSH-9.3` still permits the mappings in §2.4.
+
 ---
 
 ## §4 Conversion, ER7 → v2.xml

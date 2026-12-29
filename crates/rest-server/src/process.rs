@@ -29,7 +29,7 @@ use ihb_bus::store::StoreEvent;
 use ihb_telemetry::events::EventLogger;
 use ihb_telemetry::metrics::Metrics;
 
-use crate::adapter::{ContentAdapter, RequestError};
+use crate::adapter::{ContentAdapter, Extracted, RequestError};
 use crate::config::{Generic, OutputFormat};
 use crate::validator::{Fault, Validator};
 
@@ -171,9 +171,10 @@ impl<E: MessageSink, S: MessageSink, M: Mint> GenericProcessor<E, S, M> {
             .map_err(Fault::Request)?;
 
         // ---- Steps 3 and 4. --------------------------------------------
-        self.settings
+        let validated_er7 = self
+            .settings
             .validator
-            .validate(&extracted.payload_xml, extracted.structure_id.as_deref())?;
+            .validate_and_retain_er7(&extracted.payload_xml, extracted.structure_id.as_deref())?;
         self.events.log_validation_result(
             raw_body,
             &format!(
@@ -185,33 +186,16 @@ impl<E: MessageSink, S: MessageSink, M: Mint> GenericProcessor<E, S, M> {
         );
 
         // ---- Step 5: the allow-list. -----------------------------------
-        let allowed = &self.settings.allowed_source_identifiers;
-        if !allowed.is_empty()
-            && !extracted
-                .source_identifier
-                .as_deref()
-                .is_some_and(|source| allowed.iter().any(|a| a == source))
-        {
-            let mut sorted: Vec<&str> = allowed.iter().map(String::as_str).collect();
-            sorted.sort_unstable();
-            return Err(Fault::Request(RequestError::new(
-                "Client.Authorization",
-                format!(
-                    "Source identifier '{}' is not authorised. Allowed values: {}",
-                    extracted.source_identifier.as_deref().unwrap_or("None"),
-                    sorted.join(", ")
-                ),
-                403,
-            )));
-        }
+        self.check_source(&extracted)?;
 
         // ---- Step 5b: the trigger allow-list (upstream `#455`). --------
         self.check_trigger(extracted.message_type.as_deref())?;
 
         // ---- Step 6: the output format. --------------------------------
-        let output = match self.settings.output_format {
-            OutputFormat::Raw => extracted.payload_xml.clone(),
-            OutputFormat::Er7 => {
+        let output = match (self.settings.output_format, validated_er7) {
+            (OutputFormat::Raw, _) => extracted.payload_xml.clone(),
+            (OutputFormat::Er7, Some(er7)) => er7,
+            (OutputFormat::Er7, None) => {
                 ihb_validation::xml_to_er7(&extracted.payload_xml).map_err(|error| {
                     // The contract fixes the response text, so where the
                     // document was refused is in the log only. The error names
@@ -324,6 +308,33 @@ impl<E: MessageSink, S: MessageSink, M: Mint> GenericProcessor<E, S, M> {
                 }
             }
         }
+    }
+
+    /// Step 5 (`§9.2`). The same fault text reaches the response, the
+    /// request log and both failure events, so protect PID here (`§11.1a`).
+    fn check_source(&self, extracted: &Extracted) -> Result<(), Fault> {
+        let allowed = &self.settings.allowed_source_identifiers;
+        let source = extracted.source_identifier.as_deref();
+        if allowed.is_empty() || source.is_some_and(|id| allowed.iter().any(|a| a == id)) {
+            return Ok(());
+        }
+        let reason = extracted.protected_source_path.map_or_else(
+            || {
+                let mut sorted: Vec<&str> = allowed.iter().map(String::as_str).collect();
+                sorted.sort_unstable();
+                format!(
+                    "Source identifier '{}' is not authorised. Allowed values: {}",
+                    source.unwrap_or("None"),
+                    sorted.join(", ")
+                )
+            },
+            |path| format!("Source identifier at {path} is not authorised."),
+        );
+        Err(Fault::Request(RequestError::new(
+            "Client.Authorization",
+            reason,
+            403,
+        )))
     }
 
     /// Step 5b: `ALLOWED_TRIGGER_EVENTS` (`spec/19-rest-servers.md` §9.5.4).
@@ -639,6 +650,29 @@ mod tests {
             bus.all_sent("store-queue").is_empty(),
             "refused before the store"
         );
+    }
+
+    #[tokio::test]
+    async fn a_raw_xml_pid_locator_keeps_patient_text_out_of_refusals() {
+        // spec/19 §9.4, §11.1a. The configured source can also be in PID.
+        let mut settings = raw_xml_settings(Validator::None, OutputFormat::Raw, &["328"]);
+        settings.adapter = ContentAdapter::XmlRaw {
+            source_identifier_path: Some(vec!["PID".into(), "PID.3".into()]),
+            message_control_id_path: None,
+        };
+        let (processor, bus) = rig(settings);
+        let reply = processor
+            .process("<Doc><PID><PID.3>PID_SENTINEL</PID.3></PID></Doc>")
+            .await;
+        assert_eq!(reply.status, 403);
+        assert!(
+            reply
+                .body
+                .contains("Source identifier at PID is not authorised.")
+        );
+        assert!(!reply.body.contains("PID_SENTINEL"));
+        assert_eq!(bus.all_sent("store-queue").len(), 0);
+        assert_eq!(bus.all_sent("egress-queue").len(), 0);
     }
 
     #[tokio::test]

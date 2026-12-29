@@ -534,6 +534,22 @@ async fn every_fault_of_section_three_one() {
 }
 
 #[tokio::test]
+async fn the_declared_schema_must_match_the_message_inside_it() {
+    // spec/08 §3 steps 4–7, spec/06 §2. Both schemas exist in PHW.
+    let server = start(&[]).await;
+    let wrong_root = LIMS.replace("ns0:ADT_A05", "ns0:ADT_A39");
+    assert_ne!(wrong_root, LIMS);
+    let answer = post(server.address, &wrong_root).await;
+    assert_eq!(answer.status, 400);
+    assert!(answer.body.contains("Client.Validation"));
+    assert!(answer.body.contains("Payload schema validation failed:"));
+    assert!(answer.body.contains("MSH-9"));
+    assert_eq!(server.bus.all_sent(STORE).len(), 0);
+    assert_eq!(server.bus.all_sent(EGRESS).len(), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn an_unauthorised_assigning_authority_is_forbidden() {
     // spec/08-hl7-soap-server.md §3.1 — a 403, not a 400. The message is
     // well formed; the sender is not permitted.

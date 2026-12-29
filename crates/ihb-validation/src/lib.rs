@@ -102,5 +102,6 @@ pub use flow::Flow;
 pub use structure::{Resolved, TriggerMapping, default_trigger_mapping};
 pub use validate::{
     SUPPORTED_VERSIONS, ValidationResult, parse, parse_for_flow, validate_and_convert,
-    validate_and_convert_parsed, validate_flow, validate_standard, validate_standard_parsed,
+    validate_and_convert_parsed, validate_flow, validate_payload, validate_payload_parsed,
+    validate_standard, validate_standard_parsed,
 };

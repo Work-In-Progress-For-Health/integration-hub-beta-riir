@@ -375,6 +375,91 @@ async fn a_schema_invalid_payload_is_a_400_and_not_forwarded() {
 }
 
 #[tokio::test]
+async fn the_declared_schema_must_match_the_message_inside_it() {
+    // spec/19 §9.5.1, spec/08 §3 steps 4–7. Both schemas exist in PHW.
+    let server = start(SOAP_PROFILE, &[]).await;
+    let wrong_root = LIMS.replace("ns0:ADT_A05", "ns0:ADT_A39");
+    assert_ne!(wrong_root, LIMS);
+    let answer = request(server.address, "POST", "/soap", wrong_root.as_bytes()).await;
+    assert_eq!(answer.status, 400);
+    assert!(answer.body.contains("Client.Validation"));
+    assert!(answer.body.contains("Payload schema validation failed:"));
+    assert!(answer.body.contains("MSH-9"));
+    assert_eq!(server.bus.all_sent("store-queue").len(), 0);
+    assert_eq!(server.bus.all_sent("egress-queue").len(), 0);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn only_the_single_direct_body_supplies_the_message() {
+    // spec/19 §9.4, spec/08 §3.6. A nested Body is a header entry.
+    let server = start(SOAP_PROFILE, &[]).await;
+    let duplicate = LIMS.replace("</SOAP-ENV:Body>", "</SOAP-ENV:Body><Body/>");
+    assert_ne!(duplicate, LIMS);
+    let refused = request(server.address, "POST", "/soap", duplicate.as_bytes()).await;
+    assert_eq!(refused.status, 400);
+    assert!(
+        refused
+            .body
+            .contains("SOAP Envelope must contain a single Body element.")
+    );
+    assert_eq!(server.bus.all_sent("store-queue").len(), 0);
+    assert_eq!(server.bus.all_sent("egress-queue").len(), 0);
+
+    let nested = LIMS.replace(
+        "<SOAP-ENV:Body>",
+        "<Header><Body><OTHER/></Body></Header><SOAP-ENV:Body>",
+    );
+    assert_ne!(nested, LIMS);
+    let accepted = request(server.address, "POST", "/soap", nested.as_bytes()).await;
+    assert_eq!(accepted.status, 200);
+    let sent = server.bus.all_sent("egress-queue");
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].text().unwrap().contains("ADT^A28^ADT_A05"));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn a_refused_pid_authority_never_reaches_a_fault_or_event() {
+    // spec/index §0.8, spec/19 §9.3–§9.4, §11.1a. Isolate the source
+    // check from the flow schema's requirements on MSH.
+    use tracing_subscriber::fmt::MakeWriter;
+    struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl<'a> MakeWriter<'a> for Capture {
+        type Writer = <std::sync::Mutex<Vec<u8>> as MakeWriter<'a>>::Writer;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.0.make_writer()
+        }
+    }
+    let output = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(Capture(Arc::clone(&output)))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let server = start(SOAP_PROFILE, &[("VALIDATOR_TYPE", "none")]).await;
+    let body = concat!(
+        "<Envelope><Body><ADT_A05><PID><PID.3><CX.4>",
+        "<HD.1>PID_SENTINEL</HD.1>",
+        "</CX.4></PID.3></PID></ADT_A05></Body></Envelope>",
+    );
+    let answer = request(server.address, "POST", "/soap", body.as_bytes()).await;
+    assert_eq!(answer.status, 403);
+    assert!(answer.body.contains("Client.Authorization"));
+    assert!(!answer.body.contains("PID_SENTINEL"));
+    assert!(answer.body.contains("PID.3/CX.4/HD.1"));
+    assert_eq!(server.bus.all_sent("egress-queue").len(), 0);
+    assert_eq!(server.bus.all_sent("store-queue").len(), 0);
+    server.stop().await;
+    let log = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+    for expected in ["VALIDATION_FAILED", "MESSAGE_FAILED", "Request rejected"] {
+        assert!(log.contains(expected), "missing {expected}");
+    }
+    assert!(!log.contains("PID_SENTINEL"));
+}
+
+#[tokio::test]
 async fn an_unauthorised_assigning_authority_is_a_403() {
     // test_unauthorised_assigning_authority_matches_hl7_soap_server_403
     let server = start(SOAP_PROFILE, &[]).await;

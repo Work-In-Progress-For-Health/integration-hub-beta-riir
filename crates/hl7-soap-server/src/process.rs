@@ -270,20 +270,13 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Processor<E, S, M> {
         // (step 7). Done on the ER7 because that is what the dictionaries
         // of `spec/06-validation.md` §3 describe, and it is the form that
         // will actually be forwarded.
+        let failed = |error: ihb_validation::ValidationError| {
+            tracing::error!(%error, "payload schema validation failed");
+            Fault::validation(format!("Payload schema validation failed: {error}"))
+        };
+        let message = ihb_validation::parse(&er7).map_err(failed)?;
         let validated =
-            ihb_validation::validate_and_convert(&er7, flow, None).map_err(|error| {
-                tracing::error!(%error, "payload schema validation failed");
-                Fault::validation(format!("Payload schema validation failed: {error}"))
-            })?;
-        if !validated.is_valid {
-            let reason = validated.error.as_ref().map_or_else(
-                || "the payload does not conform to its schema".to_string(),
-                ToString::to_string,
-            );
-            return Err(Fault::validation(format!(
-                "Payload schema validation failed: {reason}"
-            )));
-        }
+            ihb_validation::validate_payload_parsed(&message, flow, &structure).map_err(failed)?;
 
         // ---- Step 8. ---------------------------------------------------
         self.events.log_validation_result(
@@ -295,10 +288,6 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Processor<E, S, M> {
 
         // ---- Step 11: tracking metadata. -------------------------------
         let control_id = validated.message_control_id.clone();
-        let message = ihb_validation::parse(&er7).map_err(|error| {
-            tracing::error!(%error, "unable to read back the converted payload");
-            Fault::validation("Unable to convert XML payload to ER7 format.")
-        })?;
         let tracking = Tracking {
             correlation_id: self.mint.correlation_id(),
             received_at: self.mint.received_at(),

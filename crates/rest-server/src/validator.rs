@@ -15,7 +15,7 @@
 use std::path::{Path, PathBuf};
 
 use ihb_validation::{
-    Flow, structure, validate_and_convert, validate_standard_parsed, xml_to_er7, xsd,
+    Flow, structure, validate_payload, validate_standard_parsed, xml_to_er7, xsd,
 };
 
 use crate::adapter::RequestError;
@@ -81,16 +81,27 @@ impl Validator {
     /// assert!(Validator::None.validate("<anything/>", Some("anything")).is_ok());
     /// ```
     pub fn validate(&self, payload_xml: &str, structure_id: Option<&str>) -> Result<(), Fault> {
+        self.validate_and_retain_er7(payload_xml, structure_id)
+            .map(drop)
+    }
+
+    /// The HL7 validators already converted the payload. Keep that exact
+    /// ER7 for step 6 (`§9.2`), before any validation-only repairs.
+    pub(crate) fn validate_and_retain_er7(
+        &self,
+        payload_xml: &str,
+        structure_id: Option<&str>,
+    ) -> Result<Option<String>, Fault> {
         match self {
-            Self::None => Ok(()),
+            Self::None => Ok(None),
             Self::Hl7Xsd {
                 flow,
                 allowed_structures,
-            } => validate_hl7_xsd(*flow, allowed_structures, payload_xml, structure_id),
+            } => validate_hl7_xsd(*flow, allowed_structures, payload_xml, structure_id).map(Some),
             Self::Hl7Standard { allowed_structures } => {
-                validate_hl7_standard(allowed_structures, payload_xml, structure_id)
+                validate_hl7_standard(allowed_structures, payload_xml, structure_id).map(Some)
             }
-            Self::Xsd { path } => validate_xsd(path, payload_xml),
+            Self::Xsd { path } => validate_xsd(path, payload_xml).map(|()| None),
         }
     }
 }
@@ -108,7 +119,7 @@ fn validate_hl7_xsd(
     allowed: &[String],
     payload_xml: &str,
     structure_id: Option<&str>,
-) -> Result<(), Fault> {
+) -> Result<String, Fault> {
     let structure_id = non_empty(structure_id)?;
 
     if !allowed.is_empty() && !allowed.iter().any(|a| a == structure_id) {
@@ -126,19 +137,12 @@ fn validate_hl7_xsd(
         )));
     }
 
-    let failed =
-        |reason: String| Fault::Validation(format!("Payload schema validation failed: {reason}"));
-
-    let er7 = xml_to_er7(payload_xml).map_err(|error| failed(error.to_string()))?;
-    let result =
-        validate_and_convert(&er7, flow, None).map_err(|error| failed(error.to_string()))?;
-    if result.is_valid {
-        return Ok(());
-    }
-    Err(failed(result.error.as_ref().map_or_else(
-        || "the payload does not conform to its schema".to_string(),
-        ToString::to_string,
-    )))
+    let failed = |error: ihb_validation::ValidationError| {
+        Fault::Validation(format!("Payload schema validation failed: {error}"))
+    };
+    let er7 = xml_to_er7(payload_xml).map_err(failed)?;
+    validate_payload(&er7, flow, structure_id).map_err(failed)?;
+    Ok(er7)
 }
 
 /// `hl7apy_validator.py`, with `hl7-2` for hl7apy.
@@ -146,7 +150,7 @@ fn validate_hl7_standard(
     allowed: &[String],
     payload_xml: &str,
     structure_id: Option<&str>,
-) -> Result<(), Fault> {
+) -> Result<String, Fault> {
     let declared = non_empty(structure_id)?;
 
     let er7 = xml_to_er7(payload_xml).map_err(|error| {
@@ -184,7 +188,8 @@ fn validate_hl7_standard(
 
     let version = ihb_fields::read(&message, "MSH-12");
     validate_standard_parsed(&message, &version)
-        .map_err(|error| Fault::Validation(format!("Payload validation failed: {error}")))
+        .map_err(|error| Fault::Validation(format!("Payload validation failed: {error}")))?;
+    Ok(er7)
 }
 
 /// `xsd_validator.py`.
@@ -276,6 +281,21 @@ mod tests {
         hl7_xsd(&["ADT_A05"])
             .validate(&phw_xml(), Some("ADT_A05"))
             .unwrap();
+    }
+
+    #[test]
+    fn the_retained_wire_message_has_no_validation_only_repairs() {
+        // spec/19 §9.2 steps 3 and 6, spec/06 §4.6. PHW supplies EVN
+        // during validation. The receiver must see the original segment list.
+        let er7 = "MSH|^~\\&|252|252|100|100|20250505232332||ADT^A31^ADT_A05|M1|P|2.5\r\
+                   PID|||1^^^252^PI||S^F\rPV1||U";
+        let xml = ihb_validation::er7_to_xml(er7).unwrap();
+        for validator in [hl7_xsd(&["ADT_A05"]), standard(&["ADT_A05"])] {
+            let retained = validator
+                .validate_and_retain_er7(&xml, Some("ADT_A05"))
+                .unwrap();
+            assert_eq!(retained.as_deref(), Some(er7));
+        }
     }
 
     #[test]
