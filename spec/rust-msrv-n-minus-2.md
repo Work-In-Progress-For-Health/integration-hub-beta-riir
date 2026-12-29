@@ -11,8 +11,8 @@ current number and has been folded in here.
 ## §1 The policy
 
 §1.1 The minimum supported Rust version is **current stable minus two**
-(`N - 2`). At the time of writing stable is **1.100**, so the MSRV is
-**1.98**. The policy is a *rule*, not a version; the number is a
+(`N - 2`). At the time of writing stable is **1.101**, so the MSRV is
+**1.99**. The policy is a *rule*, not a version; the number is a
 consequence of it and is recorded in §5.
 
 §1.2 It is a **floor, not a target**. Development happens on current
@@ -30,7 +30,7 @@ own:
 
 ```toml
 [workspace.package]
-rust-version = "1.98"
+rust-version = "1.99"
 ```
 
 Once, and in that table. A version written a second time — in a CI file, in
@@ -79,7 +79,7 @@ a deliberate change and MUST say in §5 what it bought. Lowering it below
 policy and that dependency. Pin the dependency, or move the floor and record
 why. Do not silently accept a floor newer than the policy allows. (Cargo's
 MSRV-aware resolver already holds a dependency back to the declared floor:
-`cargo update` says "highest Rust 1.98 compatible versions".)
+`cargo update` says "highest Rust 1.99 compatible versions".)
 
 ---
 

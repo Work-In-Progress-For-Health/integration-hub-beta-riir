@@ -539,6 +539,14 @@ mod tests {
             let body = format!("<OBX><OBX.5>{value}</OBX.5></OBX>");
             assert_eq!(convert(&body), Ok(format!("OBX|||||{value}")));
         }
+        // Header segments (MSH/FHS/BHS) keep fields 1 and 2 literal and
+        // preserve escapes in fields >= 3 at their exact positions.
+        let msh = concat!(
+            r"<ADT_A05><MSH><MSH.1>|</MSH.1><MSH.2>^~\&amp;</MSH.2>",
+            r"<MSH.3><HD.1>APP\T\1</HD.1></MSH.3>",
+            r"<MSH.10>ID\F\1</MSH.10></MSH></ADT_A05>",
+        );
+        assert_eq!(xml_to_er7(msh).unwrap(), r"MSH|^~\&|APP\T\1|||||||ID\F\1");
     }
 
     #[test]

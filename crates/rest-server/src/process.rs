@@ -215,7 +215,10 @@ impl<E: MessageSink, S: MessageSink, M: Mint> GenericProcessor<E, S, M> {
         let tracking = Tracking {
             correlation_id: self.mint.correlation_id(),
             received_at: self.mint.received_at(),
-            source_system: extracted.source_identifier.clone().unwrap_or_default(),
+            source_system: extracted
+                .unredacted_source()
+                .unwrap_or_default()
+                .to_string(),
             workflow_id: self.identity.workflow_id.clone(),
         };
         let mut properties = tracking.to_properties();
@@ -673,6 +676,45 @@ mod tests {
         assert!(!reply.body.contains("PID_SENTINEL"));
         assert_eq!(bus.all_sent("store-queue").len(), 0);
         assert_eq!(bus.all_sent("egress-queue").len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_pid_source_never_reaches_source_system_when_accepted() {
+        // spec/index §0.8, spec/19 §11.1a. With no allow-list (or a matching
+        // allow-list), a PID-derived source must not enter unredacted routing
+        // metadata or store metadata.
+        let (processor, bus) = rig(soap_settings(OutputFormat::Raw));
+        let payload = concat!(
+            r#"<ADT_A05 xmlns="urn:hl7-org:v2xml">"#,
+            "<MSH><MSH.10>M1</MSH.10></MSH>",
+            "<PID><PID.3><CX.4><HD.1>PID_SENTINEL</HD.1></CX.4></PID.3></PID>",
+            "</ADT_A05>",
+        );
+        let reply = processor.process(&soap(payload)).await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+
+        let sent = &bus.all_sent("egress-queue")[0];
+        assert_eq!(sent.properties["SourceSystem"], "");
+        let stored =
+            StoreEvent::from_json(&bus.all_sent("store-queue")[0].text().unwrap()).unwrap();
+        assert_eq!(stored.source_system, "");
+
+        let mut raw_settings = raw_xml_settings(Validator::None, OutputFormat::Raw, &[]);
+        raw_settings.adapter = ContentAdapter::XmlRaw {
+            source_identifier_path: Some(vec!["PID".into(), "PID.3".into()]),
+            message_control_id_path: None,
+        };
+        let (raw_processor, raw_bus) = rig(raw_settings);
+        let raw_reply = raw_processor
+            .process("<Doc><PID><PID.3>PID_SENTINEL</PID.3></PID></Doc>")
+            .await;
+        assert_eq!(raw_reply.status, 200, "{}", raw_reply.body);
+
+        let raw_sent = &raw_bus.all_sent("egress-queue")[0];
+        assert_eq!(raw_sent.properties["SourceSystem"], "");
+        let raw_stored =
+            StoreEvent::from_json(&raw_bus.all_sent("store-queue")[0].text().unwrap()).unwrap();
+        assert_eq!(raw_stored.source_system, "");
     }
 
     #[tokio::test]

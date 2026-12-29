@@ -523,14 +523,20 @@ echoed text is XML-escaped but not length-capped, so a body up to
 `MAX_REQUEST_SIZE` can reflect that much into the fault. Capping it changes
 the wire for no real caller, and is a decision for them, not a silent fix.
 
-§11.1a **A PID-derived source is excluded from §11.1.** On 2026-12-29
-`a_refused_pid_authority_never_reaches_a_fault_or_event` showed that the
-generic SOAP adapter repeated a PID fallback value in a 403. The same
+§11.1a **A PID-derived source is excluded from §11.1 and from `SourceSystem`.**
+On 2026-12-29 `a_refused_pid_authority_never_reaches_a_fault_or_event` showed
+that the generic SOAP adapter repeated a PID fallback value in a 403. The same
 reason reaches the log and both failure events. Under [spec/index](index.md)
 §0.8, use `Source identifier at PID.3/CX.4/HD.1 is not authorised.`
 For an `xml-raw` source locator under a PID element, use
 `Source identifier at PID is not authorised.` The source check and
-the 403 status stay the same. This leaves the MSH diagnostic unchanged.
+the 403 status stay the same. As in [`08-hl7-soap-server.md`](08-hl7-soap-server.md)
+§5.4, a PID-derived source is used only for the §9.2 step 5 allow-list check;
+when a request is accepted, step 7 records `SourceSystem` as `""` so a PID
+field value never enters unredacted Service Bus properties, store metadata, or
+downstream logs. This leaves the MSH diagnostic and routing behaviour
+unchanged. Test: `a_pid_source_never_reaches_source_system_when_accepted`
+(`crates/rest-server/src/process.rs`).
 
 §11.2 **The ACK is addressed to its sender, and a bus failure names the
 broker.** Two further echoes in `hl7-rest-server`, both by contract and both

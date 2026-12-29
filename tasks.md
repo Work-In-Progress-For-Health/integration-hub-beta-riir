@@ -18,34 +18,34 @@ tracks what is done.
 
 ## Handoff, 2026-12-29
 
-**Local work is complete through the SOAP ingress review.** The changes on
-`main` after `320f2bc` are local. See the [follow-up review](#follow-up-review-2026-12-29)
-for the U1 upgrades, XML conversion fixes and endpoint tests. The sibling
-`../integration-hub-beta` checkout was read at `ac16e83` (local commit on
-top of `9411113`, #536) and left unchanged. Recheck its log for new work
-before comparing the Python fixtures again.
+**Local work is complete through the SOAP ingress review, Tier 2/3 verification,
+and 0.2.5 release preparation.** See the [follow-up review](#follow-up-review-2026-12-29)
+for the U1 upgrades, XML conversion fixes, PID `SourceSystem` protection, MSRV
+`N - 2` (`1.99` against stable `1.101.0`) check, and endpoint tests. The sibling
+`../integration-hub-beta` checkout was rechecked on 2026-12-29 and remains at
+`ac16e83` (local commit on top of `9411113`, #536), left unchanged.
 
-**Verification.** The final `cargo xtask gate` passed all 12 steps with
-2,673 tests, 305 doctests and Rust 1.99. The HTTP tests used loopback
-and a fake bus. Python and Rust matched all 12 captured XML → ER7 cases
-and rejected the LIMS sample with only its root changed to `ADT_A39`.
-No hosted, emulator, Compose or Azure run was made for these commits.
+**Verification.** Tier 1 `cargo xtask gate` passed all 12 steps (including Rust
+`1.99` MSRV), `make ci-minimum-supported-rust-version` passed on `+1.99` and
+`+1.100`, and the locked nightly fuzz check passed after updating both lockfiles
+to `proc-macro2` `1.0.113` and `syn` `3.0.11`. Against the local Podman stack,
+Tier 2 (`cargo xtask gate --tier stack`) passed both emulator-backed tests and
+the in-process chain (a first run hit a transient emulator `IllegalSessionState`
+opening `$deadletterqueue`; the clean re-run passed all suites). Tier 3
+(`cargo xtask gate --tier flows`) passed all 6 sequential Compose flow tests,
+including LIMS delivery to `local-inthub-lims-trrr-sender-sub` with verified
+`SourceSystem = "328"` and `MessageType = "A31"` and the `lims-to-wrrs` DB
+write. No Azure deployment or traffic cutover was made.
 
 **Where to resume**
 
-1. Check local Podman storage and the bus stack, then run
-   `cargo xtask gate --tier stack` and `cargo xtask gate --tier flows`
-   as described in [spec/21](spec/21-local-ci.md). Verify the LIMS
-   message reaches its intended subscriptions with the expected
-   `SourceSystem` and `MessageType`. Record the results against the
-   tested revision.
-2. P9.6 remains with the Hub team. The [sign-off pack](docs/deviation-sign-off.md)
+1. P9.6 remains with the Hub team. The [sign-off pack](docs/deviation-sign-off.md)
    has updated evidence for items 8, 26 and 32. Confirm deployment of
    Python #459 and #535. R5b still needs decisions about response limits
    and broker error text. No cutover or traffic change was made.
-3. U3 depends on `azservicebus` moving off `fe2o3-amqp-types` 0.14.
+2. U3 depends on `azservicebus` moving off `fe2o3-amqp-types` 0.14.
    P10.8 remains deferred by the user. The release and platform owners'
-   outstanding work is listed above the 2026-12-28 follow-up review.
+   outstanding work is listed under the 0.2.4 release handoff below.
 
 ---
 
@@ -1825,3 +1825,19 @@ key and same-host restore do not establish independent trust or portability.
   PID authority path in a refusal (F03). Reuse the validated ER7 for
   delivery, keeping validation-only repairs out of the outgoing message.
   All 292 tests across the three affected crates passed.
+- [x] **PID `SourceSystem` protection, MSRV `N - 2` check, and Tier 2/3
+  verification (0.2.5)** ([`spec/19`](spec/19-rest-servers.md) §11.1a,
+  [`spec/rust-msrv-n-minus-2.md`](spec/rust-msrv-n-minus-2.md) §1–§2).
+  Keep PID-derived source identifiers out of `SourceSystem` on accepted
+  `rest-server` requests (`a_pid_source_never_reaches_source_system_when_accepted`),
+  fix stale `extract_soap` rustdoc, and pin MSH field-escape preservation in
+  `xml_shape.rs`. Updated stale `1.98`/`1.100` prose in
+  `spec/rust-msrv-n-minus-2.md` to `1.99`/`1.101` (current stable `1.101.0`,
+  MSRV `1.99` already declared in `Cargo.toml` and inherited by all 42 crates),
+  and verified `make ci-minimum-supported-rust-version` (`+1.99`, `+1.100`).
+  Updated both lockfiles to `proc-macro2` `1.0.113` and `syn` `3.0.11`, passed
+  the locked nightly fuzz check, Tier 1 gate (12 steps), Tier 2 (`stack`:
+  emulator-backed tests and in-process chain), and Tier 3 (`flows`: all 6
+  Compose profiles including LIMS `SourceSystem = "328"` and
+  `MessageType = "A31"` subscription assertions). Aligned workspace and 27
+  Azure DevOps pipeline defaults at `0.2.5`.

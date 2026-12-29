@@ -69,6 +69,21 @@ pub struct Extracted {
     pub message_type: Option<String>,
 }
 
+impl Extracted {
+    /// The source identifier when safe for unredacted routing metadata
+    /// (`spec/index.md` `§0.8`, `spec/19-rest-servers.md` `§11.1a`).
+    ///
+    /// A source taken from `PID` is used only for the allow-list check and
+    /// never enters `SourceSystem`, which downstream services log unredacted.
+    #[must_use]
+    pub(crate) fn unredacted_source(&self) -> Option<&str> {
+        self.protected_source_path
+            .is_none()
+            .then_some(self.source_identifier.as_deref())
+            .flatten()
+    }
+}
+
 /// Which adapter a deployment uses (`CONTENT_ADAPTER`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContentAdapter {
@@ -187,10 +202,10 @@ impl ContentAdapter {
 /// §9.4, `soap`).
 ///
 /// Elements are matched on local name so any namespace prefix works. The
-/// `Body` is found by descendant search rather than as a direct child, as
-/// upstream did. The first candidate with text wins as the source
-/// identifier, in the spec's order: sending application, sending facility,
-/// patient identifier authority.
+/// single `Body` must be a direct child of `Envelope` (`spec/19-rest-servers.md`
+/// `§9.4.4`). The first candidate with text wins as the source identifier, in
+/// the spec's order: sending application, sending facility, patient identifier
+/// authority.
 ///
 /// # Errors
 ///

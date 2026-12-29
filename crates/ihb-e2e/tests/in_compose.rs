@@ -569,6 +569,16 @@ async fn the_lims_soap_flow_reaches_its_topic() {
         let batch = receiver.receive(50).await.expect("receiving works");
         for message in &batch {
             if String::from_utf8_lossy(&message.body).contains(&marker) {
+                assert_eq!(
+                    message.properties.get("SourceSystem").map(String::as_str),
+                    Some("328"),
+                    "LIMS subscription message carried unexpected SourceSystem"
+                );
+                assert_eq!(
+                    message.properties.get("MessageType").map(String::as_str),
+                    Some("A31"),
+                    "LIMS subscription message carried unexpected MessageType"
+                );
                 arrived = true;
             }
             receiver

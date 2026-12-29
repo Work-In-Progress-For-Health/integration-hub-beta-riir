@@ -37,7 +37,7 @@ parameters:
   - name: SEMANTIC_VERSION
     displayName: 'Semantic Version'
     type: string
-    default: 'v0.2.4'
+    default: 'v0.2.5'
 
 variables:
   acrName: 'uksdhcwihsharedcr'
