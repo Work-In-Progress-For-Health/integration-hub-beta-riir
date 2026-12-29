@@ -380,6 +380,45 @@ async fn every_rejection_path_forwards_nothing_and_acknowledges_nothing() {
 }
 
 #[tokio::test]
+async fn a_partial_message_type_match_never_reaches_the_bus() {
+    // spec/07-hl7-server.md §7.1a, §4.3.1. A decoded separator inside
+    // the trigger cannot supply the missing structure component.
+    for field in [
+        "ADT^A31^ADT_A05^EXTRA",
+        "ADT^A31^ADT_A05~ORU^R01",
+        "ADT^A31^ADT_A05&EXTRA",
+        r"ADT^A31\S\ADT_A05",
+        "ADT^A31^QXMARK7",
+    ] {
+        let raw = GOOD.replace("ADT^A31^ADT_A05", field);
+        let (pipeline, _, log) = pipeline();
+        let error = pipeline.handle(&raw).await.unwrap_err();
+        assert_eq!(error.validation_result, "Unsupported message type");
+        assert!(!error.reason.contains("QXMARK7"));
+        let nack = pipeline.nack(&raw, &error);
+        assert!(nack.contains("\rMSA|AE|MSGID1|Unsupported Message Type"));
+        assert!(log.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn absent_or_unknown_version_is_a_validation_rejection_with_the_original_id() {
+    // spec/07-hl7-server.md §3.1 and §4.3.1. An unparseable message
+    // would instead get AE with a generated id.
+    for (suffix, reply_version) in [("", "2.5"), ("|", "2.5"), ("|unknown", "unknown")] {
+        let raw = GOOD.replace("|P|2.5", &format!("|T{suffix}"));
+        let (pipeline, _, log) = pipeline();
+        let error = pipeline.handle(&raw).await.unwrap_err();
+        assert_eq!(error.reason, "Message has wrong version");
+        let nack = pipeline.nack(&raw, &error);
+        assert!(nack.ends_with(&format!(
+            "|MSGID1|T|{reply_version}\rMSA|AR|MSGID1|Message has wrong version"
+        )));
+        assert!(log.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn a_deployment_with_no_message_store_still_works() {
     // spec/02-configuration.md §3 — MESSAGE_STORE_QUEUE_NAME absent means
     // no store sender, not a broken service. Several flows run this way.

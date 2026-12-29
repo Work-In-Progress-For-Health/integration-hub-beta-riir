@@ -3,7 +3,7 @@
 //! Implements `spec/integration-hub-tester-component-preview.md` §4.6 to §4.8.
 
 use hl7_server::ack;
-use hl7_server::validate::{Rejection, check_fields, is_accepted_message_type, message_type_of};
+use hl7_server::validate::{Rejection, check_fields, check_message_type};
 use ihb_bus::FakeBus;
 
 use super::block_on;
@@ -123,19 +123,8 @@ impl Plugin for Hl7ServerPlugin {
 
         // `spec/07-hl7-server.md` §7.1 first, as the pipeline does, then
         // the field layers of §3 with the version the Python preview used.
-        let (code, trigger, structure) = message_type_of(&message);
-        let checked = if is_accepted_message_type(&code, &trigger, &structure) {
-            check_fields(&message, Some(PREVIEW_VERSION), &[], None)
-        } else {
-            let named = [code.as_str(), trigger.as_str(), structure.as_str()]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join("^");
-            Err(Rejection::unsupported_message_type(format!(
-                "Unsupported Message Type: {named}"
-            )))
-        };
+        let checked = check_message_type(&message)
+            .and_then(|()| check_fields(&message, Some(PREVIEW_VERSION), &[], None));
 
         if let Err(rejection) = checked {
             lines.push(format!("  x  Validation failed: {}", rejection.reason));

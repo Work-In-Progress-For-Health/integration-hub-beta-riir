@@ -491,6 +491,18 @@ message's own version and the requested version fails with
 Message version {actual} does not match requested version {requested}
 ```
 
+§6.2a **Reading a header and enforcing the release are separate steps.**
+On 2026-12-29 the upgrade from `hl7-2` 0.3.3 to 0.7.3 exposed a change
+in the library's parser. It now refuses absent or unreadable `MSH-12.1`
+before the Hub can apply [the configured check](07-hl7-server.md#31-version)
+or build the parsed NACK of §4.3.1 there. The Hub retains the old
+dictionary selection in these two cases. Use the flow dictionary when
+specified and otherwise use the 2.5 dictionary to navigate the fields.
+Preserve all header fields and delimiters, including an absent or
+unrecognised version. The selected dictionary never supplies a value
+for the comparison or the forwarded message. A missing MSH or unusable
+delimiters still fail parsing.
+
 §6.3 A validation failure renders as
 
 ```

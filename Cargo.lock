@@ -857,6 +857,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2495dc0a44dfebe8595757972ab221be465f7aeab0d31f2c82102af612816d5"
 
 [[package]]
+name = "er7"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a79bba49360c33cfee20439e8322fe218e817c45d16fb36f88f63d8128c05275"
+
+[[package]]
 name = "er7-core"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1217,11 +1223,11 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hl7-2"
-version = "0.3.3"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4bca60a18ef99ab6c86ba210b8fbd8f8bb2b197efa4222930467ebc47e8845a4"
+checksum = "5b71ea1043819cf77932b9f059d5838559015abb8f76639dd435787f7fde7871"
 dependencies = [
- "er7",
+ "er7 0.5.4",
 ]
 
 [[package]]
@@ -1240,7 +1246,7 @@ version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b3619c7bce6dfbd45cfc2334e930a67ccb88969ef3cbb365ba6cbc124d7dc830"
 dependencies = [
- "er7",
+ "er7 0.2.2",
  "hl7-2-xml-lite-helper",
 ]
 
@@ -1805,6 +1811,7 @@ name = "ihb-fields"
 version = "0.2.4"
 dependencies = [
  "hl7-2",
+ "ihb-validation",
  "roxmltree 0.21.3",
  "time",
 ]

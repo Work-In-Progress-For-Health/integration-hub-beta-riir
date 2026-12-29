@@ -24,7 +24,7 @@ fuzz_target!(|data: &[u8]| {
     // A message with the arbitrary part in a field, so the parser sees real
     // structure around it.
     let source_text = format!("MSH|^~\\&|252|252|100|100|20260729||ADT^A28|M1|P|2.5\rPID|1||{text}");
-    let Ok(source) = hl7_2::parse(&source_text) else {
+    let Ok(source) = ihb_validation::parse(&source_text) else {
         return;
     };
 
@@ -48,7 +48,7 @@ fuzz_target!(|data: &[u8]| {
 
     // Property 2: copying returns, and never clears a target it found
     // nothing for (spec/09 §2.1).
-    let Ok(mut target) = hl7_2::parse("MSH|^~\\&|252|252|100|100|20260729||ADT^A28|M2|P|2.5\rPID|")
+    let Ok(mut target) = ihb_validation::parse("MSH|^~\\&|252|252|100|100|20260729||ADT^A28|M2|P|2.5\rPID|")
     else {
         return;
     };

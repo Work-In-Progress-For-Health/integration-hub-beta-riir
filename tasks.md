@@ -1214,7 +1214,7 @@ the fix unblocks.
 
 ### Open from this run
 
-- [ ] **U1 · The `hl7-2` family majors change transform output.** Tested
+- [ ] **U1 · Remaining upgrade, `hl7-2-from-xml-into-er7`.** Tested
       in December: `hl7-2` `0.7.1`/`0.7.2`, `hl7-2-mllp` `0.6.1`,
       `hl7-2-from-er7-into-xml` `0.11.1` and `hl7-2-from-xml-into-er7`
       `0.10.1` (`0.7.2`, `hl7-2-soap` `0.3.2` and `hl7-2-from-xsd-into-json-dictionary`
@@ -1232,7 +1232,9 @@ the fix unblocks.
       `a\F\b` into `a\E\F\E\b`. Keep `0.7.2` until
       `encoded_sequences_survive_xml_ingress` and the Python fixtures pass
       unchanged. The independent SOAP, MLLP and forward XML upgrades are
-      complete. The main `hl7-2` parser and reverse converter remain open.
+      complete. The main parser upgrade is recorded below. Only the
+      reverse converter remains open. Its 0.11.1 escape reader still
+      treats encoded field separators as literal text.
 - [x] **U2 · `time-tz` 4** upgraded `2.0.0 -> 4.1.1` on 2026-12-20
       (`features = ["db", "db_impl"]` in `Cargo.toml`; `dashboard` adapted to
       `ToTimezone` and `Result<_, OffsetError<_>>` in `period.rs` and
@@ -1752,3 +1754,15 @@ key and same-host restore do not establish independent trust or portability.
   field separators. Check escapes even when a component has a header
   field's name. Keep the offending character out of parse and conversion
   errors.
+- [x] **U1, main parser** ([`spec/06`](spec/06-validation.md) §6.2a,
+  [`spec/09`](spec/09-transformers.md) §2.2.2d). Upgraded `hl7-2` from
+  0.3.3 to 0.7.3. Tested separately, the upgrade first failed 56 tests.
+  Allowing the Hub to read an incomplete header before checking its version
+  resolved 52. Using `set_null` for the PHW and PIMS death-date rules
+  resolved the other four. All 66 transformer tests passed with unchanged
+  Python fixtures. The fuzz target and mock use the same parser as ingress.
+  The reverse converter still uses `er7` 0.2.2 alongside the parser's 0.5.4.
+- [x] **Dispatch and diagnostics** ([`spec/07`](spec/07-hl7-server.md)
+  §7.1a). Share the complete `MSH-9` check with the component preview.
+  Reject additional repetitions, components and subcomponents before
+  forwarding. Keep rejected parser values out of transformer errors.

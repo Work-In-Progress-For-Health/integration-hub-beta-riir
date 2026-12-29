@@ -28,6 +28,7 @@
 use hl7_2::Message;
 use hl7_2::dictionary::Item;
 
+use crate::error::ValidationError;
 use crate::flow::Flow;
 
 /// The value `PV1-2` takes when a `PV1` is synthesised.
@@ -46,6 +47,11 @@ const REPAIRABLE: [&str; 2] = ["EVN", "PV1"];
 /// Returns the repaired message and the names of what was added, so a caller
 /// can say what it did.
 ///
+/// # Errors
+///
+/// [`ValidationError::Schema`] if a required segment cannot be inserted
+/// or populated at its declared position (`§4.6`).
+///
 /// # Examples
 ///
 /// ```
@@ -59,7 +65,7 @@ const REPAIRABLE: [&str; 2] = ["EVN", "PV1"];
 ///      PV1||U",
 /// )?;
 ///
-/// let (repaired, added) = supply_required_segments(&message, Flow::Phw, "ADT_A05");
+/// let (repaired, added) = supply_required_segments(&message, Flow::Phw, "ADT_A05")?;
 ///
 /// assert_eq!(added, ["EVN"]);
 /// // EVN-2 is taken from MSH-7, as the Python does.
@@ -67,16 +73,15 @@ const REPAIRABLE: [&str; 2] = ["EVN", "PV1"];
 /// # Ok(())
 /// # }
 /// ```
-#[must_use]
 pub fn supply_required_segments(
     message: &Message,
     flow: Flow,
     structure_id: &str,
-) -> (Message, Vec<String>) {
+) -> Result<(Message, Vec<String>), ValidationError> {
     let dictionary = flow.dictionary();
     let Some(items) = dictionary.structure(structure_id) else {
         // No grammar, so nothing is known to be required.
-        return (message.clone(), Vec::new());
+        return Ok((message.clone(), Vec::new()));
     };
 
     let mut repaired = message.clone();
@@ -95,7 +100,9 @@ pub fn supply_required_segments(
         }
 
         let index = insertion_point(&repaired, items, name);
-        repaired.insert_segment(index, name);
+        repaired
+            .insert_segment(index, name)
+            .map_err(|_| ValidationError::schema(name, "cannot insert the required segment"))?;
 
         let value = match name {
             // EVN-2, the recorded date and time of the event, from the
@@ -108,14 +115,13 @@ pub fn supply_required_segments(
             _ => ("PV1-2", PV1_DEFAULT.to_string()),
         };
 
-        // A synthesised segment that could not be filled in is worse than
-        // none, so it is only counted as added when the value took.
-        if repaired.set(value.0, &value.1).is_ok() {
-            added.push(name.to_string());
-        }
+        repaired.set(value.0, &value.1).map_err(|_| {
+            ValidationError::schema(value.0, "cannot populate the required segment")
+        })?;
+        added.push(name.to_string());
     }
 
-    (repaired, added)
+    Ok((repaired, added))
 }
 
 /// Whether the structure requires a segment at its top level.
@@ -231,7 +237,7 @@ mod tests {
     fn a_missing_evn_is_supplied_from_the_header() {
         // spec/06-validation.md §4.6
         let (repaired, added) =
-            supply_required_segments(&phw_without(&["EVN"]), Flow::Phw, "ADT_A05");
+            supply_required_segments(&phw_without(&["EVN"]), Flow::Phw, "ADT_A05").unwrap();
 
         assert_eq!(added, ["EVN"]);
         assert_eq!(
@@ -245,7 +251,7 @@ mod tests {
     fn a_missing_pv1_is_supplied_as_unknown() {
         // spec/06-validation.md §4.6
         let (repaired, added) =
-            supply_required_segments(&phw_without(&["PV1"]), Flow::Phw, "ADT_A05");
+            supply_required_segments(&phw_without(&["PV1"]), Flow::Phw, "ADT_A05").unwrap();
 
         assert_eq!(added, ["PV1"]);
         assert_eq!(repaired.get("PV1-2").unwrap().as_deref(), Some("U"));
@@ -254,7 +260,7 @@ mod tests {
     #[test]
     fn both_can_be_supplied_at_once() {
         let (repaired, added) =
-            supply_required_segments(&phw_without(&["EVN", "PV1"]), Flow::Phw, "ADT_A05");
+            supply_required_segments(&phw_without(&["EVN", "PV1"]), Flow::Phw, "ADT_A05").unwrap();
 
         assert_eq!(added, ["EVN", "PV1"]);
         assert!(repaired.segment("EVN").is_some());
@@ -265,7 +271,7 @@ mod tests {
     fn a_segment_that_is_present_is_left_exactly_as_it_was() {
         // Repair must never overwrite what a sender actually sent.
         let original = phw_without(&[]);
-        let (repaired, added) = supply_required_segments(&original, Flow::Phw, "ADT_A05");
+        let (repaired, added) = supply_required_segments(&original, Flow::Phw, "ADT_A05").unwrap();
 
         assert_eq!(added, [] as [std::string::String; 0]);
         assert_eq!(
@@ -280,7 +286,8 @@ mod tests {
     fn the_supplied_segment_lands_in_the_right_place() {
         // spec/06-validation.md §4.6.1 — a segment in the wrong position is
         // a different failure, not a repair.
-        let (repaired, _) = supply_required_segments(&phw_without(&["EVN"]), Flow::Phw, "ADT_A05");
+        let (repaired, _) =
+            supply_required_segments(&phw_without(&["EVN"]), Flow::Phw, "ADT_A05").unwrap();
 
         let names: Vec<&str> = repaired
             .raw()
@@ -298,7 +305,7 @@ mod tests {
         let original = phw_without(&["EVN"]);
         let before = original.to_er7();
 
-        let (_, added) = supply_required_segments(&original, Flow::Phw, "ADT_A05");
+        let (_, added) = supply_required_segments(&original, Flow::Phw, "ADT_A05").unwrap();
 
         assert_eq!(added, ["EVN"]);
         assert_eq!(original.to_er7(), before, "the input was mutated");
@@ -317,7 +324,7 @@ mod tests {
         ))
         .unwrap();
 
-        let (repaired, added) = supply_required_segments(&pims, Flow::Pims, "ADT_A39");
+        let (repaired, added) = supply_required_segments(&pims, Flow::Pims, "ADT_A39").unwrap();
 
         assert!(added.is_empty(), "PIMS ADT_A39 must not be repaired");
         assert!(repaired.segment("EVN").is_none());
@@ -328,13 +335,15 @@ mod tests {
         // The other side of §4.6.5: PHW ADT_A05 has a top-level PID after
         // EVN, so the Python's insertion lands correctly and the message is
         // accepted.
-        let (_, added) = supply_required_segments(&phw_without(&["EVN"]), Flow::Phw, "ADT_A05");
+        let (_, added) =
+            supply_required_segments(&phw_without(&["EVN"]), Flow::Phw, "ADT_A05").unwrap();
         assert_eq!(added, ["EVN"]);
     }
 
     #[test]
     fn an_unknown_structure_repairs_nothing() {
-        let (_, added) = supply_required_segments(&phw_without(&["EVN"]), Flow::Phw, "ADT_A99");
+        let (_, added) =
+            supply_required_segments(&phw_without(&["EVN"]), Flow::Phw, "ADT_A99").unwrap();
         assert_eq!(added, [] as [std::string::String; 0]);
     }
 
@@ -343,7 +352,7 @@ mod tests {
         // The list is deliberately two long. A message missing its PID is
         // rejected, not repaired: synthesising a patient is not a repair.
         let (repaired, added) =
-            supply_required_segments(&phw_without(&["PID"]), Flow::Phw, "ADT_A05");
+            supply_required_segments(&phw_without(&["PID"]), Flow::Phw, "ADT_A05").unwrap();
 
         assert_eq!(added, [] as [std::string::String; 0]);
         assert!(repaired.segment("PID").is_none());

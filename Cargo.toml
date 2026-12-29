@@ -81,7 +81,7 @@ authors = ["DHCW Integration Hub team"]
 # `hl7_2::er7`, and cargo reported the direct entries unused (2026-12-10).
 
 [workspace.dependencies.hl7-2]
-version = "0.3.1"
+version = "0.7.3"
 
 [workspace.dependencies.hl7-2-mllp]
 version = "0.8.0"

@@ -34,11 +34,11 @@
 //! # Examples
 //!
 //! ```
-//! # fn main() -> Result<(), hl7_2::Error> {
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! use ihb_fields::{copy, read};
 //!
-//! let source = hl7_2::parse("MSH|^~\\&|252|252|100|100|20260729||ADT^A28|MSG1|P|2.5\rPID|1||X^^^NHS")?;
-//! let mut target = hl7_2::parse("MSH|^~\\&|||||||ADT^A28|MSG2|P|2.5\rPID|")?;
+//! let source = ihb_validation::parse("MSH|^~\\&|252|252|100|100|20260729||ADT^A28|MSG1|P|2.5\rPID|1||X^^^NHS")?;
+//! let mut target = ihb_validation::parse("MSH|^~\\&|||||||ADT^A28|MSG2|P|2.5\rPID|")?;
 //!
 //! assert_eq!(read(&source, "MSH-3"), "252");
 //! assert_eq!(read(&source, "PID-99"), "", "a missing field reads as empty");
@@ -94,10 +94,10 @@ pub mod timestamp;
 /// # Examples
 ///
 /// ```
-/// # fn main() -> Result<(), hl7_2::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use ihb_fields::read;
 ///
-/// let message = hl7_2::parse(
+/// let message = ihb_validation::parse(
 ///     "MSH|^~\\&|252|252|100|100|20260729||ADT^A28|MSG1|P|2.5\r\
 ///      PID|1||8888888^^^252^PI||SURNAME^FORENAME",
 /// )?;
@@ -126,10 +126,10 @@ pub fn read(message: &Message, path: &str) -> String {
 /// # Examples
 ///
 /// ```
-/// # fn main() -> Result<(), hl7_2::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use ihb_fields::read_some;
 ///
-/// let message = hl7_2::parse("MSH|^~\\&|252\rPID|1||^^^NHS")?;
+/// let message = ihb_validation::parse("MSH|^~\\&|252\rPID|1||^^^NHS")?;
 ///
 /// assert_eq!(read_some(&message, "MSH-3").as_deref(), Some("252"));
 /// assert_eq!(read_some(&message, "PID-3.1"), None, "present but empty");
@@ -157,12 +157,12 @@ pub fn read_some(message: &Message, path: &str) -> Option<String> {
 /// # Examples
 ///
 /// ```
-/// # fn main() -> Result<(), hl7_2::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use ihb_fields::source_system;
 ///
-/// assert_eq!(source_system(&hl7_2::parse("MSH|^~\\&|COMP_APP^1.2.3.4^ISO|FAC")?), "COMP_APP");
-/// assert_eq!(source_system(&hl7_2::parse("MSH|^~\\&|SIMPLE|FAC")?), "SIMPLE");
-/// assert_eq!(source_system(&hl7_2::parse("MSH|^~\\&||FAC")?), "");
+/// assert_eq!(source_system(&ihb_validation::parse("MSH|^~\\&|COMP_APP^1.2.3.4^ISO|FAC")?), "COMP_APP");
+/// assert_eq!(source_system(&ihb_validation::parse("MSH|^~\\&|SIMPLE|FAC")?), "SIMPLE");
+/// assert_eq!(source_system(&ihb_validation::parse("MSH|^~\\&||FAC")?), "");
 /// # Ok(())
 /// # }
 /// ```
@@ -183,11 +183,11 @@ pub fn source_system(message: &Message) -> String {
 /// # Examples
 ///
 /// ```
-/// # fn main() -> Result<(), hl7_2::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use ihb_fields::date_of_death;
 ///
 /// let with = |value: &str| {
-///     hl7_2::parse(&format!("MSH|^~\\&|A\rPID{}{value}", "|".repeat(29)))
+///     ihb_validation::parse(&format!("MSH|^~\\&|A\rPID{}{value}", "|".repeat(29)))
 /// };
 /// assert_eq!(date_of_death(&with(" 20241231 ")?), "20241231");
 /// assert_eq!(date_of_death(&with("Resurrec")?), "");
@@ -212,11 +212,11 @@ pub fn date_of_death(message: &Message) -> String {
 /// # Examples
 ///
 /// ```
-/// # fn main() -> Result<(), hl7_2::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use ihb_fields::reason_of_death;
 ///
 /// let with = |value: &str| {
-///     hl7_2::parse(&format!("MSH|^~\\&|A\rPID{}{value}", "|".repeat(30)))
+///     ihb_validation::parse(&format!("MSH|^~\\&|A\rPID{}{value}", "|".repeat(30)))
 /// };
 /// assert_eq!(reason_of_death(&with(" Y ")?), "Y");
 /// assert_eq!(reason_of_death(&with("\"\"")?), "");
@@ -245,10 +245,10 @@ fn present(value: &str) -> String {
 /// # Examples
 ///
 /// ```
-/// # fn main() -> Result<(), hl7_2::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use ihb_fields::repetitions;
 ///
-/// let message = hl7_2::parse("MSH|^~\\&|252\rPID|1||||||||||||555-1111~555-2222")?;
+/// let message = ihb_validation::parse("MSH|^~\\&|252\rPID|1||||||||||||555-1111~555-2222")?;
 ///
 /// assert_eq!(repetitions(&message, "PID-13"), ["555-1111", "555-2222"]);
 /// assert!(repetitions(&message, "PID-99").is_empty());
@@ -274,10 +274,10 @@ pub fn repetitions(message: &Message, path: &str) -> Vec<String> {
 /// # Examples
 ///
 /// ```
-/// # fn main() -> Result<(), hl7_2::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use ihb_fields::{read, set};
 ///
-/// let mut message = hl7_2::parse("MSH|^~\\&|252\rPID|1")?;
+/// let mut message = ihb_validation::parse("MSH|^~\\&|252\rPID|1")?;
 ///
 /// set(&mut message, "PID-3.4.1", "NHS")?;
 /// assert_eq!(read(&message, "PID-3.4.1"), "NHS");
@@ -298,11 +298,11 @@ pub fn set(message: &mut Message, path: &str, value: &str) -> Result<(), Error> 
 /// copy an identifier over it:
 ///
 /// ```
-/// # fn main() -> Result<(), hl7_2::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use ihb_fields::{copy, read, set};
 ///
-/// let empty_source = hl7_2::parse("MSH|^~\\&|252\rPID|1")?;
-/// let mut target = hl7_2::parse("MSH|^~\\&|252\rPID|1")?;
+/// let empty_source = ihb_validation::parse("MSH|^~\\&|252\rPID|1")?;
+/// let mut target = ihb_validation::parse("MSH|^~\\&|252\rPID|1")?;
 ///
 /// set(&mut target, "PID-3.4.1", "NHS")?;
 /// copy(&empty_source, &mut target, "PID-3.4.1")?;
@@ -336,11 +336,11 @@ pub fn copy(source: &Message, target: &mut Message, path: &str) -> Result<(), Er
 /// # Examples
 ///
 /// ```
-/// # fn main() -> Result<(), hl7_2::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use ihb_fields::{copy_to, read};
 ///
-/// let source = hl7_2::parse("MSH|^~\\&|252\rPID|1||ABC")?;
-/// let mut target = hl7_2::parse("MSH|^~\\&|252\rPID|1")?;
+/// let source = ihb_validation::parse("MSH|^~\\&|252\rPID|1||ABC")?;
+/// let mut target = ihb_validation::parse("MSH|^~\\&|252\rPID|1")?;
 ///
 /// copy_to(&source, &mut target, "PID-3", "PID-4")?;
 /// assert_eq!(read(&target, "PID-4"), "ABC");
@@ -477,10 +477,10 @@ fn recode(repetitions: &mut [Repetition], from: &Separators, to: &Separators) {
 /// # Examples
 ///
 /// ```
-/// let message = hl7_2::parse("MSH|^~\\&|252\rPID|1\rAL1|1\rAL1|2")?;
+/// let message = ihb_validation::parse("MSH|^~\\&|252\rPID|1\rAL1|1\rAL1|2")?;
 /// assert_eq!(ihb_fields::segment_count(&message, "AL1"), 2);
 /// assert_eq!(ihb_fields::segment_count(&message, "OBX"), 0);
-/// # Ok::<(), hl7_2::Error>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[must_use]
 pub fn segment_count(message: &Message, name: &str) -> usize {
@@ -504,12 +504,12 @@ pub const MULTIPLE_PATIENT_GROUPS: &str = "Multiple patient groups are not suppo
 /// ```
 /// use ihb_fields::has_multiple_patient_groups;
 ///
-/// let one = hl7_2::parse("MSH|^~\\&|252\rPID|1\rMRG|A")?;
+/// let one = ihb_validation::parse("MSH|^~\\&|252\rPID|1\rMRG|A")?;
 /// assert!(!has_multiple_patient_groups(&one));
 ///
-/// let two = hl7_2::parse("MSH|^~\\&|252\rPID|1\rMRG|A\rPID|2\rMRG|B")?;
+/// let two = ihb_validation::parse("MSH|^~\\&|252\rPID|1\rMRG|A\rPID|2\rMRG|B")?;
 /// assert!(has_multiple_patient_groups(&two));
-/// # Ok::<(), hl7_2::Error>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[must_use]
 pub fn has_multiple_patient_groups(message: &Message) -> bool {
@@ -526,7 +526,7 @@ pub fn has_multiple_patient_groups(message: &Message) -> bool {
 /// # Examples
 ///
 /// ```
-/// let source = hl7_2::parse(
+/// let source = ihb_validation::parse(
 ///     "MSH|^~\\&|252\rIN1|1\rIN2|1\rIN1|2\rIN2|2\rAL1|1\rOBX|1\rAL1|2\rZZZ|1",
 /// )?;
 ///
@@ -534,7 +534,7 @@ pub fn has_multiple_patient_groups(message: &Message) -> bool {
 ///     ihb_fields::listed_segments(&source, &["OBX", "AL1", "IN1", "IN2", "IN3"]),
 ///     ["OBX", "AL1", "AL1", "IN1", "IN2", "IN1", "IN2"]
 /// );
-/// # Ok::<(), hl7_2::Error>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[must_use]
 pub fn listed_segments<'a>(source: &'a Message, names: &[&str]) -> Vec<&'a str> {
@@ -567,15 +567,15 @@ pub fn listed_segments<'a>(source: &'a Message, names: &[&str]) -> Vec<&'a str> 
 /// ```
 /// use ihb_fields::copy_segment;
 ///
-/// let source = hl7_2::parse("MSH|^~\\&|252\rAL1|1|DA\rAL1|2|FA||")?;
-/// let mut target = hl7_2::parse("MSH|^~\\&|252\rAL1|\rAL1|")?;
+/// let source = ihb_validation::parse("MSH|^~\\&|252\rAL1|1|DA\rAL1|2|FA||")?;
+/// let mut target = ihb_validation::parse("MSH|^~\\&|252\rAL1|\rAL1|")?;
 ///
 /// assert!(copy_segment(&source, &mut target, "AL1", 1));
 /// assert!(copy_segment(&source, &mut target, "AL1", 2));
 /// assert_eq!(target.to_er7(), "MSH|^~\\&|252\rAL1|1|DA\rAL1|2|FA");
 ///
 /// assert!(!copy_segment(&source, &mut target, "AL1", 3));
-/// # Ok::<(), hl7_2::Error>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn copy_segment(source: &Message, target: &mut Message, name: &str, occurrence: usize) -> bool {
     let Some(segment) = source.segment_at(name, occurrence) else {
@@ -702,11 +702,11 @@ fn is_field_path(path: &str) -> bool {
 /// # Examples
 ///
 /// ```
-/// # fn main() -> Result<(), hl7_2::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use ihb_fields::{copy_range, read};
 ///
-/// let source = hl7_2::parse("MSH|^~\\&|252\rPID|1|A|B|C|D")?;
-/// let mut target = hl7_2::parse("MSH|^~\\&|252\rPID|")?;
+/// let source = ihb_validation::parse("MSH|^~\\&|252\rPID|1|A|B|C|D")?;
+/// let mut target = ihb_validation::parse("MSH|^~\\&|252\rPID|")?;
 ///
 /// // PID-2 to PID-4; PID-5 is left behind.
 /// copy_range(&source, &mut target, "PID", 2, 4)?;
@@ -744,10 +744,10 @@ pub fn copy_range(
 /// # Examples
 ///
 /// ```
-/// # fn main() -> Result<(), hl7_2::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use ihb_fields::authority_codes;
 ///
-/// let message = hl7_2::parse(
+/// let message = ihb_validation::parse(
 ///     "MSH|^~\\&|252\r\
 ///      PID|1||8888888^^^252^PI~4444444444^^^NHS^NH~9999^^^252^PI",
 /// )?;
@@ -829,10 +829,10 @@ pub const EXPLICIT_NULL: &str = "\"\"";
 /// # Examples
 ///
 /// ```
-/// # fn main() -> Result<(), hl7_2::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use ihb_fields::{is_explicit_null, read};
 ///
-/// let message = hl7_2::parse("MSH|^~\\&|252\rPID|1|\"\"||X")?;
+/// let message = ihb_validation::parse("MSH|^~\\&|252\rPID|1|\"\"||X")?;
 ///
 /// // Both read as empty...
 /// assert_eq!(read(&message, "PID-2"), "");
@@ -951,10 +951,10 @@ impl<'a> Position<'a> {
 /// # Examples
 ///
 /// ```
-/// # fn main() -> Result<(), hl7_2::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use ihb_fields::trim_trailing_separators;
 ///
-/// let mut message = hl7_2::parse("MSH|^~\\&|252\rPD1|||^^W00000^|G999999")?;
+/// let mut message = ihb_validation::parse("MSH|^~\\&|252\rPD1|||^^W00000^|G999999")?;
 /// trim_trailing_separators(&mut message);
 ///
 /// assert_eq!(message.to_er7(), "MSH|^~\\&|252\rPD1|||^^W00000|G999999");
@@ -967,10 +967,10 @@ impl<'a> Position<'a> {
 /// field carries:
 ///
 /// ```
-/// # fn main() -> Result<(), hl7_2::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use ihb_fields::trim_trailing_separators;
 ///
-/// let mut message = hl7_2::parse("MSH|^~\\&|252\rPID|||A^^H~^^^^^^")?;
+/// let mut message = ihb_validation::parse("MSH|^~\\&|252\rPID|||A^^H~^^^^^^")?;
 /// trim_trailing_separators(&mut message);
 ///
 /// assert_eq!(message.to_er7(), "MSH|^~\\&|252\rPID|||A^^H~");
@@ -1020,10 +1020,10 @@ pub fn trim_trailing_separators(message: &mut Message) {
 /// # Examples
 ///
 /// ```
-/// # fn main() -> Result<(), hl7_2::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use ihb_fields::{ensure_repetitions, repetitions};
 ///
-/// let mut message = hl7_2::parse("MSH|^~\\&|252\rPID|||A")?;
+/// let mut message = ihb_validation::parse("MSH|^~\\&|252\rPID|||A")?;
 /// ensure_repetitions(&mut message, "PID-3", 3);
 ///
 /// assert_eq!(message.to_er7(), "MSH|^~\\&|252\rPID|||A~~");
@@ -1035,10 +1035,10 @@ pub fn trim_trailing_separators(message: &mut Message) {
 /// It never removes one, so a target that already has more keeps them:
 ///
 /// ```
-/// # fn main() -> Result<(), hl7_2::Error> {
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// use ihb_fields::ensure_repetitions;
 ///
-/// let mut message = hl7_2::parse("MSH|^~\\&|252\rPID|||A~B~C")?;
+/// let mut message = ihb_validation::parse("MSH|^~\\&|252\rPID|||A~B~C")?;
 /// ensure_repetitions(&mut message, "PID-3", 1);
 ///
 /// assert_eq!(message.to_er7(), "MSH|^~\\&|252\rPID|||A~B~C");
@@ -1079,12 +1079,12 @@ mod tests {
     /// values through; one it did not set must not change. This parser keeps the text, and this pins it, including the
     /// forms a number would not render back as (`03`, `0003`, `+5`).
     #[test]
-    fn numeric_looking_values_keep_their_text() -> Result<(), hl7_2::Error> {
+    fn numeric_looking_values_keep_their_text() -> Result<(), Box<dyn std::error::Error>> {
         let source = concat!(
             "MSH|^~\\&|252|252|100|100|20260729095037||ADT^A28^ADT_A05|MSG1|P|2.5\r",
             "PID|1||1000000001^03^^^NI~0003^+5^^^X||SURNAME^FORENAME||19990101|M\r",
         );
-        let message = hl7_2::parse(source)?;
+        let message = ihb_validation::parse(source)?;
 
         assert_eq!(read(&message, "PID-3.2"), "03");
         assert_eq!(read(&message, "PID-3.1"), "1000000001");
@@ -1102,11 +1102,12 @@ mod tests {
     );
 
     fn message() -> Message {
-        hl7_2::parse(MESSAGE).expect("the fixture parses")
+        ihb_validation::parse(MESSAGE).expect("the fixture parses")
     }
 
     fn blank() -> Message {
-        hl7_2::parse("MSH|^~\\&|||||||ADT^A28|MSG2|P|2.5\rPID|").expect("the fixture parses")
+        ihb_validation::parse("MSH|^~\\&|||||||ADT^A28|MSG2|P|2.5\rPID|")
+            .expect("the fixture parses")
     }
 
     #[test]
@@ -1127,7 +1128,7 @@ mod tests {
         }
         let before = message.to_er7();
         ensure_repetitions(&mut message, "PID-0", 3);
-        let source = hl7_2::parse(MESSAGE).expect("the fixture parses");
+        let source = ihb_validation::parse(MESSAGE).expect("the fixture parses");
         let _ = copy_to(&source, &mut message, "PID-5", "PID-0");
         assert_eq!(message.to_er7(), before, "nothing was written");
     }
@@ -1152,7 +1153,7 @@ mod tests {
 
     #[test]
     fn read_some_tells_absent_from_present_but_empty() {
-        let message = hl7_2::parse("MSH|^~\\&|252\rPID|1||^^^NHS").unwrap();
+        let message = ihb_validation::parse("MSH|^~\\&|252\rPID|1||^^^NHS").unwrap();
         assert_eq!(read_some(&message, "MSH-3").as_deref(), Some("252"));
         assert_eq!(read_some(&message, "PID-3.1"), None);
         assert_eq!(read_some(&message, "PID-99"), None);
@@ -1200,7 +1201,7 @@ mod tests {
     fn copying_an_empty_value_leaves_the_target_alone() {
         // Present-but-empty counts as nothing to copy, as in the Python:
         // `if not field_content: return False`.
-        let source = hl7_2::parse("MSH|^~\\&|252\rPID|1||").unwrap();
+        let source = ihb_validation::parse("MSH|^~\\&|252\rPID|1||").unwrap();
         let mut target = blank();
 
         set(&mut target, "PID-3", "KEEP").unwrap();
@@ -1221,7 +1222,7 @@ mod tests {
     #[test]
     fn a_range_copies_both_ends_inclusively() {
         // spec/09-transformers.md §2.2
-        let source = hl7_2::parse("MSH|^~\\&|252\rPID|1|A|B|C|D").unwrap();
+        let source = ihb_validation::parse("MSH|^~\\&|252\rPID|1|A|B|C|D").unwrap();
         let mut target = blank();
 
         copy_range(&source, &mut target, "PID", 2, 4).unwrap();
@@ -1302,7 +1303,7 @@ mod tests {
     #[test]
     fn a_component_copy_keeps_its_subcomponents() {
         // spec/09-transformers.md §2.2.2e — `set` would write `ANN\T\X`.
-        let source = hl7_2::parse("MSH|^~\\&|252\rPID|||||SMITH^ANN&X^\"\"").unwrap();
+        let source = ihb_validation::parse("MSH|^~\\&|252\rPID|||||SMITH^ANN&X^\"\"").unwrap();
         let mut target = blank();
 
         for path in ["PID-5.1", "PID-5.2", "PID-5.3", "PID-5.4"] {
@@ -1319,7 +1320,7 @@ mod tests {
     #[test]
     fn a_pinned_repetition_copy_keeps_its_components() {
         // spec/09-transformers.md §2.2.2e.
-        let source = hl7_2::parse("MSH|^~\\&|252|||||||||2.5^GBR").unwrap();
+        let source = ihb_validation::parse("MSH|^~\\&|252|||||||||2.5^GBR").unwrap();
         let mut target = blank();
 
         copy(&source, &mut target, "MSH-12[1]").unwrap();
@@ -1331,7 +1332,7 @@ mod tests {
     fn a_copy_into_a_deeper_level_still_escapes() {
         // spec/09-transformers.md §2.2.2e and §5.3 — `PID-11.1` to
         // `PID-11.1.1`: there is no level left for `&` to divide.
-        let source = hl7_2::parse("MSH|^~\\&|252\rPID|||||||||||1 A&B").unwrap();
+        let source = ihb_validation::parse("MSH|^~\\&|252\rPID|||||||||||1 A&B").unwrap();
         let mut target = blank();
 
         copy_to(&source, &mut target, "PID-11.1", "PID-11.1.1").unwrap();
@@ -1345,7 +1346,8 @@ mod tests {
         // spec/09-transformers.md §2.2.2f — `|` is data to this sender, and
         // `$` is data to us. Whole field, component and whole segment.
         let source =
-            hl7_2::parse("MSH$%~/&$252\rPID$$$$$O|BRIEN%A/F/B&C%/.br/\rAL1$1$X|Y").unwrap();
+            ihb_validation::parse("MSH$%~/&$252\rPID$$$$$O|BRIEN%A/F/B&C%/.br/\rAL1$1$X|Y")
+                .unwrap();
 
         let mut field = blank();
         copy(&source, &mut field, "PID-5").unwrap();
@@ -1366,14 +1368,14 @@ mod tests {
             );
         }
 
-        let mut segment = hl7_2::parse("MSH|^~\\&|252\rAL1|").unwrap();
+        let mut segment = ihb_validation::parse("MSH|^~\\&|252\rAL1|").unwrap();
         assert!(copy_segment(&source, &mut segment, "AL1", 1));
         assert!(segment.to_er7().ends_with(r"AL1|1|X\F\Y"));
     }
 
     #[test]
     fn a_range_skips_gaps_without_writing_empties() {
-        let source = hl7_2::parse("MSH|^~\\&|252\rPID|1||B").unwrap();
+        let source = ihb_validation::parse("MSH|^~\\&|252\rPID|1||B").unwrap();
         let mut target = blank();
 
         set(&mut target, "PID-2", "KEEP").unwrap();
@@ -1386,7 +1388,7 @@ mod tests {
     #[test]
     fn authority_codes_are_deduplicated_in_first_seen_order() {
         // spec/03-message-bus.md §4, spec/07-hl7-server.md §3.3.2.
-        let message = hl7_2::parse(
+        let message = ihb_validation::parse(
             "MSH|^~\\&|252\rPID|1||8888888^^^252^PI~4444444444^^^NHS^NH~9999^^^252^PI",
         )
         .unwrap();
@@ -1396,7 +1398,8 @@ mod tests {
     #[test]
     fn authority_codes_skip_repetitions_without_one() {
         let message =
-            hl7_2::parse("MSH|^~\\&|252\rPID|1||8888888^^^^PI~4444444444^^^NHS^NH").unwrap();
+            ihb_validation::parse("MSH|^~\\&|252\rPID|1||8888888^^^^PI~4444444444^^^NHS^NH")
+                .unwrap();
         assert_eq!(authority_codes(&message, 3), ["NHS"]);
     }
 

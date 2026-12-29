@@ -238,14 +238,22 @@ impl Phw {
         if has_segment(message, "PID") {
             copy_range(message, &mut out, "PID", 1, 28)?;
 
-            let source_death = if ihb_fields::is_explicit_null(message, "PID-29.1") {
-                crate::datetime::EXPLICIT_NULL.to_string()
-            } else {
-                read(message, "PID-29.1")
-            };
-            if !source_death.trim().is_empty() {
+            let source_death = read(message, "PID-29.1");
+            if ihb_fields::is_explicit_null(message, "PID-29.1") {
+                out.set_null("PID-29.1")?;
+                applied.date_of_death = Some(Outcome::Unchanged);
+            } else if !source_death.trim().is_empty() {
                 let mapped = date_of_death(&source_death);
-                set(&mut out, "PID-29.1", &mapped)?;
+                // §3.6. Literal quote data also decodes to two quotes.
+                // Only the withdrawal marker requests a new deletion.
+                if source_death
+                    .trim()
+                    .eq_ignore_ascii_case(datetime::RESURRECTED)
+                {
+                    out.set_null("PID-29.1")?;
+                } else {
+                    set(&mut out, "PID-29.1", &mapped)?;
+                }
                 applied.date_of_death = Some(Outcome::of(&source_death, &mapped));
             }
 
@@ -451,6 +459,31 @@ mod tests {
             "{}",
             out.to_er7()
         );
+    }
+
+    #[test]
+    fn a_withdrawal_and_literal_quotes_have_different_wire_values() {
+        // spec/09-transformers.md §3.6, §2.2.2d
+        for (value, expected, outcome) in [
+            (" resurrec ", "\"\"", Outcome::Changed),
+            (r"\X2222\", r"\X2222\", Outcome::Unchanged),
+        ] {
+            let input = format!(
+                "MSH|^~\\&|252|252|100|100|20250505232332||ADT^A31^ADT_A05|M1|P|2.5\r\
+                 PID{}{value}|UK",
+                "|".repeat(29)
+            );
+            let source = ihb_validation::parse(&input).unwrap();
+            let (out, applied) = Phw::default().transform_reporting(&source).unwrap();
+            assert_eq!(applied.date_of_death, Some(outcome));
+            assert_eq!(
+                out.to_er7()
+                    .split('\r')
+                    .find(|s| s.starts_with("PID|"))
+                    .and_then(|pid| pid.split('|').nth(29)),
+                Some(expected)
+            );
+        }
     }
 
     #[test]

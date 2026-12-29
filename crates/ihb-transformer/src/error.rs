@@ -85,15 +85,24 @@ impl TransformError {
 }
 
 impl From<hl7_2::Error> for TransformError {
-    /// An `hl7-2` error, with its own message as the reason.
-    ///
-    /// `hl7-2`'s errors name paths and structures, not values, so this does
-    /// not smuggle a field value into a log line.
+    /// Keep parser input and diagnostic detail out of `§1.6` events.
     fn from(error: hl7_2::Error) -> Self {
-        Self::Field {
-            path: "a field".to_string(),
-            reason: error.to_string(),
-        }
+        use hl7_2::Error;
+        let (path, reason) = match error {
+            Error::Empty => ("message", "no segments"),
+            Error::MissingMsh => ("MSH", "missing header"),
+            Error::BadMshHeader(_) => ("MSH", "malformed header"),
+            Error::MissingVersion => ("MSH-12", "missing version"),
+            Error::BadVersion(_) => ("MSH-12", "unrecognised version"),
+            Error::Path(_) => ("a field", "invalid path"),
+            Error::UnwritablePath(_) => ("a field", "cannot write to this path"),
+            Error::NoSuchSegment { .. } => ("a segment", "segment missing"),
+            Error::MissingField { .. } => ("a field", "required field missing"),
+            Error::BadValue { .. } => ("a field", "invalid value"),
+            Error::Dictionary(_) => ("message", "cannot load dictionary"),
+            Error::Invalid(_) => ("message", "validation failed"),
+        };
+        Self::field(path, reason)
     }
 }
 
@@ -109,6 +118,18 @@ mod tests {
         let rendered = error.to_string();
         assert!(rendered.contains("PID-3[2].1"));
         assert!(!rendered.contains("8888888"), "{rendered}");
+    }
+
+    #[test]
+    fn parser_errors_discard_the_rejected_input() {
+        // spec/index.md §0.8. A BadVersion error stores the input verbatim.
+        let marker = "QXMARK7";
+        let raw = format!("MSH|^~\\&|252||||20261229||ADT^A31|M1|P|{marker}");
+        let error = hl7_2::parse(&raw).unwrap_err();
+        assert!(matches!(&error, hl7_2::Error::BadVersion(text) if text == marker));
+        let rejection = TransformError::from(error);
+        assert!(rejection.to_string().contains("MSH-12"));
+        assert!(!format!("{rejection:?} {rejection}").contains(marker));
     }
 
     #[test]

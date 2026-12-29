@@ -429,6 +429,15 @@ two-part entry used to match first, so `ADT^A31^ADT_A01` was accepted for a
 trigger whose structure is `ADT_A05`. Test: the allow-list test of
 `src/validate.rs`.
 
+The 2026-12-29 parser review found another partial match. Reading only
+the first three components accepted a registered key followed by a
+fourth component or another repetition. Require one repetition and two
+or three simple components. A caret decoded from a value cannot create
+a component. The preview runs the same check as the server. The reason
+uses `unrecognised` for malformed structure or non-code text per
+[`06-validation.md`](06-validation.md) §8.2a. The NACK header still follows
+§4.4. See `a_partial_message_type_match_never_reaches_the_bus`.
+
 §7.2 A message that cannot be parsed at all is logged as
 `Invalid HL7 Message: {detail}`, emitted as `MESSAGE_FAILED` with
 validation result `Invalid HL7 message format`, and a generic `AE` NACK is

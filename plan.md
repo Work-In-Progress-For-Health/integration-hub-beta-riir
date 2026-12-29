@@ -244,7 +244,7 @@ drive a real listener against a fake bus.
 | --- | --- | --- |
 | `shared_libs/health_check_lib` | `ihb-health` | Direct port; tokio listener instead of a thread |
 | `shared_libs/processor_manager_lib` | `ihb-runtime` | Signal handling + the receive loop + span wrapping |
-| `shared_libs/event_logger_lib` | `ihb-telemetry` (`events`, `redact`) | Redaction is ours, not `er7-redact`; see the note below |
+| `shared_libs/event_logger_lib` | `ihb-telemetry` (`events`, `redact`) | The Hub's routing-metadata policy in `hl7-2-redact` |
 | `shared_libs/metric_sender_lib` | `ihb-telemetry` (`metrics`) | Counters and histograms via `opentelemetry` |
 | `shared_libs/otel_lib` | `ihb-telemetry` (`otel`) | Tracing subscriber + W3C propagation |
 | `shared_libs/message_bus_lib` | `ihb-bus` | Sender/receiver/subscription/store clients, metadata keys, retry |
@@ -269,20 +269,11 @@ drive a real listener against a fake bus.
 | `xml_fhir_proms_transformer` | `xml-fhir-proms-transformer` | |
 | `my_tools/*`, `network_test_app` | *(not ported in this plan)* | Developer tooling; revisit after the pipeline is green |
 
-**Why redaction is not `er7-redact`.** `er7-redact` de-identifies: a policy
-of per-path rules, each saying what to do with one field — pseudonymise this
-identifier, truncate that date, clear that address — leaving everything not
-named in the policy intact. The Python's log redaction is the opposite
-shape: **mask everything, except a fixed allow-list of ten MSH fields**
-([`spec/04-observability.md`](spec/04-observability.md) §2.6). Expressing
-that as a path policy would need a rule for every field of every segment in
-every release, and a segment nobody thought of would default to *visible*,
-which is the wrong way for this failure to fall. The Rust reproduces the
-Python's algorithm directly — split on the field separator, mask, rejoin —
-which is also what makes the output byte-identical rather than
-re-rendered. `er7-redact` remains the right tool for de-identifying a
-message for a test corpus, which is a different job this workspace does not
-currently do.
+**Log redaction.** `ihb-telemetry` uses `hl7-2-redact` with
+`Policy::routing_metadata().accept("MSH", [10])`. The policy keeps the ten
+header fields in [`spec/04-observability.md`](spec/04-observability.md) §2.6.
+Tests pin this set, the mask and the treatment of unrecognised segments.
+Malformed headers and unknown payloads are masked as a whole.
 
 `hl7_mock_receiver_rust` already exists in the Python repository as a first
 Rust service. It is adopted here rather than rewritten: its behaviour has
@@ -298,7 +289,8 @@ the renamed `hl7-2-mllp`.
 ### The HL7 crates, which are the point
 
 The `hl7-rust` and `er7-rust` workspaces are the reason this rewrite is
-tractable. They are consumed from **crates.io, by exact version**.
+tractable. They are consumed from **crates.io**, with exact versions
+recorded in the workspace and fuzz lockfiles.
 
 They began as path dependencies, which made an upstream fix appear here
 immediately. Phase 9 moved them: a Docker build context cannot reach three
@@ -309,8 +301,8 @@ now needs a publish, or a `[patch.crates-io]` entry that is not committed.
 | Crate | Used for |
 | --- | --- |
 | `er7` | ER7 parse/render/paths; the encoding layer under everything |
-| `er7-redact` | Structure-preserving redaction of patient detail for logs |
-| `hl7-2` | The v2 dictionary: releases 2.1–2.9, data types, structures, `validate`, mutation |
+| `hl7-2-redact` | Structure-preserving redaction of patient detail for logs |
+| `hl7-2` | The v2 dictionary, validation and mutation. `ihb_validation::parse` keeps the Hub's version check separate from parsing (spec/06 §6.2a). |
 | `hl7-2-mllp` | MLLP framing and `Framer`, with `AckCode` enabled for the mock |
 | `hl7-2-soap` | SOAP envelope, faults with their HTTP statuses, payload carriage, response evaluation |
 | `hl7-core` | Renderer dictionary loaded from the same embedded per-flow JSON as validation (spec/06 §3.2.5) |

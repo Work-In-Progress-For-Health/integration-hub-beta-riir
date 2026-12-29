@@ -526,7 +526,7 @@ fn map_pid(source: &Message, target: &mut Message) -> Result<(), TransformError>
     if death.chars().count() > 6 {
         set(target, "PID-29.1", &strip_timezone("PID-29.1", &death)?)?;
     } else {
-        set(target, "PID-29.1", datetime::EXPLICIT_NULL)?;
+        target.set_null("PID-29.1")?;
     }
 
     Ok(())

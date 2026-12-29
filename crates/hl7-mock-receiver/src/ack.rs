@@ -28,7 +28,7 @@ pub fn reply(payload: &[u8], code: AckCode, timestamp: &str) -> Vec<u8> {
 
 /// Use the Hub parser for the queue id and the echoed fields (`§2.2`, `§2.4`).
 pub(crate) fn parse(payload: &[u8]) -> Option<Message> {
-    hl7_2::parse(std::str::from_utf8(payload).ok()?).ok()
+    ihb_validation::parse(std::str::from_utf8(payload).ok()?).ok()
 }
 
 /// Frame the reply to the message we read for forwarding (`§2.3`–`§2.5`).

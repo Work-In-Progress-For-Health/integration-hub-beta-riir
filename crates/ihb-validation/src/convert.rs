@@ -294,7 +294,7 @@ fn with_structure(er7: &str, override_structure: Option<&str>) -> String {
         return er7.to_string();
     };
 
-    let Ok(mut message) = hl7_2::parse(er7) else {
+    let Ok(mut message) = crate::parse(er7) else {
         // Unparseable input is the caller's problem, reported by the
         // conversion itself with a better message than anything here.
         return er7.to_string();

@@ -3,7 +3,7 @@
 //! Implements `spec/06-validation.md` §3.3, §6 and §8.3.
 
 use hl7_2::validate::Kind;
-use hl7_2::{Message, Options, Severity};
+use hl7_2::{Builder, Message, Options, Severity, Version};
 
 use crate::codes;
 use crate::convert;
@@ -136,7 +136,7 @@ pub fn validate_and_convert_parsed(
     // segment invented. Doing it here, on a copy, keeps that behaviour while
     // leaving what gets forwarded untouched. See spec/06-validation.md §4.6.
     let (repaired, _supplied) =
-        repair::supply_required_segments(message, flow, &resolved.structure_id);
+        repair::supply_required_segments(message, flow, &resolved.structure_id)?;
     let repaired_er7 = repaired.to_er7();
 
     let outcome = check(&repaired_er7, flow);
@@ -259,7 +259,40 @@ pub fn validate_standard_parsed(message: &Message, version: &str) -> Result<(), 
 ///
 /// [`ValidationError::Parse`].
 pub fn parse(er7: &str) -> Result<Message, ValidationError> {
-    hl7_2::parse(er7).map_err(parse_error)
+    read_message(er7, None).map_err(parse_error)
+}
+
+/// Read the header before applying the deployment's version policy
+/// (`spec/07-hl7-server.md` `§3.1`, `§4.3`). The parser now requires a
+/// recognised release even for a NACK or a transformer's empty destination.
+/// In those two version error cases only, retain the previous 2.5 dictionary
+/// selection (`spec/06-validation.md` `§6.2a`). Replace the builder's entire
+/// wire message, including separators, so no builder default reaches MSH.
+fn read_message(text: &str, flow: Option<Flow>) -> Result<Message, hl7_2::Error> {
+    let options = Options {
+        dictionary: flow.map(Flow::dictionary),
+        ..Options::new()
+    };
+    match hl7_2::parse_with_options(text, &options) {
+        Err(hl7_2::Error::MissingVersion | hl7_2::Error::BadVersion(_)) => {}
+        result => return result,
+    }
+
+    // Apply the same file/line normalisation as hl7_2::parse_with_options.
+    let normalized = text
+        .split(['\r', '\n'])
+        .map(|line| line.trim_start_matches('\u{feff}').trim())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\r");
+    let raw = hl7_2::er7::parse(&normalized)?;
+    let builder = match options.dictionary {
+        Some(dictionary) => Builder::with_dictionary(Version::V2_5, dictionary)?,
+        None => Builder::new(Version::V2_5)?,
+    };
+    let mut message = builder.build()?;
+    *message.raw_mut() = raw;
+    Ok(message)
 }
 
 /// Keep the fixed diagnostics of §6.4. The parser's header detail can
@@ -278,8 +311,7 @@ fn parse_error(error: hl7_2::Error) -> ValidationError {
 ///
 /// [`ValidationError::Parse`].
 pub fn parse_for_flow(er7: &str, flow: Flow) -> Result<Message, ValidationError> {
-    let options = Options::new().with_dictionary(flow.dictionary());
-    hl7_2::parse_with_options(er7, &options).map_err(parse_error)
+    read_message(er7, Some(flow)).map_err(parse_error)
 }
 
 /// Validate a message against a flow's schema, returning the first problem.
@@ -548,10 +580,29 @@ mod tests {
     }
 
     #[test]
+    fn choosing_a_dictionary_never_supplies_a_header_field() {
+        // spec/06-validation.md §6.2a, spec/07-hl7-server.md §3.1.2.
+        // Exercise a non-default delimiter set, an absent processing id,
+        // and both forms of an omitted version.
+        for suffix in ["", "$", "$unknown", "$\"\""] {
+            let wire = format!("MSH$%~/&$252$252$100$100$20260729$$ADT%A31$M1${suffix}\rPID$$$1");
+            let file = format!("\u{feff}{}\r\n", wire.replace('\r', "\r\n"));
+            let plain = parse(&file).unwrap();
+            let scoped = parse_for_flow(&file, Flow::Phw).unwrap();
+            assert_eq!(plain.version(), Version::V2_5);
+            assert_eq!(scoped.dictionary().name(), "phw");
+            for message in [plain, scoped] {
+                assert_eq!(message.to_er7(), wire);
+                assert_eq!(message.get("MSH-9.2").unwrap().as_deref(), Some("A31"));
+            }
+        }
+    }
+
+    #[test]
     fn a_message_with_no_declared_release_is_not_a_mismatch() {
         // An absent MSH-12 cannot disagree with anything.
         let no_version = PHW.replace("|P|2.5", "|P|");
-        let message = hl7_2::parse(&no_version).unwrap();
+        let message = parse(&no_version).unwrap();
         assert!(!matches!(
             validate_standard_parsed(&message, "2.5"),
             Err(ValidationError::VersionMismatch { .. })

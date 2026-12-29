@@ -14,5 +14,8 @@ hl7-2.workspace = true
 roxmltree.workspace = true
 time.workspace = true
 
+[dev-dependencies]
+ihb-validation.workspace = true
+
 [lints]
 workspace = true

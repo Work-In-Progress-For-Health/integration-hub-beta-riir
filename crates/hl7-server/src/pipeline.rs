@@ -44,7 +44,7 @@ use ihb_telemetry::metrics::Metrics;
 use crate::ack;
 use crate::config::Config;
 use crate::routing::flow_properties;
-use crate::validate::{Rejection, check_fields, is_accepted_message_type, message_type_of};
+use crate::validate::{Rejection, check_fields, check_message_type};
 
 /// Mints the values §6 requires per message.
 ///
@@ -173,17 +173,8 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Pipeline<E, S, M> {
         // §7.1 — the allow-list. In the Python this was handler dispatch,
         // which happens after parsing and before `reply`, so it sits here
         // rather than among the §3 layers.
-        let (code, trigger, structure) = message_type_of(&message);
-        if !is_accepted_message_type(&code, &trigger, &structure) {
-            let named = [code.as_str(), trigger.as_str(), structure.as_str()]
-                .iter()
-                .filter(|part| !part.is_empty())
-                .copied()
-                .collect::<Vec<_>>()
-                .join("^");
-            let detail = format!("Unsupported Message Type: {named}");
-            tracing::error!(message_type = %named, "Unsupported Message Type");
-            let rejection = Rejection::unsupported_message_type(detail);
+        if let Err(rejection) = check_message_type(&message) {
+            tracing::error!(reason = %rejection.reason, "Unsupported Message Type");
             self.fail(raw, &rejection, None);
             return Err(rejection);
         }

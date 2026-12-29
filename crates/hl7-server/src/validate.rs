@@ -17,6 +17,7 @@
 
 use hl7_2::Message;
 use ihb_fields::{authority_codes, read};
+use ihb_validation::codes;
 
 /// `MSH-9` values this server accepts (`spec/07-hl7-server.md` §7).
 ///
@@ -129,12 +130,50 @@ impl Rejection {
 /// ```
 #[must_use]
 pub fn is_accepted_message_type(code: &str, trigger: &str, structure: &str) -> bool {
-    let named = if structure.is_empty() {
-        format!("{code}^{trigger}")
+    // A decoded caret within a component must never create another one.
+    ACCEPTED_MESSAGE_TYPES.iter().any(|key| {
+        let mut parts = key.split('^');
+        parts.next() == Some(code)
+            && parts.next() == Some(trigger)
+            && parts.next().unwrap_or_default() == structure
+            && parts.next().is_none()
+    })
+}
+
+/// Match the complete MSH-9 against the registered handlers (`§7.1a`).
+///
+/// # Errors
+///
+/// An unsupported message type receives the AE rejection of `§7.1`.
+pub fn check_message_type(message: &Message) -> Result<(), Rejection> {
+    let field = message.raw().header().and_then(|msh| msh.field(9));
+    let single = field.is_some_and(|field| match field.repetitions.as_slice() {
+        [only] => {
+            (2..=3).contains(&only.components.len())
+                && only
+                    .components
+                    .iter()
+                    .all(|component| component.subcomponents.len() == 1 && !component.is_null())
+        }
+        _ => false,
+    });
+    let (code, trigger, structure) = message_type_of(message);
+    if single && is_accepted_message_type(&code, &trigger, &structure) {
+        return Ok(());
+    }
+    let named = if single {
+        [code.as_str(), trigger.as_str(), structure.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .map(codes::structure)
+            .collect::<Vec<_>>()
+            .join("^")
     } else {
-        format!("{code}^{trigger}^{structure}")
+        codes::UNRECOGNISED.to_string()
     };
-    ACCEPTED_MESSAGE_TYPES.contains(&named.as_str())
+    Err(Rejection::unsupported_message_type(format!(
+        "Unsupported Message Type: {named}"
+    )))
 }
 
 /// `MSH-9` as the allow-list check reads it.

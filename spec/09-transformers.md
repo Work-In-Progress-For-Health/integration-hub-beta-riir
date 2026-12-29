@@ -187,9 +187,12 @@ untouched (`spec/07-hl7-server.md` §9.8) and must not normalise anything.
 empty string, correctly — decoded, it *is* empty — so a copy that asks only
 for the value drops it, and "clear the value you hold" becomes "I am saying
 nothing about this". PIMS sends `""` in `PID-5.3` on every message.
-`ihb_fields::copy` checks the parsed structure and calls `set_null`. This is
-the same loss recorded at [`06-validation.md`](06-validation.md) §8.4.2 for
-the XML rendering, found independently here.
+`ihb_fields::copy` checks the parsed structure and calls `set_null`.
+Since the 2026-12-29 upgrade to `hl7-2` 0.7.3, writing two quotes with
+`set` explicitly encodes literal data. PHW §3.6 and PIMS §5.3.3 must
+use `set_null` for a deletion in `PID-29.1`. In PHW an escaped pair
+of quotes remains data. The corresponding XML rule is in
+[`06-validation.md`](06-validation.md) §8.4.2.
 
 §2.2.2e **A component is copied structurally too.** §2.2.2a's reason holds one
 level down: reading `ANN&X` from `PID-5.2` and writing it through `set` yields
