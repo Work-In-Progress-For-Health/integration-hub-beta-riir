@@ -162,6 +162,14 @@ driver turn for this reason.
 
 §3.3 The message is MLLP-framed, written, and a framed reply is read.
 
+§3.3.1 One payload must fit in one frame. A literal `<VT>` or `<FS>` in
+the payload makes that impossible. Before opening or writing the socket,
+refuse it under §2.6's second row. A receiver could otherwise acknowledge
+a prefix ending at an embedded `<FS><CR>` and the sender would complete the
+whole message, contrary to §1.1. Test
+`framing_bytes_in_a_payload_cannot_earn_an_ack_for_a_partial_message`
+checks both bytes.
+
 §3.4 **Timeout retry.** An attempt that times out (§3.9) closes the connection, opens a new
 one, and retries the send **exactly once**. A second timeout closes the
 connection and fails with
@@ -219,7 +227,11 @@ message 2 had message 2 **completed**, which §1.1 forbids.
 
 §3.8.1 **Data waiting before a send is never read as a reply.** Nothing has
 been sent that it could be answering, so the connection is dropped and a new
-one opened. It is not drained: the rest of the frame may still be in flight.
+one opened. The rest of the frame may still be in flight. This includes
+surplus bytes returned by the same read as the previous reply. A socket
+peek cannot see those bytes. Keep the first reply and close the connection.
+Test `a_second_reply_already_in_the_read_buffer_also_forces_a_reconnect`
+reproduced the missed reconnect on 2026-12-29.
 
 §3.8.2 **A non-blank `MSA-2` that differs from the sent `MSH-10` is not a
 delivery**, whatever `MSA-1` says: outcome `INVALID` (§3.7.1), abandoned and

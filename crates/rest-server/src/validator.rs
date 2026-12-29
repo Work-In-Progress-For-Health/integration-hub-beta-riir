@@ -190,13 +190,7 @@ fn validate_hl7_standard(
 /// `xsd_validator.py`.
 fn validate_xsd(path: &Path, payload_xml: &str) -> Result<(), Fault> {
     match xsd::validate_file(payload_xml, path) {
-        Ok(report) if report.is_valid() => Ok(()),
-        Ok(report) => Err(Fault::Validation(format!(
-            "Payload schema validation failed: {}",
-            report
-                .first_reason()
-                .unwrap_or("the payload does not conform to the schema")
-        ))),
+        Ok(report) => xsd_decision(&report),
         Err(ihb_validation::ValidationError::Schema { .. }) => Err(Fault::Validation(format!(
             "Configured schema file '{}' could not be read",
             path.display()
@@ -205,6 +199,27 @@ fn validate_xsd(path: &Path, payload_xml: &str) -> Result<(), Fault> {
             "Payload schema validation failed: {error}"
         ))),
     }
+}
+
+/// Surface disagreement without logging the document or either engine's
+/// findings. The primary decides in both directions (spec/06 §9.1).
+fn xsd_decision(report: &xsd::Report) -> Result<(), Fault> {
+    if !report.engines_agreed() {
+        tracing::warn!(
+            xsd_schema = ?report.primary,
+            uppsala = ?report.secondary,
+            "XSD validation engines disagree"
+        );
+    }
+    if report.is_valid() {
+        return Ok(());
+    }
+    Err(Fault::Validation(format!(
+        "Payload schema validation failed: {}",
+        report
+            .first_reason()
+            .unwrap_or("the payload does not conform to the schema")
+    )))
 }
 
 /// The structure id, or the fault for its absence.
@@ -418,6 +433,57 @@ mod tests {
     }
 
     #[test]
+    fn only_disagreements_are_logged_and_the_primary_always_decides() {
+        // spec/06 §9.1 and §8.2a. Exercise both directions without relying
+        // on a particular defect in either of the installed engines.
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::fmt::MakeWriter;
+        use xsd::Verdict::{Invalid, Valid};
+
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+        impl<'a> MakeWriter<'a> for Capture {
+            type Writer = <Mutex<Vec<u8>> as MakeWriter<'a>>::Writer;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.0.make_writer()
+            }
+        }
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(Capture(Arc::clone(&output)))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            for (primary, secondary) in [
+                (Valid, Valid),
+                (Invalid, Invalid),
+                (Valid, Invalid),
+                (Invalid, Valid),
+            ] {
+                let report = xsd::Report {
+                    verdict: primary,
+                    primary,
+                    secondary,
+                    findings: vec![xsd::Finding {
+                        engine: xsd::Engine::Uppsala,
+                        reason: "SECONDARY_SENTINEL".to_string(),
+                    }],
+                };
+                let result = xsd_decision(&report);
+                assert_eq!(result.is_ok(), primary == Valid);
+                if let Err(fault) = result {
+                    assert!(!message(&fault).contains("SECONDARY_SENTINEL"));
+                }
+            }
+        });
+        let log = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+        assert_eq!(log.matches("XSD validation engines disagree").count(), 2);
+        assert!(log.contains("xsd_schema=Valid uppsala=Invalid"));
+        assert!(log.contains("xsd_schema=Invalid uppsala=Valid"));
+        assert!(!log.contains("SECONDARY_SENTINEL"));
+    }
+
+    #[test]
     fn xsd_validates_against_the_configured_file() {
         // test_validators.py — xsd success and failure; spec/06 §11.1.
         let validator = Validator::Xsd {
@@ -428,12 +494,14 @@ mod tests {
             .unwrap();
 
         let fault = validator
-            .validate("<Doc><Other/></Doc>", Some("Doc"))
+            .validate("<Doc><NEEDLE999>O'NEEDLE</NEEDLE999></Doc>", Some("Doc"))
             .unwrap_err();
         assert!(
             message(&fault).starts_with("Payload schema validation failed: "),
             "{fault:?}"
         );
+        // spec/06 §8.2a, §11.1. The first diagnostic reaches an HTTP fault.
+        assert!(!message(&fault).contains("NEEDLE"));
     }
 
     #[test]

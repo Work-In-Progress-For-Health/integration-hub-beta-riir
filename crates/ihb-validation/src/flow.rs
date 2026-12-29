@@ -33,6 +33,7 @@ use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
 
 use hl7_2::Dictionary;
+use hl7_core::v2::Dictionary as RenderDictionary;
 
 use crate::error::ValidationError;
 
@@ -114,46 +115,46 @@ impl Flow {
     /// and a service that cannot validate its flow must not start pretending
     /// it can.
     #[must_use]
-    // A committed dictionary that does not parse is a build-time defect —
-    // `cargo xtask verify-dictionaries` loads every one of them in CI — and
-    // a service that cannot validate its flow must stop rather than start
-    // pretending it can. See spec/17-testing-and-quality.md §2.3.
     pub fn dictionary(self) -> Arc<Dictionary> {
-        /// One cache slot per flow.
-        static CACHE: [OnceLock<Arc<Dictionary>>; 6] = [
-            OnceLock::new(),
-            OnceLock::new(),
-            OnceLock::new(),
-            OnceLock::new(),
-            OnceLock::new(),
-            OnceLock::new(),
-        ];
-
-        // `index()` is always below `CACHE.len()`; if it were not, the
-        // dictionary is built without caching, never indexed out of range.
-        let Some(slot) = CACHE.get(self.index()) else {
-            return self.build_dictionary();
-        };
-        slot.get_or_init(|| self.build_dictionary()).clone()
+        /// One validation dictionary per schema group.
+        static CACHE: [OnceLock<Arc<Dictionary>>; Flow::ALL.len()] =
+            [const { OnceLock::new() }; Flow::ALL.len()];
+        self.cached(&CACHE, |json, name| Dictionary::from_json(json, name))
     }
 
-    /// Parse the embedded dictionary for this flow.
-    ///
-    /// Panics, deliberately, as `dictionary` documents.
+    /// The renderer uses `hl7-core` while validation still uses `hl7-2`.
+    /// Both read the same committed schema (`§3.2.5`, `§4`).
+    pub(crate) fn render_dictionary(self) -> Arc<RenderDictionary> {
+        /// One rendering dictionary per schema group.
+        static CACHE: [OnceLock<Arc<RenderDictionary>>; Flow::ALL.len()] =
+            [const { OnceLock::new() }; Flow::ALL.len()];
+        self.cached(&CACHE, |json, name| RenderDictionary::from_json(json, name))
+    }
+
+    /// Parse the committed dictionary once for this flow and library.
     #[allow(
         clippy::panic,
         reason = "an unparseable committed dictionary is unrecoverable"
     )]
-    fn build_dictionary(self) -> Arc<Dictionary> {
-        let json = self.dictionary_json();
-        let dictionary = Dictionary::from_json(json, self.as_str()).unwrap_or_else(|error| {
-            panic!(
-                "the committed {} dictionary does not parse: {error}. \
-                 Run `cargo xtask build-dictionaries`.",
-                self.as_str()
-            )
-        });
-        Arc::new(dictionary)
+    fn cached<D, E: std::fmt::Display>(
+        self,
+        cache: &[OnceLock<Arc<D>>],
+        parse: impl FnOnce(&str, &str) -> Result<D, E>,
+    ) -> Arc<D> {
+        let build = || {
+            let dictionary = parse(self.dictionary_json(), self.as_str()).unwrap_or_else(|error| {
+                panic!(
+                    "the committed {} dictionary does not parse: {error}. \
+                     Run `cargo xtask build-dictionaries`.",
+                    self.as_str()
+                )
+            });
+            Arc::new(dictionary)
+        };
+        let Some(slot) = cache.get(self.index()) else {
+            return build();
+        };
+        Arc::clone(slot.get_or_init(build))
     }
 
     /// The message structures this flow has a schema for, sorted.
@@ -247,6 +248,11 @@ mod tests {
         for flow in Flow::ALL {
             let dictionary = flow.dictionary();
             assert_eq!(dictionary.name(), flow.as_str());
+            let renderer = flow.render_dictionary();
+            assert_eq!(renderer.name(), flow.as_str());
+            let mut structures: Vec<_> = renderer.structure_ids().collect();
+            structures.sort_unstable();
+            assert_eq!(structures, flow.structures());
             assert!(
                 !flow.structures().is_empty(),
                 "{flow} has no message structures"
@@ -260,6 +266,8 @@ mod tests {
         let first = Flow::Phw.dictionary();
         let second = Flow::Phw.dictionary();
         assert!(Arc::ptr_eq(&first, &second));
+        let renderer = Flow::Phw.render_dictionary();
+        assert!(Arc::ptr_eq(&renderer, &Flow::Phw.render_dictionary()));
     }
 
     #[test]

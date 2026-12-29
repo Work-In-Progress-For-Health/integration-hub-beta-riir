@@ -26,6 +26,8 @@ const MESSAGE: &str = "MSH|^~\\&|252|252|100|100|20250505232332||ADT^A31^ADT_A05
 enum Answer {
     /// A positive acknowledgement.
     Accept,
+    /// Two replies to one message, coalesced into one write.
+    Duplicate,
     /// A negative one.
     Reject(&'static str),
     /// A message with no `MSA` segment at all.
@@ -95,6 +97,11 @@ async fn listener(script: Vec<Answer>) -> Receiver {
                         Answer::Silence => {
                             // Hold the connection open, saying nothing.
                             tokio::time::sleep(Duration::from_secs(3600)).await;
+                        }
+                        Answer::Duplicate => {
+                            let mut frames = hl7_2_mllp::encode(ack("CA", "").as_bytes());
+                            frames.extend(hl7_2_mllp::encode(ack("AA", "").as_bytes()));
+                            let _ = stream.write_all(&frames).await;
                         }
                         Answer::Accept => reply(&mut stream, "AA").await,
                         Answer::Reject(code) => reply(&mut stream, code).await,
@@ -400,6 +407,33 @@ async fn a_second_ack_for_one_message_is_not_credited_to_the_next() {
         );
         assert_eq!(receiver.connections.load(Ordering::SeqCst), 2);
     }
+}
+
+#[tokio::test]
+async fn a_second_reply_already_in_the_read_buffer_also_forces_a_reconnect() {
+    // spec/10 §3.8.1. The socket can look idle when the read that took
+    // the CA also took the duplicate AA. The new connection replies AE.
+    let receiver = listener(vec![Answer::Duplicate, Answer::Reject("AE")]).await;
+    let mut client = client(&receiver, Duration::from_secs(5));
+    assert!(client.deliver(MESSAGE).await.unwrap().is_accepted());
+    let second = client.deliver(MESSAGE).await.unwrap();
+    assert!(second.acknowledgement().contains("MSA|AE|"));
+    assert_eq!(receiver.connections.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn framing_bytes_in_a_payload_cannot_earn_an_ack_for_a_partial_message() {
+    // spec/10 §1.1 and §3.3. Neither an embedded start nor an early end
+    // belongs inside one MLLP payload.
+    let receiver = listener(vec![Answer::Accept]).await;
+    let mut client = client(&receiver, Duration::from_secs(5));
+    for delimiter in ["\u{000b}", "\u{001c}\r"] {
+        let message = format!("{MESSAGE}{delimiter}FIELD_SENTINEL");
+        let failure = client.deliver(&message).await.unwrap_err();
+        assert!(!failure.to_string().contains("FIELD_SENTINEL"));
+    }
+    assert_eq!(receiver.connections.load(Ordering::SeqCst), 0);
+    assert!(client.deliver(MESSAGE).await.unwrap().is_accepted());
 }
 
 #[tokio::test]

@@ -229,36 +229,20 @@ Where equivalence stops being a claim.
   the new engine, and `cargo deny check` is clean **with both ignores
   deleted** rather than left in place — an ignore that no longer describes
   anything would hide a regression.
-  This clears **one of `spec/06` §9.6's five preconditions**, not §9.6.
-  `xsd::validate` is still a cross-check: §9.4's `uppsala` defect is open
-  (P2.17), the XSDs are still not files in the image, the differential has
-  not been re-run against the XSD route, and item 4's decision — three
-  behaviours whose change alters which messages reach MPI — is the Hub
-  team's to make.
-  [`spec/06`](spec/06-validation.md) §9.7, §9.6.5
-- [~] **P2.17** Report the `uppsala` type-resolution defect upstream, and
-  promote the cross-check when it is fixed.
-  [`spec/06`](spec/06-validation.md) §9.4.1
-
-  **Filed as <https://github.com/kushaldas/uppsala/issues/39>.** The
-  reproduction was run against 0.9.0, still the latest published version —
-  fifteen lines, no HL7 involved, and it reproduces exactly. Checked the
-  seven existing issues first; none covered it. The working copy is
-  `docs/upstream/uppsala-id-type-resolution.md`.
-
-  What remains of this task is the second half: **promote the cross-check
-  when the defect is fixed.** The pinning test of
-  [`spec/06`](spec/06-validation.md) §9.4.1 is the trigger — when it starts
-  failing, `uppsala` agrees and can move onto the ingest path.
-
-  Worth noting from the reproduction: `<root>plain</root>` passes while
-  `<root>252</root>` fails, because `plain` happens to be a valid `NCName`
-  too. That coincidence is how the defect hides — a corpus of well-behaved
-  identifiers looks healthy until one starts with a digit.
-
-  While writing it, found that [`spec/06`](spec/06-validation.md) §9.4 said
-  the defect had been **"Reported"** while this task said it had not. It had
-  not; the spec is corrected.
+  This clears item 5 of [`spec/06`](spec/06-validation.md) §9.6.
+- [x] **P2.17** Report the `uppsala` type-resolution defect upstream and
+  promote the cross-check when fixed. [Issue 39](https://github.com/kushaldas/uppsala/issues/39)
+  was filed against 0.9.0. Version 0.12 fixed it and the §9.4.1 regression
+  test was promoted on 2026-12-10. The [reproduction](docs/upstream/uppsala-id-type-resolution.md)
+  includes numeric identifiers because plain alphabetic text also passes
+  the erroneous XML `NCName` check.
+- [x] **XSD differential** ([`spec/06`](spec/06-validation.md) §9.6 item 3).
+  On 2026-12-28 both engines agreed with the captured Python verdicts on
+  all 24 Rust-rendered documents. The other six inputs failed before XML
+  conversion. `both_xsd_engines_match_the_python_on_every_case` checks all
+  30. Ingress still uses the dictionary. Shipping schemas as files and
+  agreeing the three behaviour changes with the Hub team remain open
+  (§9.6 items 2 and 4).
 
 ---
 
@@ -288,12 +272,11 @@ Where equivalence stops being a claim.
 - [x] **P3.7** `hl7-server`: graceful shutdown in the specified order.
   [`spec/07`](spec/07-hl7-server.md) §8
 - [x] **P3.8** `hl7-server`: golden tests for every flow's sample message.
-  **All six samples through the whole pipeline. Forwarded bytes are
-  asserted byte-for-byte; the `XmlPayload` is compared against the XML the
-  Python actually produced, and four of six agree element for element. The
-  two that do not are real content differences, now recorded as
-  [`spec/06`](spec/06-validation.md) §8.4.1 and §8.4.2, and the test
-  asserts the difference set is exactly those two.**
+  All six local samples pass through the pipeline with the forwarded
+  bytes unchanged. The audit comparison now also uses the original ER7
+  for all 24 Python XML captures. Only ChemoCare's inferred `MSH-9.3`
+  differs there. The separate local PIMS sample changed after capture
+  ([`spec/06`](spec/06-validation.md) §8.4.1–§8.4.3).
   [`spec/07`](spec/07-hl7-server.md) §9.8
 - [x] **P3.9** `hl7-soap-server`: admission checks, envelope parsing, the
   fault table, XML hardening. **Served through `hyper` rather than a
@@ -801,6 +784,10 @@ mocks.
   containers it touches, what is actually being decided, and an empty
   Decision row.
 
+  Updated the [sign-off pack](docs/deviation-sign-off.md) on 2026-12-28
+  for the latest delivery, privacy and resource limits. All 35 decisions
+  remain with the Hub team.
+
   **Deviation 8 needs the Hub team regardless of the rewrite.** The Python's
   XML → ER7 converter misfiled HL7 components on the LIMS SOAP flow until
   `#459` (2026-11-17). Someone has to confirm that the fix is deployed.
@@ -922,10 +909,11 @@ and gate-checked except where noted.
   topic with its three subscriptions, `hl7-soap-server` and `rest-server`
   publish to it, `lims-mpi-hl7-sender` added, and the WRRS transformer and
   TRRR sender have a feed. `ihb-e2e` `the_lims_soap_flow_reaches_its_topic`.
-- [ ] **Open, upstream:** the PIMS client sends `X-API-Key`, which the
-  lookup service does not accept; the Python has the same gap. Written up in
-  [`docs/upstream/pims-lookup-auth-mismatch.md`](docs/upstream/pims-lookup-auth-mismatch.md)
-  for the Hub team to decide; not filed.
+- [x] **PIMS lookup authentication** was resolved upstream in `#518` and
+  here on 2026-12-24. Configure `LOOKUP_SERVICE_AUDIENCE` and the identity's
+  `Lookup.Reader` role for authenticated deployments. The legacy API key
+  alone is insufficient. [Details](docs/upstream/pims-lookup-auth-mismatch.md).
+  Verification with a deployed identity remains outstanding.
 - [x] `cargo deny` advisories cleared by a lock-file bump of rustls,
   rustls-webpki, tokio and webpki-roots.
 - [x] Replay job sends a page as one batch (`spec/13` §4.2) and rejects
@@ -1226,18 +1214,25 @@ the fix unblocks.
 
 ### Open from this run
 
-- [ ] **U1 · The `hl7-2` family majors change transform output.** Currently
-      available: `hl7-2` `0.7.1`/`0.7.2`, `hl7-2-mllp` `0.6.1`,
+- [ ] **U1 · The `hl7-2` family majors change transform output.** Tested
+      in December: `hl7-2` `0.7.1`/`0.7.2`, `hl7-2-mllp` `0.6.1`,
       `hl7-2-from-er7-into-xml` `0.11.1` and `hl7-2-from-xml-into-er7`
       `0.10.1` (`0.7.2`, `hl7-2-soap` `0.3.2` and `hl7-2-from-xsd-into-json-dictionary`
       `0.2.5` were inside Cargo's 2-day min publish age on 2026-12-20). They
-      share the `Arc<Dictionary>` / schema-rendering redesign and must move
-      together. Taken together they compile but fail 30+ tests, including the
+      included a shared `Arc<Dictionary>` and schema-rendering redesign.
+      Taken together they compile but fail 30+ tests, including the
       Python goldens for chemo, PHW and PIMS and the `hl7-server` stored-XML
       golden. A workspace run with `from-xml-into-er7` 0.9 alone did not finish
       in 10 minutes. Held per `SKILL.md`: upgrade deliberately, one golden at a
       time, and record any output change as a deviation (`plan.md` §9); these
       are clinical transforms.
+
+      **2026-12-29**. The reverse converter can now be tested independently.
+      Version `0.11.0` passed all 132 existing validation tests but changed
+      `a\F\b` into `a\E\F\E\b`. Keep `0.7.2` until
+      `encoded_sequences_survive_xml_ingress` and the Python fixtures pass
+      unchanged. The independent SOAP, MLLP and forward XML upgrades are
+      complete. The main `hl7-2` parser and reverse converter remain open.
 - [x] **U2 · `time-tz` 4** upgraded `2.0.0 -> 4.1.1` on 2026-12-20
       (`features = ["db", "db_impl"]` in `Cargo.toml`; `dashboard` adapted to
       `ToTimezone` and `Result<_, OffsetError<_>>` in `period.rs` and
@@ -1678,10 +1673,12 @@ key and same-host restore do not establish independent trust or portability.
   have `publish = false`. This repository has no Pages, Homebrew or
   WinGet publication target.
 - [x] Update `cc` to 1.16.0 in both lockfiles at the release cutoff.
-- [ ] Recheck `async-trait` and `proc-macro2` after the two-day
-  Cargo window. Keep the U1 Python golden checks and U3 AMQP compatibility
-  check for breaking updates. `crypto-common` 0.1.7 pins `generic-array`
-  to 0.14.7. Recheck when the parent dependency moves.
+- [x] Rechecked the two-day Cargo window on 2026-12-28 and updated both
+  lockfiles to `async-trait` 0.1.95 and `proc-macro2` 1.0.112. Cargo still
+  excluded 1.0.113 at 26 hours old. The locked nightly fuzz check passed.
+  Keep the U1 Python golden checks and U3 AMQP compatibility check.
+  A dry run found no compatible change for `azservicebus`, `fe2o3-amqp-types`,
+  `crypto-common` 0.1.7 or its `generic-array` 0.14.7 pin.
 - [x] Verify the full amd64 agent build and 10 SQL Server tests in
   [hosted containers](https://github.com/Work-In-Progress-For-Health/integration-hub-beta-riir/actions/runs/52096633487).
   The retry passed after an AWS public registry rate limit. The
@@ -1704,3 +1701,54 @@ key and same-host restore do not establish independent trust or portability.
   (spec/21 §4.1), verify on a second host, then record the deployed
   digests, readiness and rollback checks. The GitHub release contains
   source only.
+
+## Follow-up review, 2026-12-28
+
+- [x] Compare the [sibling checkout](docs/upstream-sync-2026-10.md#reference-checkout-review-2026-12-28)
+  with the port through `#536`. The additional local commit is `ac16e83`.
+- [x] **REST sender** ([`spec/10`](spec/10-senders.md) §8.2, §8.2a, §8.4).
+  A truncated 404 produced two POSTs. Preserve 3xx and 4xx statuses when
+  body collection fails. The socket test now observes one POST and
+  `PromptlyRejected` for an initial 404. After a 202 it observes one POST,
+  one GET and `PromptlyUnconfirmed` for a polling 404.
+- [x] **XSD diagnostics** ([`spec/06`](spec/06-validation.md) §3.1.2, §8.2a,
+  §11.1). Select only declared message roots. Keep arbitrary structure
+  names, XML tags and validator prose out of findings and REST faults.
+  All 336 tests and doctests in `ihb-validation`, `rest-server` and
+  `rest-sender` passed with the updated lockfile.
+
+## Follow-up review, 2026-12-29
+
+- [x] **SOAP contract** ([`spec/08`](spec/08-hl7-soap-server.md) §3, §5, §6).
+  Upgrade `hl7-2-soap` to 0.4.0. Preserve the Hub's fault order and restore
+  the two v2.xml operations from the Python service before `#455`. Checked
+  both inline schemas with Python `xmlschema`. The ACK schema leaves its
+  two children unqualified to match §5.1.
+- [x] **XML padding** ([`spec/06`](spec/06-validation.md) §5.8, §5.10).
+  Check the original document before removing padding. Preserve mixed
+  content and attribute-only escape elements for rejection. Keep the
+  reverse converter upgrade open under U1.
+- [x] **XSD cross-check** ([`spec/06`](spec/06-validation.md) §9.1).
+  The REST file validator warns on either disagreement and follows
+  `xsd-schema`. Only verdicts enter the warning.
+- [x] **U1, MLLP** ([`spec/10`](spec/10-senders.md) §3.3.1, §3.8.1 and
+  [`spec/11`](spec/11-mock-receivers.md) §2.4, §4.6). Upgraded
+  `hl7-2-mllp` from 0.2.1 to 0.8.0 for framing. Only the mock enables
+  `ack` for its public `AckCode`. It shares the Hub ACK renderer with
+  `hl7-server` so `MSH-11` can be fixed to `P` for the mock while the
+  server echoes the whole field. Covered four releases and all three
+  acknowledgement codes. The sender refuses embedded framing bytes and
+  reconnects on a surplus reply in the same TCP read. The loopback test
+  now checks the sender's settlement against the mock's queue.
+- [x] **U1, forward XML** ([`spec/06`](spec/06-validation.md) §3.2.5,
+  §4.6.5–§4.7.1, §7.3, §8.4). Upgrade `hl7-2-from-er7-into-xml` to
+  0.13.1. Restore the PIMS deletion marker and preserve the patient
+  group in both rejected PIMS examples. Reuse the committed dictionaries
+  and all 30 original inputs. Twenty XML captures match exactly in
+  content, four have only the documented ChemoCare difference and six
+  inputs have no header. The rejection verdicts are unchanged.
+- [x] **Header and escape checks** ([`spec/06`](spec/06-validation.md)
+  §5.10.6–§5.10.7, §8.2a). Refuse whitespace and control characters as
+  field separators. Check escapes even when a component has a header
+  field's name. Keep the offending character out of parse and conversion
+  errors.

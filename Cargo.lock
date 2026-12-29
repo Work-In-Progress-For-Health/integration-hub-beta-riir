@@ -130,9 +130,9 @@ dependencies = [
 
 [[package]]
 name = "async-trait"
-version = "0.1.92"
+version = "0.1.95"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+checksum = "1e479a42d1e9018dfd6bc42c7c719078ec5a9f697a53520cbdf076569af6fcf9"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -857,6 +857,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2495dc0a44dfebe8595757972ab221be465f7aeab0d31f2c82102af612816d5"
 
 [[package]]
+name = "er7-core"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4431551b7a8fe7a587e503e53565e9ab17e3b0ca3ba78e4a2fcea7ed5975f4ab"
+
+[[package]]
 name = "errno"
 version = "0.3.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1220,12 +1226,12 @@ dependencies = [
 
 [[package]]
 name = "hl7-2-from-er7-into-xml"
-version = "0.7.2"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ad236c6321d23593e47386a1c5d588102e62ad136fe384d79cd333a2756034f"
+checksum = "7d4324b6883af0f7d1c8de48771b39b9954814a450e098546d83a7529db0e2f2"
 dependencies = [
- "er7",
- "hl7-2",
+ "er7-core",
+ "hl7-core",
 ]
 
 [[package]]
@@ -1249,11 +1255,11 @@ dependencies = [
 
 [[package]]
 name = "hl7-2-mllp"
-version = "0.2.1"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "29a67bcab60fe0b395107c92da803eb4e19fb25f3a3be635c2f96e93da7a9ffa"
+checksum = "da4aa042173468ebc445fc6b31d1893fcc6538b94ff3554eb2879f21ba45d4e3"
 dependencies = [
- "hl7-2",
+ "hl7-core",
 ]
 
 [[package]]
@@ -1264,9 +1270,9 @@ checksum = "e89acd4d4ad492bc7cee95c73d85af94479c3960719c297926f06c0045d6cff3"
 
 [[package]]
 name = "hl7-2-soap"
-version = "0.3.4"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f630a64de19a6d5cdc54258d08b356b070c181fdec16ec4ac7859dafc3ecc99d"
+checksum = "9a902461975992a9811b5f1330b23d4fc987d86e30b8d6ee62d998becbf76d80"
 dependencies = [
  "hl7-2-xml-lite-helper",
 ]
@@ -1289,6 +1295,15 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "hl7-core"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08dcdebfec80ebabc7fd04694fa0cbd948fc92240ea574d34a83759f4dc09755"
+dependencies = [
+ "er7-core",
 ]
 
 [[package]]
@@ -1336,13 +1351,16 @@ version = "0.2.4"
 dependencies = [
  "hl7-2",
  "hl7-2-mllp",
+ "hl7-sender",
  "ihb-bus",
  "ihb-config",
  "ihb-fields",
  "ihb-health",
  "ihb-runtime",
+ "ihb-sender",
  "ihb-telemetry",
  "ihb-tls",
+ "ihb-validation",
  "tokio",
  "tracing",
 ]
@@ -1432,6 +1450,7 @@ dependencies = [
  "ihb-telemetry",
  "ihb-tls",
  "ihb-validation",
+ "roxmltree 0.21.3",
  "serde_json",
  "thiserror 2.0.24",
  "time",
@@ -1913,6 +1932,7 @@ dependencies = [
  "hl7-2",
  "hl7-2-from-er7-into-xml",
  "hl7-2-from-xml-into-er7",
+ "hl7-core",
  "roxmltree 0.21.3",
  "serde_json",
  "thiserror 2.0.24",
@@ -2540,9 +2560,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.107"
+version = "1.0.112"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+checksum = "98498feb02bb59e43915480cf71e8e2f2fa2e787c29705f563aab7b4a7916263"
 dependencies = [
  "unicode-ident",
 ]
@@ -2775,6 +2795,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

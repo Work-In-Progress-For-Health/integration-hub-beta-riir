@@ -1,7 +1,7 @@
 //! End to end over a real socket: frames in, acknowledgements out, and the
 //! payload handed to a bus the test can inspect.
 //!
-//! Implements `spec/11-mock-receivers.md` §4.1 and §4.2.
+//! Implements `spec/11-mock-receivers.md` §4.1, §4.2 and §4.6.
 //!
 //! These are the tests the crate arrived with, re-pointed at the workspace
 //! bus. They are the reason the adoption is safe to make: services under
@@ -307,10 +307,53 @@ async fn the_fallback_reply_is_byte_for_byte_the_specified_one() {
 }
 
 #[tokio::test]
-async fn the_reply_is_the_one_the_ack_module_would_build() {
-    // Guards the wiring, not the content: the content is tested in `ack`.
-    let expected = ack::reply(MESSAGE.as_bytes(), AckCode::Accept, "X");
-    assert!(String::from_utf8_lossy(&expected).contains("MSA|AA|MSG00001"));
+async fn the_sender_completes_only_the_message_the_mock_forwarded() {
+    // spec/11 §4.6 and spec/10 §1.1, §3.7.1. Drive the sender pipeline,
+    // including correlation and settlement, through the live MLLP socket.
+    use hl7_sender::{Destination, MllpClient};
+    use ihb_sender::{Context, Settlement, Throttle, process_one};
+    use ihb_telemetry::events::EventLogger;
+    use ihb_telemetry::metrics::Metrics;
+
+    let mock = start(false).await;
+    let mut client = MllpClient::new(Destination {
+        host: mock.address.ip().to_string(),
+        port: mock.address.port(),
+        ack_timeout: Duration::from_secs(5),
+    });
+    let context: Context<'_, FakeSender> = Context {
+        store: None,
+        store_session_id: "mpi".to_string(),
+        microservice_id: "sender".to_string(),
+        peer_service: "mock".to_string(),
+        events: &EventLogger::new("test", "sender"),
+        metrics: &Metrics::new("test", "sender", "test", "mock"),
+    };
+    let mut throttle = Throttle::per_minute(None).unwrap();
+    let accepted = MESSAGE.replace("MSG00001", "A\\F\\B");
+    let queue = FakeBus::new();
+    for body in [
+        MESSAGE.replace("MSG00001", "FAIL"),
+        MESSAGE.replace("MSG00001", "REJECT"),
+        format!("{MESSAGE}\u{001c}\rEXTRA"),
+        accepted.clone(),
+    ] {
+        queue.send("input", Outgoing::new(body)).unwrap();
+    }
+    let mut results = Vec::new();
+    for message in queue.all_sent("input") {
+        results.push(process_one(&mut client, &message, &mut throttle, &context).await);
+    }
+    assert!(matches!(
+        results.as_slice(),
+        [Settlement::Retry, Settlement::DeadLetter { reason, .. }, Settlement::Retry, Settlement::Delivered] if reason == "AR"
+    ));
+    let sent = mock.bus.all_sent(QUEUE);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].body, accepted.as_bytes());
+    assert_eq!(sent[0].message_id.as_deref(), Some("A|B"));
+    drop(client);
+    mock.stop().await;
 }
 
 #[tokio::test]

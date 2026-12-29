@@ -1,7 +1,7 @@
 # Deviation sign-off pack
 
 Implements [`spec/18-deployment.md`](../spec/18-deployment.md) §7.2 step 1
-and closes `tasks.md` P9.6.
+and tracks the decisions still required for `tasks.md` P9.6.
 
 Thirty-five places where the Rust knowingly differs from the Python, from
 [`plan.md` §9](../plan.md#9-deliberate-deviations-from-the-python). §7.2
@@ -65,7 +65,7 @@ messages converted before it.
 | 29 | The dashboard reads each flow's queues from configuration | `dashboard` | Visible difference |
 | 30 | A lookup CSV that ends inside a quoted field is refused | `lookup-service` | Safety tightening |
 | 31 | BusWatch clears only the queues it lists | `buswatch` | Safety tightening |
-| 32 | The REST sender records no message and no receiver's sentence | `rest-sender` | Safety tightening |
+| 32 | REST delivery and audit | `rest-sender` | Safety tightening |
 | 33 | A lookup token is sent only over `https` | `hl7-pims-transformer`, `hl7-core-reference-transformer` | Fails earlier and louder |
 | 34 | Replay does not send a delivered message again | `message-replay-job` | Fixes a Python defect |
 | 35 | Telemetry goes through a collector, and names no message in a trace or metric | *(all)* | **Needs a collector before the first cutover** |
@@ -131,8 +131,8 @@ Evidence: [`spec/06-validation.md`](../spec/06-validation.md) §5.9.
 arriving in one TCP read are treated as one message and answered once, so
 the sender is still waiting for a second ACK that never comes.
 
-**Rust.** `hl7-2-mllp::Framer` splits the buffer into frames and answers
-each. Already true of the repository's own `hl7_mock_receiver_rust`.
+**Rust.** The listener decodes and answers each frame separately.
+Already true of the repository's own `hl7_mock_receiver_rust`.
 
 **What is being decided.** Whether any sending system depends on receiving
 one ACK for two frames. Nothing observed does.
@@ -507,15 +507,16 @@ Evidence: [`spec/16-proms-transformer.md`](../spec/16-proms-transformer.md) §6.
 **Python.** Takes the next frame on the connection as the reply, so a late or
 repeated ACK is credited to the next message.
 
-**Rust.** Compares `MSA-2` with the message's `MSH-10`; a reply naming another
-message is not a delivery. A blank `MSA-2` is accepted. `ACK_TIMEOUT_SECONDS`
-limits the whole attempt, not only the wait for the reply.
+**Rust.** Refuses embedded MLLP frame boundaries before sending. Compares
+`MSA-2` with the message's `MSH-10` and accepts a blank `MSA-2`. Extra bytes
+after the first reply, including bytes already read, cause a reconnect.
+`ACK_TIMEOUT_SECONDS` limits the whole attempt.
 
 **What is being decided.** **Check every receiver before cutover.** One that
 shortens or rewrites `MSH-10` in `MSA-2` would have every message retried and
 then dead-lettered.
 
-Evidence: [`spec/10-senders.md`](../spec/10-senders.md) §3.8, §3.9.
+Evidence: [`spec/10-senders.md`](../spec/10-senders.md) §3.3.1, §3.8, §3.9.
 
 | Confirmed by | Date | Decision |
 |---|---|---|
@@ -551,13 +552,17 @@ itself unhealthy after three permanent ones.
 **Rust.** Waits only after a message that was not delivered; retries a held
 session at 5 s, doubling to 60 s; exits non-zero after six failures to open
 the queue (about two and a quarter minutes) or three permanent errors, so the
-platform restarts it. A batch may be smaller than the queue.
+platform restarts it. A batch may be smaller than the queue. The shared
+sender and transformer runtimes dead-letter invalid UTF-8 immediately as
+`InvalidMessageEncoding` and process the next message.
 
 **What is being decided.** That a restart is wanted when a queue is missing or
-access is denied. Both versions share one limit: an outage of more than about
+access is denied, and that operators monitor `InvalidMessageEncoding` in
+the dead-letter queue. In both versions an outage of more than about
 36 minutes dead-letters the messages waiting behind the failing one.
 
-Evidence: [`spec/03-message-bus.md`](../spec/03-message-bus.md) §5.1.5a, §5.3, §5.4.
+Evidence: [`spec/03-message-bus.md`](../spec/03-message-bus.md) §5.1.5a, §5.3, §5.4,
+[`spec/09`](../spec/09-transformers.md) §1.6a, [`spec/10`](../spec/10-senders.md) §2.1.
 
 | Confirmed by | Date | Decision |
 |---|---|---|
@@ -608,11 +613,14 @@ in one position, and drops the elements beside text, all without a warning.
 
 **Rust.** Refuses them, and content after the SOAP envelope. Errors name only
 recognised HL7 codes. ACKs echo header values as they were sent.
+When the SOAP server refuses an assigning authority read from PID, the
+403 fault names `PID.3/CX.4/HD.1` and omits its value. The diagnostic for
+an authority read from MSH is unchanged.
 
 **What is being decided.** That the LIMS sends no elements outside the HL7
-v2.xml names.
+v2.xml names and that support can investigate a PID refusal by field path.
 
-Evidence: [`spec/06-validation.md`](../spec/06-validation.md) §5.10, §8.2a, [`spec/08-hl7-soap-server.md`](../spec/08-hl7-soap-server.md) §3.1a.
+Evidence: [`spec/06-validation.md`](../spec/06-validation.md) §5.10, §8.2a, [`spec/08-hl7-soap-server.md`](../spec/08-hl7-soap-server.md) §3.1, §3.1a, §5.4.
 
 | Confirmed by | Date | Decision |
 |---|---|---|
@@ -630,8 +638,13 @@ connections.
 HTTP headers and an idle connection; 20 s to finish at shutdown. The
 platform's termination grace period must be longer than 20 s.
 
-**What is being decided.** That no sender holds more than 512 connections
-open.
+`hl7-server` reserves one maximum-sized frame per active reader from
+64 MiB shared across connections. At the 1 MiB default, 64 frames can
+be in progress. Above 64 MiB, one frame can proceed. Other readers wait
+within the frame deadline.
+
+**What is being decided.** Check peak simultaneous connections and frames
+against the deployed size limit and each sender's ACK timeout.
 
 Evidence: [`spec/07-hl7-server.md`](../spec/07-hl7-server.md) §2.8, §8.4, [`spec/08-hl7-soap-server.md`](../spec/08-hl7-soap-server.md) §2.4, [`spec/19-rest-servers.md`](../spec/19-rest-servers.md) §1.4.
 
@@ -645,13 +658,14 @@ Evidence: [`spec/07-hl7-server.md`](../spec/07-hl7-server.md) §2.8, §8.4, [`sp
 
 **Python.** `MAX_BATCH_SIZE=0` starts and receives nothing.
 
-**Rust.** `MAX_BATCH_SIZE=0` in a sender, and a `HOST` or `HEALTH_CHECK_HOST`
-that is neither an IP address nor `localhost`, stop startup.
+**Rust.** Receivers refuse a `MAX_BATCH_SIZE` outside 1 to 4,294,967,295.
+Check `HOST` and `HEALTH_CHECK_HOST` against the service's allowed listen
+addresses. Some services require an IP address even for loopback.
 
 **What is being decided.** Nothing, if the deployed values are valid. Check
 them before cutover.
 
-Evidence: [`spec/02-configuration.md`](../spec/02-configuration.md) §2.2, [`spec/10-senders.md`](../spec/10-senders.md) §2.3.1.
+Evidence: [`spec/02-configuration.md`](../spec/02-configuration.md) §2.2, §5, [`spec/10-senders.md`](../spec/10-senders.md) §2.3.1.
 
 | Confirmed by | Date | Decision |
 |---|---|---|
@@ -712,7 +726,7 @@ Evidence: [`spec/14-buswatch.md`](../spec/14-buswatch.md) §3.6.
 
 ---
 
-## 32 — The REST sender records no message and no receiver's sentence
+## 32 — REST delivery and audit
 
 **Python.** Its audit events carry the whole Bundle or HL7 message. Its log lines
 and dead letters for Promptly carry the text of each `OperationOutcome` issue.
@@ -720,12 +734,17 @@ and dead letters for Promptly carry the text of each `OperationOutcome` issue.
 **Rust.** The events carry the size. A refusal is described by its codes, with
 Promptly's `traceId` or the CDR's `x-request-id` to look the rest up by. A status
 URL on another host is `PromptlyUnconfirmed`, not `PromptlyRejected`. A token
-answer whose `expires_in` is not a number is refused, not given the default.
+answer with a malformed `expires_in` is refused.
+An unreadable `202` body still counts as acceptance. The sender polls a
+usable status header or dead-letters as `PromptlyUnconfirmed`. It observes
+the minimum interval on every poll retry. A malformed outcome cannot
+confirm delivery. Promptly's `VALIDATED` status may omit the outcome.
 
 **What is being decided.** Whether the people who look into refusals can get the
-text from Promptly or the CDR, since it will not be in the Hub's logs.
+text from Promptly or the CDR. Confirm that operators check unconfirmed
+deliveries with Promptly before redriving them.
 
-Evidence: [`spec/10-senders.md`](../spec/10-senders.md) §8.2a, §8.3, §8.6, §8.9.3.
+Evidence: [`spec/10-senders.md`](../spec/10-senders.md) §8.1a, §8.2a–b, §8.3, §8.6, §8.9.3.
 
 | Confirmed by | Date | Decision |
 |---|---|---|

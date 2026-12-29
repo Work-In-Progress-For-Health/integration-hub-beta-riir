@@ -28,16 +28,14 @@
 //!
 //! None of that changes what the document says, and neither form is more
 //! correct. So the comparison reduces both to a sequence of
-//! (local name, text) and compares that — which is exactly the information
-//! a reader of the audit record is after.
+//! (depth, local name, leaf text) in the v2.xml namespace. Only layout
+//! between elements is discarded. Spaces in a leaf are data.
 //!
 //! It is recorded as a deviation nonetheless
 //! (`spec/06-validation.md` §8.4), because a consumer that string-matches
 //! on `<ns0:PID.3>` in the stored column would stop finding it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-use std::collections::BTreeSet;
 
 use hl7_server::config::Config;
 use hl7_server::pipeline::{Mint, Pipeline};
@@ -209,48 +207,28 @@ async fn run(deployment: &Deployment) -> (FakeBus, String, String) {
 
 /// Reduce a v2.xml document to the information it carries.
 ///
-/// A sequence of (local element name, text). Namespace prefixes, the XML
-/// declaration and inter-element whitespace are dropped, because the two
-/// implementations differ on all three and none of them changes meaning.
-fn canonical(xml: &str) -> Vec<(String, String)> {
-    let mut elements: Vec<(String, String)> = Vec::new();
-    let mut rest = xml.trim_start();
-
-    // Drop a leading declaration, which only one of the two writes.
-    if rest.starts_with("<?")
-        && let Some(at) = rest.find("?>")
-    {
-        rest = &rest[at + 2..];
-    }
-
-    while let Some(open) = rest.find('<') {
-        let text = rest[..open].trim();
-        if !text.is_empty()
-            && let Some(last) = elements.last_mut()
-        {
-            last.1 = text.to_string();
-        }
-
-        rest = &rest[open..];
-        let Some(close) = rest.find('>') else { break };
-        let tag = &rest[1..close];
-        rest = &rest[close + 1..];
-
-        // Closing tags, declarations and comments carry no element.
-        if tag.starts_with('/') || tag.starts_with('?') || tag.starts_with('!') {
-            continue;
-        }
-
-        let name = tag
-            .trim_end_matches('/')
-            .split_whitespace()
-            .next()
-            .unwrap_or("");
-        let local = name.rsplit(':').next().unwrap_or(name);
-        elements.push((local.to_string(), String::new()));
-    }
-
-    elements
+/// Use an XML reader so character references compare as text and a
+/// misplaced closing tag cannot disappear from the comparison.
+fn canonical(xml: &str) -> Vec<(usize, String, String)> {
+    let document = roxmltree::Document::parse(xml).expect("well-formed audit XML");
+    document
+        .descendants()
+        .filter(roxmltree::Node::is_element)
+        .map(|element| {
+            let tag = element.tag_name();
+            assert_eq!(tag.namespace(), Some("urn:hl7-org:v2xml"));
+            let mut text: String = element
+                .children()
+                .filter(roxmltree::Node::is_text)
+                .filter_map(|node| node.text())
+                .collect();
+            if element.children().any(|child| child.is_element()) {
+                assert!(text.trim().is_empty(), "mixed content");
+                text.clear();
+            }
+            (element.ancestors().count(), tag.name().to_owned(), text)
+        })
+        .collect()
 }
 
 /// The Python's XML for one corpus case.
@@ -270,32 +248,36 @@ fn store_event(bus: &FakeBus) -> ihb_bus::store::StoreEvent {
         .expect("the store event is the JSON the store service reads")
 }
 
-/// Differences between the Rust's and the Python's XML, as
-/// `element-name@index` with both texts.
-///
-/// Returned as a set so the assertion can be "these differences and no
-/// others", which fails both when a new one appears and when a known one is
-/// fixed. A list of known exceptions that is never checked for staleness
-/// becomes a list of bugs nobody is looking at.
-fn differences(rust: &str, python: &str) -> BTreeSet<String> {
+/// A known text difference by document position, element name and exact
+/// Rust and Python values. Diagnostics report only the position.
+type Difference = (usize, &'static str, &'static str, &'static str);
+
+/// Inferred structure in the rendering (`§8.4.1`).
+const CHEMO: &[Difference] = &[(26, "MSG.3", "ADT_A05", "")];
+
+/// Commit 9df2515 changed the local sample after the capture (`§8.4.3`).
+const LOCAL_PIMS: &[Difference] = &[(58, "CX.2", "1", "06")];
+
+/// Compare all names, nesting and text in document order. A stale
+/// exception fails just as an unexpected difference does.
+fn compare(case: &str, rust: &str, python: &str, expected: &[Difference]) {
     let rust = canonical(rust);
     let python = canonical(python);
-
-    assert_eq!(
-        rust.len(),
-        python.len(),
-        "the two documents should have the same number of elements"
-    );
-
-    rust.iter()
-        .zip(python.iter())
-        .enumerate()
-        .filter(|(_, (r, p))| r != p)
-        .map(|(index, (r, p))| {
-            assert_eq!(r.0, p.0, "element {index} should have the same name");
-            format!("{}@{index}: rust={:?} python={:?}", r.0, r.1, p.1)
-        })
-        .collect()
+    assert_eq!(rust.len(), python.len(), "{case} element count");
+    let mut differences = expected.iter();
+    for (index, (r, p)) in rust.iter().zip(&python).enumerate() {
+        assert!(
+            r.0 == p.0 && r.1 == p.1,
+            "{case} structure at element {index}"
+        );
+        if r.2 != p.2 {
+            assert!(
+                differences.next() == Some(&(index, r.1.as_str(), r.2.as_str(), p.2.as_str())),
+                "{case} unexpected text difference at element {index}"
+            );
+        }
+    }
+    assert!(differences.next().is_none(), "{case} stale exception");
 }
 
 #[tokio::test]
@@ -348,9 +330,8 @@ async fn the_message_id_is_the_control_id_for_every_flow() {
 async fn the_stored_xml_carries_what_the_pythons_did() {
     // spec/07-hl7-server.md §9.8 and spec/06-validation.md §8.4.
     //
-    // The two known differences are listed exactly. Each is a real
-    // divergence in content, not a serialisation artefact, and each is
-    // recorded in the specification; see the constants below.
+    // The local PIMS sample differs from the input in the capture.
+    // The separate comparison below uses the original inputs throughout.
     for deployment in DEPLOYMENTS {
         let Some(corpus_flow) = deployment.corpus_flow else {
             continue;
@@ -363,55 +344,43 @@ async fn the_stored_xml_carries_what_the_pythons_did() {
             .unwrap_or_else(|| panic!("{} should produce an XmlPayload", deployment.sample));
 
         let theirs = python_xml(deployment.sample, corpus_flow);
-        let found = differences(&ours, &theirs);
-
-        let expected: BTreeSet<String> = known_differences(deployment.sample)
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-
-        assert_eq!(
-            found, expected,
-            "{}: the differences from the Python's XML are not the ones on record",
-            deployment.sample
-        );
+        let expected = match deployment.flow {
+            "chemo" => CHEMO,
+            "pims" => LOCAL_PIMS,
+            _ => &[],
+        };
+        compare(deployment.sample, &ours, &theirs, expected);
     }
 }
 
-/// The differences from the Python's XML that are known and accepted.
-///
-/// Both are recorded in `spec/06-validation.md` §8.4 with the reasoning.
-/// This list is asserted to be exact, so it cannot quietly grow.
-fn known_differences(sample: &str) -> &'static [&'static str] {
-    match sample {
-        // `spec/06-validation.md` §8.4.1 — the chemocare sample's `MSH-9`
-        // is `ADT^A28`, with no structure component. The Rust writes the
-        // resolved structure into `MSH-9.3` before converting, because the
-        // converter names the document's root element from `MSH-9` and
-        // would otherwise produce `<ADT_A28>` — a root no schema knows.
-        // The Python left the component empty and named the root
-        // separately.
-        "chemocare-to-mpi.sample.hl7" => &[r#"MSG.3@26: rust="ADT_A05" python="""#],
-
-        // `spec/06-validation.md` §8.4.2 — the pims sample's `PID-5` is
-        // `test^test^""^^MISS`. HL7's `""` is an explicit null, meaning
-        // "delete this value", which is not the same as an absent value.
-        // The Python carried the two characters through into the XML; the
-        // Rust's converter renders them as an empty element.
-        //
-        // The **forwarded** message keeps them: this server sends the raw
-        // ER7, and the test above asserts it is byte-for-byte unchanged.
-        // Only the audit rendering loses the distinction.
-        // The second entry is not a converter difference: `9df2515` changed the
-        // sample's NHS status `06` to `1` (`06` has no lookup-seed row), and the
-        // Python's stored XML was made from the original sample.
-        "pims-to-mpi.sample.hl7" => &[
-            r#"CX.2@58: rust="1" python="06""#,
-            r#"XPN.3@87: rust="" python="\"\"""#,
-        ],
-
-        _ => &[],
+#[test]
+fn render_the_original_inputs_against_the_original_python_xml() {
+    // spec/06-validation.md §8.4.1–§8.4.3. Includes the original PIMS
+    // status and the outbound sample under its capture schema (mosaiq).
+    let corpus: serde_json::Value = serde_json::from_str(CORPUS).unwrap();
+    let mut checked = 0;
+    let mut inferred = 0;
+    for (key, case) in corpus.as_object().unwrap() {
+        let Some(xml) = case["xml"].as_str() else {
+            continue;
+        };
+        let flow = case["flow"].as_str().unwrap();
+        let result = ihb_validation::validate_and_convert(
+            case["er7"].as_str().unwrap(),
+            flow.parse().unwrap(),
+            None,
+        )
+        .unwrap();
+        let expected = if flow == "chemo" {
+            inferred += 1;
+            CHEMO
+        } else {
+            &[]
+        };
+        compare(key, &result.xml, xml, expected);
+        checked += 1;
     }
+    assert_eq!((checked, inferred), (24, 4));
 }
 
 #[tokio::test]
@@ -483,6 +452,13 @@ fn the_canonical_form_ignores_only_what_it_should() {
 
     let different = rust.replace("<MSH.1>|</MSH.1>", "<MSH.1>^</MSH.1>");
     assert_ne!(canonical(python), canonical(&different), "but not the text");
+
+    let padded = rust.replace(">|<", "> | <");
+    assert_ne!(canonical(python), canonical(&padded));
+    let encoded = rust.replace(">|<", ">&#124;<");
+    assert_eq!(canonical(python), canonical(&encoded));
+    let moved = rust.replace("<MSH>", "<MSH/>").replace("</MSH>", "");
+    assert_ne!(canonical(python), canonical(&moved));
 
     let renamed = rust.replace("MSH.1", "MSH.2");
     assert_ne!(canonical(python), canonical(&renamed), "and not the names");

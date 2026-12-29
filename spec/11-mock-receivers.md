@@ -52,6 +52,11 @@ rather than fail.
 that `MSH-11` is always the literal `P`**, whatever the inbound message
 said. This differs from `hl7-server`, which copies it. The difference is
 inherited from the Python mock and is preserved because tests assert on it.
+The entire field is `P` even for `T^D`. The mock and server now use the same
+`ihb_validation::echo::acknowledgement` to translate delimiters and preserve
+escaped control ids ([`07`](07-hl7-server.md) §4.4). The generic ACK builder
+copied the inbound delimiters, and setting only the first component with
+`hl7-2-mllp` 0.8 left `P^D` in the reply.
 
 §2.5 The fallback reply, for a payload that cannot be read as HL7 at all, is
 byte-for-byte:
@@ -252,8 +257,9 @@ forwarded as ER7, and a forward that fails is a `500`, as §3.10.1.
 
 ## §4 Tests
 
-§4.1 Unit: §2.4's ACK fields for 2.3.1, 2.4 and 2.5 inbound, positive and
-negative — the existing tests from `hl7_mock_receiver_rust`.
+§4.1 Unit: §2.4's ACK fields for 2.3.1, 2.4, 2.5 and 2.5.1 inbound,
+positive and negative. `every_release_echoes_the_header_on_positive_and_negative_replies`
+compares the complete reply for `AA`, `AE` and `AR`.
 
 §4.2 Unit: §2.5's fallback, asserting the exact bytes and the framing.
 
@@ -266,6 +272,9 @@ the no-payload case.
 
 §4.6 Integration: `hl7-sender` against `hl7-mock-receiver` end to end,
 asserting a message reaches the fake bus and the sender completes it.
+`the_sender_completes_only_the_message_the_mock_forwarded` checks the
+sender's settlement for `AE`, `AR`, a broken frame and `AA` over TCP.
+Only the last message reaches the mock's queue.
 
 §4.7 Integration: `soap-sender` against `http-mock-receiver` end to end,
 including the `fail` trigger producing a fault that the sender rejects.

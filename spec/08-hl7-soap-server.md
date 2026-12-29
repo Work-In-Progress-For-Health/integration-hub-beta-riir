@@ -170,10 +170,10 @@ Tests: `an_element_of_the_same_name_elsewhere_is_never_taken_for_the_payload`
 (`tests/endpoint.rs`).
 
 §3.7 **Nothing but comments, processing instructions and white space may follow
-the envelope.** Anything else is `Malformed SOAP XML request.` The envelope
-reader stops at the end of the first element, so a second envelope in one
-request was dropped while the sender was answered 200: a message lost and
-acknowledged. Python's `defusedxml` refuses such a document too. Test:
+the envelope.** Anything else is `Malformed SOAP XML request.` An earlier envelope
+reader stopped at the first element and acknowledged a request containing
+a second envelope. The `hl7-2-soap` 0.4 reader checks the whole document.
+Python's `defusedxml` refuses such a document too. Test:
 `content_after_the_envelope_is_refused` (`tests/endpoint.rs`).
 
 §3.8 **Application properties.** The forwarded message carries the four tracking
@@ -254,6 +254,13 @@ when present, else `https` if TLS is configured, else `http`.
 The real HL7 structure is deliberately **not** imported: the relative
 `xsd:include` paths break when the WSDL is copied out of the repository for
 SoapUI, and the authoritative validation is server-side anyway.
+
+The upstream `wsdl_service.py` before `#455` identifies the operations as
+`SubmitADT_A05` and `SubmitADT_A39`. The generic ER7 wrapper previously
+advertised by the Rust endpoint failed step 5 of §3. The test
+`the_wsdl_is_served_in_both_request_target_forms` now checks both operations
+and their payloads. The Hub template qualifies `AckResponse` alone so its
+children match §5.1.
 
 §6.5 A generation failure returns 500 with the `Server` fault
 `Unable to generate WSDL document.`

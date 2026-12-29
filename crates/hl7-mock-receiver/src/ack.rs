@@ -1,64 +1,44 @@
 //! Building the acknowledgement this mock sends back.
 //!
-//! `hl7_2_mllp::ack` already builds a conforming ACK. This module wraps it
-//! so the result matches what the Python mock produced, field for field,
-//! because the services under test parse these replies and their tests
-//! assert on them. Two points where the two differ, and this follows the
-//! Python:
-//!
-//! - **MSH-11 is always `P`.** The crate copies it from the message being
-//!   answered, which is what HL7 v2.5 §2.9.2.2 asks for and what the real
-//!   `hl7_server` does. The mock hard-coded `P`, so a test that sends `T`
-//!   and asserts on the reply would notice the difference.
-//! - **The fallback reply is framed.** When a message cannot be parsed at
-//!   all, the Python returned its last-resort NACK as a bare string while
-//!   every other path returned `to_mllp()`. A sender waiting for `<FS><CR>`
-//!   never sees the end of that reply, so it is framed here.
+//! The server and the mock echo the same header fields (`spec/07` `§4.4`).
+//! The mock always writes `P` for the entire processing id (`spec/11` `§2.4`)
+//! and frames even a last-resort NACK (`§2.5`).
 
 use hl7_2::Message;
-use hl7_2_mllp::{AckCode, ack, encode};
+use hl7_2_mllp::{AckCode, encode};
 
 /// The last-resort reply, for a message that cannot be read as HL7 at all.
 ///
-/// Byte-for-byte the Python's fallback, minus the framing question above,
+/// Byte-for-byte the Python's fallback before framing,
 /// and normative: `spec/11-mock-receivers.md` §2.5 gives these exact
 /// characters. Public so a test asserts against the constant rather than
 /// against a second copy of the string that could drift from it.
 pub const FALLBACK: &str =
     "MSH|^~\\&|||||||NACK||P|2.5|||AL\rMSA|AE|UNKNOWN|Error processing message\r";
 
-/// Build the framed reply to a received payload.
+/// Build the framed reply to a received payload (`§2.3`–`§2.5`).
 ///
 /// Never fails: a payload that cannot be parsed gets [`FALLBACK`], because
 /// a mock that answers nothing looks like a hung endpoint rather than a
 /// rejection, and that is the harder failure to diagnose.
+#[must_use]
 pub fn reply(payload: &[u8], code: AckCode, timestamp: &str) -> Vec<u8> {
-    match build(payload, code, timestamp) {
-        Ok(frame) => frame,
-        Err(error) => {
-            tracing::warn!(%error, "could not build an acknowledgement; sending the fallback");
-            encode(FALLBACK.as_bytes())
-        }
-    }
+    reply_to(parse(payload).as_ref(), code, timestamp)
 }
 
-/// Build the reply, reporting why if the message cannot be answered.
-fn build(payload: &[u8], code: AckCode, timestamp: &str) -> Result<Vec<u8>, ack::Error> {
-    let message = ack::parse(payload)?;
-    let control_id = field(&message, "MSH-10");
-    let mut acknowledgement = ack::acknowledge_message(&message, code, &control_id, timestamp)
-        .map_err(ack::Error::Build)?;
-    // The mock answers as production whatever it was asked in; see above.
-    acknowledgement
-        .set("MSH-11.1", "P")
-        .map_err(ack::Error::Build)?;
-    Ok(encode(acknowledgement.to_er7().as_bytes()))
+/// Use the Hub parser for the queue id and the echoed fields (`§2.2`, `§2.4`).
+pub(crate) fn parse(payload: &[u8]) -> Option<Message> {
+    hl7_2::parse(std::str::from_utf8(payload).ok()?).ok()
 }
 
-/// A field's value, or empty — a mock has nothing better to say about a
-/// message that omits one than to echo the omission.
-fn field(message: &Message, path: &str) -> String {
-    message.get(path).ok().flatten().unwrap_or_default()
+/// Frame the reply to the message we read for forwarding (`§2.3`–`§2.5`).
+pub(crate) fn reply_to(message: Option<&Message>, code: AckCode, timestamp: &str) -> Vec<u8> {
+    let Some(message) = message else {
+        tracing::warn!("unreadable HL7 message; sending the fallback acknowledgement");
+        return encode(FALLBACK.as_bytes());
+    };
+    let reply = ihb_validation::echo::acknowledgement(message, timestamp, code.as_str(), "P");
+    encode(reply.as_bytes())
 }
 
 /// The negative acknowledgement this payload asks for, if any.
@@ -116,6 +96,40 @@ mod tests {
         assert_eq!(msh[10], "P");
         assert_eq!(msh[11], "2.5");
         assert_eq!(segments[1], "MSA|AA|MSG00001");
+    }
+
+    #[test]
+    fn every_release_echoes_the_header_on_positive_and_negative_replies() {
+        // spec/11-mock-receivers.md §2.4 and §4.1, spec/07 §4.4.
+        for version in ["2.3.1", "2.4", "2.5", "2.5.1"] {
+            let inbound = format!(
+                "MSH|^~\\&|SEND^1.2^ISO|S|RECV|R|20250101||ADT^A01|A\\F\\B|T^D|{version}\r"
+            );
+            for (code, expected) in [
+                (AckCode::Accept, "AA"),
+                (AckCode::Error, "AE"),
+                (AckCode::Reject, "AR"),
+            ] {
+                let frame = reply(inbound.as_bytes(), code, "20250102030405");
+                assert_eq!(
+                    text(&frame),
+                    format!(
+                        "MSH|^~\\&|RECV|R|SEND^1.2^ISO|S|20250102030405||ACK^A01^ACK|A\\F\\B|P|{version}\rMSA|{expected}|A\\F\\B"
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_mock_reply_translates_the_senders_delimiters() {
+        // spec/11 §2.4 and spec/07 §4.4. Literal | and & stay data.
+        let inbound = b"MSH#*!?@#APP&1*1.2*ISO#FAC#R#RF#20250101##ADT*A31*ADT_A05#A|B#T#2.5";
+        let frame = reply(inbound, AckCode::Accept, "20250102030405");
+        assert_eq!(
+            text(&frame),
+            "MSH|^~\\&|R|RF|APP\\T\\1^1.2^ISO|FAC|20250102030405||ACK^A31^ACK|A\\F\\B|P|2.5\rMSA|AA|A\\F\\B"
+        );
     }
 
     #[test]

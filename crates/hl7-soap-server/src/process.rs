@@ -204,17 +204,10 @@ impl<E: MessageSink, S: MessageSink, M: Mint> Processor<E, S, M> {
     async fn process_inner(&self, request: &str) -> Result<Accepted, Fault> {
         // ---- Step 3: the envelope and its single business payload. -----
         //
-        // `hl7-2-soap` matches on local name only (§3.2) and produces the
-        // §3.1 faults for a malformed document, a missing Envelope, a
-        // missing Body, and a Body that does not hold exactly one element.
-        //
-        // That parser stops at the end of the first element, so anything
-        // after it (a second envelope, say) would be dropped while the sender
-        // was told all was well. §3.7 refuses it instead.
-        hl7_2_soap::xml::parse_single(request)
-            .map_err(|_| Fault::client("Malformed SOAP XML request."))?;
+        // The envelope reader matches local names (§3.2) and parses the
+        // entire document (§3.7).
         let envelope: Envelope = hl7_2_soap::envelope::parse(request)?;
-        let payload = envelope.payload()?;
+        let payload = crate::payload::single(&envelope)?;
 
         // ---- Steps 4 and 5: the payload's own element name. -------------
         let structure = hl7_2_soap::message::structure_id(payload).to_string();

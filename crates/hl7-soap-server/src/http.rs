@@ -262,10 +262,16 @@ fn wsdl_response<B>(request: &Request<B>, bound: SocketAddr, tls: bool) -> Respo
         .map_or_else(|| bound.to_string(), ToString::to_string);
 
     let address = format!("{scheme}://{host}{}", request.uri().path());
-    respond(
-        StatusCode::OK,
-        hl7_2_soap::wsdl::for_address_in(&address, TARGET_NAMESPACE),
-    )
+    // §6.4 — preserve the Hub's Submit operations and xsd:anyType
+    // declarations from wsdl_service.py (before upstream #455). Only
+    // AckResponse itself is qualified on the wire (§5.1). The template
+    // and its substitutions are checked at compile time.
+    let document = format!(
+        include_str!("service.wsdl"),
+        namespace = TARGET_NAMESPACE,
+        base_url = hl7_2_soap::xml::escape(&address),
+    );
+    respond(StatusCode::OK, document)
 }
 
 /// A fault, at the status §3.1 gives it.

@@ -45,9 +45,9 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "async-trait"
-version = "0.1.92"
+version = "0.1.95"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+checksum = "1e479a42d1e9018dfd6bc42c7c719078ec5a9f697a53520cbdf076569af6fcf9"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -170,6 +170,12 @@ name = "er7"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2495dc0a44dfebe8595757972ab221be465f7aeab0d31f2c82102af612816d5"
+
+[[package]]
+name = "er7-core"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4431551b7a8fe7a587e503e53565e9ab17e3b0ca3ba78e4a2fcea7ed5975f4ab"
 
 [[package]]
 name = "find-msvc-tools"
@@ -324,12 +330,12 @@ dependencies = [
 
 [[package]]
 name = "hl7-2-from-er7-into-xml"
-version = "0.7.2"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ad236c6321d23593e47386a1c5d588102e62ad136fe384d79cd333a2756034f"
+checksum = "7d4324b6883af0f7d1c8de48771b39b9954814a450e098546d83a7529db0e2f2"
 dependencies = [
- "er7",
- "hl7-2",
+ "er7-core",
+ "hl7-core",
 ]
 
 [[package]]
@@ -353,6 +359,15 @@ name = "hl7-2-xml-lite-helper"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c9c4ada1d4727cd5a361d45ef5182fbc696e5add24d18ab5e7b337aa21caa45b"
+
+[[package]]
+name = "hl7-core"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08dcdebfec80ebabc7fd04694fa0cbd948fc92240ea574d34a83759f4dc09755"
+dependencies = [
+ "er7-core",
+]
 
 [[package]]
 name = "http"
@@ -498,6 +513,7 @@ dependencies = [
  "hl7-2",
  "hl7-2-from-er7-into-xml",
  "hl7-2-from-xml-into-er7",
+ "hl7-core",
  "roxmltree 0.21.3",
  "thiserror 2.0.24",
  "uppsala",
@@ -782,9 +798,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.107"
+version = "1.0.112"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+checksum = "98498feb02bb59e43915480cf71e8e2f2fa2e787c29705f563aab7b4a7916263"
 dependencies = [
  "unicode-ident",
 ]

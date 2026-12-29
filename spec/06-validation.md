@@ -117,8 +117,11 @@ directory and fails if the result differs from what is committed. This runs
 in CI, so an XSD change that is not regenerated fails the build.
 
 §3.2.5 Dictionaries are embedded in the binary with `include_str!` and
-parsed once into an `Arc<Dictionary>` per group, cached for the process
-lifetime. Nothing reads a schema from disk at run time.
+parsed once per group per dictionary type. Validation (`hl7-2`) and rendering
+(`hl7-core`, since the 2026-12-29 renderer upgrade) use different Rust types
+for the same committed JSON. Both caches share each parsed dictionary by
+`Arc` for the process lifetime. Tests check the names and structure sets
+agree for all six groups. Nothing reads a schema from disk at run time.
 
 ### §3.3 Validation
 
@@ -234,16 +237,27 @@ Tag EVN expected.
 | `pims` `ADT_A39` | the `PIDPD1MRGPV1` group | **no** |
 | `phw` `ADT_A39` | the `PATIENT` group | **no** |
 
-The Rust reproduces this: it supplies the segment only when the structure's
-next item is a top-level segment. That is deliberately the conservative
-choice. Repairing correctly would start **accepting** PIMS messages that
+For validation the Rust supplies the segment only when the structure's
+next item is a top-level segment. For the audit XML of a rejected grouped
+message, it reproduces the Python's placement after the first patient
+group. The misplaced event is never fed back into the dictionary check.
+Moving the event before the group would start **accepting** PIMS messages that
 production rejects today and forwarding them to MPI with a fabricated event
 time — a change to clinical data flow, in the riskier direction, made as a
 side effect of a rewrite. It belongs with §4.6.4 as one question for the Hub
 team.
 
 §4.7 Segments are grouped into the structure's groups where the structure
-defines them, and emitted flat where it does not.
+defines them, and emitted flat where it does not. A grammar mismatch in a
+rejected `ADT_A39` or `ADT_A40` must not flatten the patient group. A `PID`
+opens a group, the next `PID` opens another and a segment outside the
+group's declared members ends it. This follows the Python's
+`_update_group_context` and the PIMS captures with a missing `EVN` or a
+trailing unknown segment (§7.3).
+
+§4.7.1 Preserve the explicit null `""` at its original level. A blank
+position is absent and a pair of quote characters sent as data stays
+escaped (`\X2222\` with the default delimiters). See §8.4.2.
 
 §4.8 Conversion without a schema (`convert_er7_to_xml`) still resolves the
 structure per §2 and still names components by type, but performs no
@@ -276,10 +290,8 @@ itself; every other segment is written from field 1.
 
 ### §5.8 Two normalisations before conversion
 
-`hl7-2-from-xml-into-er7` needs its input adjusted in two ways before it can
-read a real LIMS payload. Both are **workarounds pending an upstream fix**,
-both are implemented in `ihb-validation::convert::xml_to_er7`, and both are
-narrow: they touch element names and empty elements, never text content.
+Of the two original LIMS workarounds, only empty-element removal remains
+in `ihb-validation::convert::xml_to_er7`. It preserves leaf text.
 
 §5.8.1 ~~**Namespace prefixes are stripped.**~~ **Fixed upstream in
 `hl7-2-from-xml-into-er7` 0.6. The workaround is removed.**
@@ -308,9 +320,9 @@ regression arrives only on a deliberate version bump — but it would take
 the whole LIMS flow down silently if it did. Deleting the workaround without leaving a test behind would have
 traded a known problem for an unmonitored one.
 
-§5.8.2 **Empty elements are dropped.** The converter renders an empty
-element as HL7's explicit null, `""` — the same as an element whose text
-genuinely is `""`. The two mean opposite things:
+§5.8.2 **Empty elements are dropped.** Earlier converters rendered an empty
+element as HL7's explicit null, `""`. These were the results that required
+the workaround:
 
 | Input | Renders as | Correct? |
 | --- | --- | --- |
@@ -320,8 +332,9 @@ genuinely is `""`. The two mean opposite things:
 | element absent | *(nothing)* | yes |
 
 A schema-shaped document writes every declared position, so nearly all of
-them are empty; left alone, a forwarded LIMS message would carry deletion
-markers through most of its fields.
+them are empty. Version 0.7.2 distinguishes empty text from an explicit
+null. Removing padding still matters because empty repetitions and trailing
+positions must be absent from the ER7 of §5.9.
 
 §5.8.3 Dropping empty elements is **safe**, and this is the load-bearing
 detail: the converter takes each component's position from its **element
@@ -332,6 +345,13 @@ side.
 §5.8.4 The drop runs to a fixed point. A container whose children were all
 empty becomes empty only *because* they were removed, and nesting in these
 documents goes three deep.
+
+The complete document must pass §5.10.5 before padding is removed. On
+2026-12-29 `padding_cannot_hide_a_second_root_or_malformed_markup` showed
+that removing tags first silently discarded a second empty root. A single
+walk over the parsed children, descendants first, reaches the fixed point.
+Mixed text and an `escape` element carrying its value in an attribute must
+reach §5.10's checks.
 
 ### §5.9 Finding — the Python's conversion moves components
 
@@ -573,8 +593,9 @@ validated.
 committed in the Python's `resources/` directories. The two toolchains
 agree.
 
-**Not yet measured.** This probe covers structural verdicts only. The XML
-equivalence of §7.3 and the round-trip of §7.4 are P2.12–P2.13.
+This probe covered structural verdicts only. The later XML comparison
+is recorded in §8.4.3. The round-trip checks are in
+`crates/ihb-validation/tests/xml_shape.rs`.
 
 ---
 
@@ -649,8 +670,8 @@ A consumer that string-matches the stored column on `<ns0:PID.3>` would stop
 finding it. Nothing in this workspace does, but the dashboard and any ad-hoc
 SQL are outside it, so this is flagged rather than assumed harmless.
 
-§8.4.1 **`MSH-9.3` is populated where the Python left it empty.** Four of
-the six samples agree element for element. The chemocare sample's `MSH-9` is
+§8.4.1 **`MSH-9.3` is populated where the Python left it empty.** Five of
+the six original samples agree element for element. ChemoCare's `MSH-9` is
 `ADT^A28`, with no structure component: the Rust writes the resolved
 structure (`ADT_A05`) into `MSH-9.3` before converting, because the
 converter names the root element from `MSH-9` and would otherwise emit
@@ -662,24 +683,24 @@ send. The **forwarded** message is unaffected — this server sends the raw
 ER7 — but a reader of `XmlPayload` should know it is a rendering, not a
 transcript.
 
-§8.4.2 **HL7's explicit null is lost in the rendering.** The pims sample's
-`PID-5` is `test^test^""^^MISS`. In HL7 `""` is an *explicit null*, meaning
-"delete this value", which is materially different from an absent value.
-The Python carried the two characters into the XML; the Rust's converter
-renders an empty element.
+§8.4.2 **Explicit nulls must survive rendering.** The PIMS sample carries
+`""` in `PID-5.3`, meaning “delete this value”. An empty element would
+mean no change. On 2026-12-29, upgrading `hl7-2-from-er7-into-xml` from
+0.7.2 to 0.13.1 restored the Python's `<XPN.3>""</XPN.3>`. The forwarded
+ER7 remains byte-identical. The old exception has been removed.
 
-This is a loss of meaning, and it is worth the Hub team's attention: any
-future consumer that drives an update from `XmlPayload` rather than from
-`RawPayload` would turn a deletion into a no-change. The forwarded ER7
-keeps the `""`, and `golden.rs` asserts that byte-for-byte, so MPI is not
-affected today. The proper fix is upstream in
-`hl7-2-from-er7-into-xml`.
+§8.4.3 **Compare the exact difference set.** On 2026-12-29 the golden test
+compared all 24 captured XML documents using their original ER7 inputs.
+It checks the v2.xml namespace, nesting, element order and decoded leaf
+text, including spaces. Twenty agree completely. In the four ChemoCare
+variants only §8.4.1 differs. The six cases without an MSH have no XML.
 
-§8.4.3 The golden test asserts the difference set is **exactly** §8.4.1 and
-§8.4.2 — no more, and no fewer. A new divergence fails it, and so does
-fixing one of these without removing it from the list. A list of known
-exceptions that is never rechecked is a list of defects nobody is looking
-at.
+The separate end-to-end test sends the six current local samples. Five
+have a comparable schema capture. The local PIMS fixture changed its
+status from `06` to `1` in `9df2515`, so only that test expects a
+`CX.2` difference there. The original still renders as `06` (§5.9.2).
+The schema-free MPI deployment has its own store check. A new difference
+or a missing expected difference fails the comparison.
 
 ---
 
@@ -705,7 +726,10 @@ recorded alongside it, and `Report::engines_agreed` reports whether they
 matched.
 
 §9.1.2 A disagreement MUST NOT be averaged, voted on, or quietly resolved in
-favour of whichever is more convenient. It is reported.
+favour of whichever is more convenient. It is reported. The REST file
+validator logs the two verdicts alone. Test
+`only_disagreements_are_logged_and_the_primary_always_decides` exercises
+both directions and checks that the secondary finding stays private.
 
 ### §9.2 The engines
 
@@ -814,15 +838,19 @@ take over:
 2. The XSDs available as **files** in the container image. Both engines
    resolve `xs:include` by path, unlike the dictionaries of §3.2.5 which are
    embedded in the binary.
-3. The differential of §7 re-run against the XSD route with **all** cases
-   agreeing, including the `error` cases §9.3 currently skips.
+3. ~~The differential of §7 re-run against the XSD route with **all** cases
+   agreeing, including the `error` cases §9.3 currently skips.~~ **Done**
+   (2026-12-28). `both_xsd_engines_match_the_python_on_every_case` checks
+   both engines on all 24 Rust-rendered documents independently of the
+   dictionary verdict. All six messages missing MSH fail before conversion,
+   matching the Python's `error` cases. No input is skipped.
 4. A decision, with the Hub team, on the three behaviours §3.2's route
    reproduces deliberately: §3.3.2a, §3.3.2c and §4.6.5. Real XSD validation
    would change all three, and each is a change in which messages reach MPI.
 5. ~~**§9.7 resolved.** Promotion would put untrusted XML in front of a
    parser with two open denial-of-service advisories.~~ **Done**
    (2026-08-22) — `xsd-schema` 0.1.4 brings `quick-xml` 0.41.0 and both
-   advisories are closed. The other four preconditions still stand.
+   advisories are closed.
 
 ### §9.7 Finding — `xsd-schema` pinned a vulnerable `quick-xml`
 
@@ -853,7 +881,7 @@ with **no ignore for either advisory** — both entries were removed from
 instead of being silently covered by an ignore nobody re-reads.
 
 §9.7.3 **This clears one of §9.6's five preconditions, not §9.6 itself.**
-Items 1 and 5 are resolved; items 2 to 4 are untouched. In particular item 4 — a decision on
+Items 1, 3 and 5 are resolved. Items 2 and 4 remain open. Item 4 — a decision on
 three behaviours whose change alters which messages reach MPI — is still
 the Hub team's to make. `xsd::validate` remains a **cross-check**, not the
 ingest path.

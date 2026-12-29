@@ -11,6 +11,37 @@ use hl7_2::Message;
 use hl7_2::er7::escape::{escape, unescape};
 use hl7_2::er7::{Component, Separators};
 
+/// The two segments of an MLLP reply with the original addressing reversed
+/// (`spec/07-hl7-server.md` `§4` and `§4.4`, `spec/11-mock-receivers.md` `§2.4`).
+///
+/// `processing_id` is already ER7-encoded. The server echoes the inbound
+/// field or supplies `P` when absent. The mock always supplies `P`.
+#[must_use]
+pub fn acknowledgement(
+    inbound: &Message,
+    timestamp: &str,
+    code: &str,
+    processing_id: &str,
+) -> String {
+    let control_id = field(inbound, 10);
+    let header = [
+        "MSH",
+        "^~\\&",
+        &field(inbound, 5),
+        &field(inbound, 6),
+        &field(inbound, 3),
+        &field(inbound, 4),
+        timestamp,
+        "", // MSH-8, security, unused.
+        &format!("ACK^{}^ACK", component(inbound, 9, 2)),
+        &control_id,
+        processing_id,
+        &field(inbound, 12),
+    ]
+    .join("|");
+    format!("{header}\rMSA|{code}|{control_id}")
+}
+
 /// One field of the `MSH` segment, whole, as ER7. Empty when absent.
 ///
 /// `number` is the HL7 field number, so `MSH-10` is 10.

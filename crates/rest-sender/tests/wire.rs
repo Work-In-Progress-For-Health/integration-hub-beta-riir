@@ -9,11 +9,16 @@
 
 use std::sync::{Arc, Mutex};
 
+use ihb_bus::FakeBus;
+use ihb_bus::message::Outgoing;
 use ihb_config::Secret;
+use ihb_telemetry::events::EventLogger;
+use ihb_telemetry::metrics::Metrics;
 use rest_sender::auth::Auth;
 use rest_sender::client::{RestClient, Settings, TokioClock};
 use rest_sender::error::DeliveryError;
 use rest_sender::http::HyperTransport;
+use rest_sender::{Disposition, process_one};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -197,6 +202,58 @@ async fn acceptance_survives_an_unreadable_body() {
             matches!(result, Err(DeliveryError::Unconfirmed { .. })),
             "{result:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_truncated_404_is_final_and_only_a_poll_is_unconfirmed() {
+    // spec/10 §8.2, §8.2a, §8.5 (upstream #535). A retry would
+    // reach the success response and incorrectly complete the message.
+    for poll in [false, true] {
+        let mut replies = Vec::new();
+        if poll {
+            replies.push(http("202 Accepted", "content-location: /status/1\r\n", ""));
+        }
+        replies.push("HTTP/1.1 404 Not Found\r\ncontent-length: 100\r\n\r\nNEEDLE".into());
+        replies.push(http("200 OK", "", OUTCOME));
+        let (base, seen) = serve(replies).await;
+        let bus = FakeBus::new();
+        bus.send(
+            "in",
+            Outgoing::new(r#"{"resourceType":"Bundle","type":"message"}"#),
+        )
+        .unwrap();
+        let message = bus.receive("in", 1).remove(0);
+        let result = process_one(
+            &message,
+            &mut client(&base),
+            &EventLogger::new("w", "m"),
+            &Metrics::new("w", "m", "h", "p"),
+        )
+        .await;
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), if poll { 2 } else { 1 });
+        assert!(requests[0].starts_with("POST "));
+        if poll {
+            assert!(requests[1].starts_with("GET /status/1 "));
+        }
+        let Disposition::DeadLetter {
+            reason,
+            description,
+        } = result
+        else {
+            panic!("a 404 must dead-letter the message");
+        };
+        assert_eq!(
+            reason,
+            if poll {
+                "PromptlyUnconfirmed"
+            } else {
+                "PromptlyRejected"
+            }
+        );
+        assert!(description.contains("404"));
+        assert!(!description.contains("NEEDLE"));
     }
 }
 

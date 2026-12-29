@@ -216,3 +216,20 @@ were with that copy.
 The captured outputs were replayed through the Python at `9411113`: PHW (2),
 ChemoCare (9), PIMS with its looked-up fields (5, `python-enriched.json`) and XML
 to ER7 (11) are all unchanged.
+
+## Reference checkout review, 2026-12-28
+
+The remote `main` still points to `9411113` (#536). The sibling checkout
+has one additional local commit, `ac16e83` (`Add validation`). It adds a
+Rust mock receiver, a numeric fidelity helper for `hl7apy`, generated
+dictionaries, a regeneration script and tests. No production module in
+that checkout installs the helper. Keep the PIMS lookup behaviour in
+[`spec/09`](../spec/09-transformers.md) §5.10.1a.
+
+All 31 XSD files in the six flow groups match byte for byte. The
+`dictionary.json` copies alongside them match the sibling. Comparing
+the dictionaries embedded by Rust separately, all types, segments and
+structures match. The generator descriptions differ. For PIMS, the
+sibling script applies the same aliases to every flow. Rust maps A04,
+A08, A28 and A31 to ADT_A01 and keeps ADT_A40 distinct from ADT_A39
+(`xtask/src/main.rs`, `PIMS_ALIASES`).

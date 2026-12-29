@@ -52,7 +52,6 @@ impl MessageSink for LoggingSink {
     ) -> impl std::future::Future<Output = Result<(), BusError>> + Send {
         tracing::info!(
             queue = %self.entity,
-            message_id = ?message.message_id,
             bytes = message.body.len(),
             "not forwarding: no Service Bus configured"
         );

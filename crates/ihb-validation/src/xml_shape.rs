@@ -258,15 +258,16 @@ fn check_delimiters(node: &Element, code: &str) -> Result<(), ValidationError> {
             _ => None,
         }
     };
-    let Some(separator) = only(1).and_then(|text| text.parse::<char>().ok()) else {
+    let invalid = |c: char| c.is_alphanumeric() || c.is_whitespace() || c.is_control();
+    let Some(separator) = only(1)
+        .and_then(|text| text.parse::<char>().ok())
+        .filter(|&c| !invalid(c))
+    else {
         return refuse(format!("{code}-1 is not one field separator"));
     };
     // Four encoding characters, and the truncation character of HL7 2.7.
     let usable = only(2).is_some_and(|text| {
-        text.chars().count() <= 5
-            && !text.contains(|c: char| {
-                c == separator || c.is_alphanumeric() || c.is_whitespace() || c.is_control()
-            })
+        text.chars().count() <= 5 && !text.contains(|c| c == separator || invalid(c))
     });
     if usable {
         Ok(())
@@ -286,10 +287,6 @@ fn check_delimiters(node: &Element, code: &str) -> Result<(), ValidationError> {
 /// [`ValidationError::Xml`] with a structural reason.
 pub fn check_escapes(node: &Element, separators: &Separators) -> Result<(), ValidationError> {
     if node.children.is_empty() {
-        let name = node.local_name();
-        let is_delimiters = HEADERS
-            .iter()
-            .any(|code| matches!(name.strip_prefix(code), Some(".1" | ".2")));
         let structural = |c: char| {
             [
                 separators.field,
@@ -310,7 +307,10 @@ pub fn check_escapes(node: &Element, separators: &Separators) -> Result<(), Vali
             | Escape::Unknown(body) => body.contains(structural),
             _ => false,
         };
-        if !is_delimiters && escapes(&node.text, separators).any(unsafe_sequence) {
+        // Only a complete escape can carry structure. The true delimiter
+        // fields contain the escape character at most once. A component
+        // elsewhere with the same local name must still be checked.
+        if escapes(&node.text, separators).any(unsafe_sequence) {
             return refuse("an escape sequence in a field holds a delimiter");
         }
     }
@@ -369,6 +369,31 @@ mod tests {
     }
 
     #[test]
+    fn encoded_sequences_survive_xml_ingress() {
+        // spec/06-validation.md §5.2 and §5.10.7. Re-escaping a separator
+        // escape would turn a single character into three at the receiver.
+        for value in [r"a\F\b", r"\X4142\", r"\H\bold\N\", r"\Zlocal\", r#""""#] {
+            let body = format!("<OBX><OBX.5>{value}</OBX.5></OBX>");
+            assert_eq!(convert(&body), Ok(format!("OBX|||||{value}")));
+        }
+    }
+
+    #[test]
+    fn padding_cannot_hide_a_second_root_or_malformed_markup() {
+        // spec/06-validation.md §5.8.2 and §5.10.5. Check the whole
+        // document before deciding which elements are padding.
+        let xml = document("<PID><PID.8>M</PID.8></PID>");
+        for invalid in [
+            format!("{xml}<extra/>"),
+            format!("<extra></extra>{xml}"),
+            document("<PID><PID.8>M</PID.8><PID.9 bad/></PID>"),
+        ] {
+            assert!(xml_to_er7(&invalid).is_err());
+        }
+        assert!(xml_to_er7(&format!("{xml}<!--ok--><?end ok?>")).is_ok());
+    }
+
+    #[test]
     fn what_the_converter_would_guess_about_is_refused() {
         // `spec/06-validation.md` §5.10.1 to §5.10.4. Before the check each of
         // these converted, with a value moved or dropped.
@@ -386,6 +411,8 @@ mod tests {
             "<PID><PID.5><XPN.1>S</XPN.1><CX.2>F</CX.2></PID.5></PID>",
             "<PID><PID.5><PID.6.1>S</PID.6.1></PID.5></PID>",
             "<PID><PID.5>S<escape V=\".br\">x</escape></PID.5></PID>",
+            r#"<PID><PID.5><escape V=".br"/></PID.5></PID>"#,
+            "<PID><PID.5>S<XPN.1/></PID.5></PID>",
             // Twice in one place.
             "<PID><PID.3><CX.1>1</CX.1><CX.1>2</CX.1></PID.3></PID>",
             "<PID><PID.5><XPN.1><FN.1>1</FN.1><FN.1>2</FN.1></XPN.1></PID.5></PID>",
@@ -427,6 +454,8 @@ mod tests {
         // `spec/06-validation.md` §5.10.6 and §5.10.7.
         for body in [
             "<PID><PID.8>\\Za|b\\</PID.8></PID>",
+            "<PID><PID.5><MSH.1>\\Za|b\\</MSH.1></PID.5></PID>",
+            "<PID><PID.5><XPN.1><BHS.2>\\Za^b\\</BHS.2></XPN.1></PID.5></PID>",
             "<PID><PID.8>\\Z&#13;PID|1\\</PID.8></PID>",
             "<MSH><MSH.1>|</MSH.1><MSH.2>^~\\&amp;</MSH.2></MSH>",
         ] {
@@ -434,6 +463,10 @@ mod tests {
         }
         for (separator, encoding) in [
             ("|x", "^~\\&amp;"),
+            (" ", "^~\\&amp;"),
+            ("&#9;", "^~\\&amp;"),
+            ("A", "^~\\&amp;"),
+            ("|", "^^\\&amp;"),
             ("|", "^~\\&amp;|252|252"),
             ("|", "^~\\&amp;&#13;PID"),
             ("|", ""),

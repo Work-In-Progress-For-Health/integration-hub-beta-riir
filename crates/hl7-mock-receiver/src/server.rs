@@ -249,15 +249,16 @@ async fn respond<S: MessageSink>(payload: &[u8], receiver: &Receiver<S>) -> Vec<
     // The same `MSH-7` `hl7-server` writes, from the same function:
     // spec/11-mock-receivers.md §2.4 makes this field spec/07 §4's.
     let timestamp = ihb_fields::timestamp::timestamp();
-    let control_id = control_id(payload);
-    tracing::info!(control_id = %control_id, bytes = payload.len(), "message received");
+    let inbound = ack::parse(payload);
+    let control_id = control_id(inbound.as_ref());
+    tracing::info!(bytes = payload.len(), "message received");
 
     // §1.1 — the `fail` and `reject` triggers, checked before forwarding so
     // a test can drive either unhappy path without a broker refusing
     // anything.
     if let Some(code) = ack::requested_nack(payload) {
-        tracing::info!(control_id = %control_id, ?code, "answering with a NACK on request");
-        return ack::reply(payload, code, &timestamp);
+        tracing::info!(?code, "answering with a NACK on request");
+        return ack::reply_to(inbound.as_ref(), code, &timestamp);
     }
 
     let mut message =
@@ -265,27 +266,24 @@ async fn respond<S: MessageSink>(payload: &[u8], receiver: &Receiver<S>) -> Vec<
     // The broker refuses an empty id, so without one there is none
     // (`spec/07-hl7-server.md` §6.3).
     if !control_id.is_empty() {
-        message = message.with_message_id(control_id.clone());
+        message = message.with_message_id(control_id);
     }
 
     match receiver.sink.send(message).await {
         Ok(()) => {
-            tracing::info!(control_id = %control_id, "forwarded");
-            ack::reply(payload, AckCode::Accept, &timestamp)
+            tracing::info!("forwarded");
+            ack::reply_to(inbound.as_ref(), AckCode::Accept, &timestamp)
         }
         Err(error) => {
-            tracing::error!(control_id = %control_id, %error, "could not forward; rejecting");
-            ack::reply(payload, AckCode::Error, &timestamp)
+            tracing::error!(%error, "could not forward; rejecting");
+            ack::reply_to(inbound.as_ref(), AckCode::Error, &timestamp)
         }
     }
 }
 
 /// `MSH-10`, or empty when the payload is not a message this can read.
-fn control_id(payload: &[u8]) -> String {
-    hl7_2_mllp::ack::parse(payload)
-        .ok()
-        .and_then(|message| message.get("MSH-10").ok().flatten())
-        .unwrap_or_default()
+fn control_id(message: Option<&hl7_2::Message>) -> String {
+    message.map_or_default(|message| ihb_fields::read(message, "MSH-10"))
 }
 
 #[cfg(test)]
@@ -295,7 +293,7 @@ mod tests {
     #[test]
     fn reads_the_control_id_out_of_a_message() {
         let message = b"MSH|^~\\&|A|B|C|D|20250101||ADT^A01|CTRL9|P|2.5\r";
-        assert_eq!(control_id(message), "CTRL9");
-        assert_eq!(control_id(b"nonsense"), "");
+        assert_eq!(control_id(ack::parse(message).as_ref()), "CTRL9");
+        assert_eq!(control_id(ack::parse(b"nonsense").as_ref()), "");
     }
 }

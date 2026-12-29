@@ -361,11 +361,25 @@ async fn the_wsdl_is_served_in_both_request_target_forms() {
     )
     .await;
     assert_eq!(origin.status, 200, "origin-form: {}", origin.headers);
-    assert!(
-        origin.body.contains("<wsdl:definitions") || origin.body.contains("<definitions"),
-        "{}",
-        origin.body
-    );
+    // §6.4. A generated client must send v2.xml directly in the body.
+    // The old WSDL described a SendHL7Message wrapper the POST rejects.
+    assert!(hl7_2_soap::xml::parse_single(&origin.body).is_ok());
+    for required in [
+        r#"targetNamespace="urn:inthub:hl7-soap-server""#,
+        r#"xmlns:hl7="urn:hl7-org:v2xml""#,
+        r#"targetNamespace="urn:hl7-org:v2xml""#,
+        r#"<xsd:element name="ADT_A05" type="xsd:anyType"/>"#,
+        r#"<xsd:element name="ADT_A39" type="xsd:anyType"/>"#,
+        r#"<part name="payload" element="hl7:ADT_A05"/>"#,
+        r#"<part name="payload" element="hl7:ADT_A39"/>"#,
+        r#"<operation name="SubmitADT_A05">"#,
+        r#"<operation name="SubmitADT_A39">"#,
+        r#"<part name="ack" element="tns:AckResponse"/>"#,
+    ] {
+        assert!(origin.body.contains(required), "missing {required}");
+    }
+    assert!(!origin.body.contains("xsd:include"));
+    assert!(!origin.body.contains("SendHL7Message"));
 
     let absolute = raw(
         a,
@@ -373,7 +387,7 @@ async fn the_wsdl_is_served_in_both_request_target_forms() {
     )
     .await;
     assert_eq!(absolute.status, 200, "absolute-form: {}", absolute.headers);
-    assert!(absolute.body.contains("lims.example"), "{}", absolute.body);
+    assert_eq!(absolute.body, origin.body);
 
     server.stop().await;
 }
@@ -480,7 +494,7 @@ async fn every_fault_of_section_three_one() {
     let server = start(&[]).await;
     let a = server.address;
 
-    let cases: [(&str, u16, &str); 5] = [
+    let cases: [(&str, u16, &str); 6] = [
         ("not xml at all", 400, "Malformed SOAP XML request."),
         ("<NotAnEnvelope/>", 400, "SOAP Envelope element is missing."),
         (
@@ -492,6 +506,12 @@ async fn every_fault_of_section_three_one() {
             "<Envelope><Body/></Envelope>",
             400,
             "SOAP Body must contain exactly one business payload element.",
+        ),
+        (
+            "<Envelope><Body><SendHL7Message><ADT_A05/></SendHL7Message></Body></Envelope>",
+            400,
+            "Unsupported HL7 message structure &apos;SendHL7Message&apos;. \
+             Allowed values: ADT_A05, ADT_A39",
         ),
         (
             "<Envelope><Body><ORU_R01><MSH/></ORU_R01></Body></Envelope>",
@@ -685,6 +705,25 @@ async fn only_the_body_payload_is_stored_and_forwarded() {
     assert!(xml_payload.contains("6778031837018553261z82215"));
     assert!(!xml_payload.contains("DECOY"), "{xml_payload}");
 
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn an_unrepresentable_escape_is_never_dropped_and_acknowledged() {
+    // spec/08 §5.5 and spec/06 §5.10.4. The empty-looking element carries
+    // data. Dropping it used to leave a valid, altered LIMS message.
+    let server = start(&[]).await;
+    let request = LIMS.replacen("</ns0:PID.8>", r#"<ns0:escape V=".br"/></ns0:PID.8>"#, 1);
+    assert_ne!(request, LIMS);
+    let answer = post(server.address, &request).await;
+    assert_eq!(answer.status, 400);
+    assert!(
+        answer
+            .body
+            .contains("Unable to convert XML payload to ER7 format.")
+    );
+    assert_eq!(server.bus.all_sent(STORE).len(), 0);
+    assert_eq!(server.bus.all_sent(EGRESS).len(), 0);
     server.stop().await;
 }
 

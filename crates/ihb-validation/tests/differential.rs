@@ -33,7 +33,7 @@
 
 use std::collections::BTreeMap;
 
-use ihb_validation::{Flow, ValidationError, validate_and_convert};
+use ihb_validation::{Flow, ValidationError, validate_and_convert, xsd};
 use serde_json::Value;
 
 /// The captured Python behaviour.
@@ -122,6 +122,42 @@ fn every_case_gets_the_same_verdict_as_the_python() {
         disagreements.len(),
         disagreements.join("\n")
     );
+}
+
+#[test]
+fn both_xsd_engines_match_the_python_on_every_case() {
+    // spec/06-validation.md §9.1, §9.4.1, §9.6 item 3. Check the XML
+    // produced here, independently of the dictionary's verdict. Six cases
+    // cannot produce XML and must fail before either engine runs.
+    let mut checked = 0;
+    let mut unreadable = 0;
+    for case in cases() {
+        let result = validate_and_convert(&case.er7, case.flow, None);
+        if case.verdict == "error" {
+            assert!(
+                matches!(
+                    result,
+                    Err(ValidationError::Parse { .. } | ValidationError::Structure)
+                ),
+                "{} should fail before XML conversion",
+                case.key
+            );
+            unreadable += 1;
+            continue;
+        }
+        let result = result.unwrap_or_else(|error| panic!("{}: {error}", case.key));
+        let report = xsd::validate(&result.xml, case.flow, &result.structure_id)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.key));
+        let expected = match case.verdict.as_str() {
+            "valid" => xsd::Verdict::Valid,
+            "invalid" => xsd::Verdict::Invalid,
+            _ => panic!("{} has an unknown corpus verdict", case.key),
+        };
+        assert_eq!(report.primary, expected, "{}: xsd-schema", case.key);
+        assert_eq!(report.secondary, expected, "{}: uppsala", case.key);
+        checked += 1;
+    }
+    assert_eq!((checked, unreadable), (24, 6));
 }
 
 #[test]

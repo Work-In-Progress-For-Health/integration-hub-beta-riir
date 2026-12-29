@@ -58,8 +58,8 @@ pub struct Request {
     pub timeout: Duration,
 }
 
-/// A response. For an accepted POST, an unreadable body is discarded
-/// while the status and headers remain available (§8.2a).
+/// A response. For an accepted POST, a redirect or a client error, an
+/// unreadable body leaves the status and headers intact (`spec/10-senders.md` §8.2).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Response {
     /// The status code.
@@ -117,8 +117,8 @@ pub struct TransportError(pub String);
 
 /// Something that can send a [`Request`].
 pub trait Transport: Send {
-    /// Send it and read the response. Preserve a POST's 202 headers
-    /// even if its body fails or times out (spec/10 `§8.2a`).
+    /// Send it and read the response. Preserve a POST's 202 and any 3xx
+    /// or 4xx even if its body fails or times out (spec/10 `§8.2`–`§8.2a`).
     ///
     /// # Errors
     ///
@@ -181,12 +181,15 @@ impl Transport for HyperTransport {
             })
             .collect();
 
-        // One deadline covers both phases. Once the POST is accepted,
-        // losing the body can only lose the status URL, never acceptance.
+        // One deadline covers both phases. A lost error body must not
+        // turn a refusal into a transport retry. In particular a 404
+        // ends the exchange on both submission and polling (§8.2a).
         let read = Limited::new(response.into_body(), MAX_RESPONSE_BYTES).collect();
         let body = match tokio::time::timeout_at(deadline, read).await {
             Ok(Ok(bytes)) => bytes.to_bytes().to_vec(),
-            _ if method == Method::Post && status == 202 => Vec::new(),
+            _ if (method == Method::Post && status == 202) || (300..500).contains(&status) => {
+                Vec::new()
+            }
             Ok(Err(error)) => {
                 return Err(TransportError(format!(
                     "could not read the response: {error}"

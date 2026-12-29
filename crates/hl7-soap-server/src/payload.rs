@@ -32,17 +32,30 @@
 //! (`spec/08-hl7-soap-server.md` §3.6). An element's *name* does not
 //! identify it: a header entry, or an element nested in another, can carry
 //! the same name as the payload and come first. So this walks to the same
-//! place `Envelope::payload` reads, the one element child of the `Body`
+//! place the processor reads, the one element child of the `Body`
 //! that is itself a child of the root, and the caller checks that what was
 //! sliced parses back to the very element it authorised.
 
 use hl7_2_soap::xml::Element;
+use hl7_2_soap::{Envelope, Fault};
 
 /// How many elements are open around the `Body`: the `Envelope`.
 const BODY_DEPTH: usize = 1;
 
 /// How many elements are open around the payload: `Envelope` and `Body`.
 const PAYLOAD_DEPTH: usize = 2;
+
+/// The one element of the SOAP body (`§3.1`). The library's
+/// `Envelope::payload` also checks ER7 carriage, which would replace the
+/// Hub's unsupported-structure fault before the allow-list check.
+pub(crate) fn single(envelope: &Envelope) -> Result<&Element, Fault> {
+    match envelope.body()?.children.as_slice() {
+        [payload] => Ok(payload),
+        _ => Err(Fault::client(
+            "SOAP Body must contain exactly one business payload element.",
+        )),
+    }
+}
 
 /// The raw XML of the element the envelope's `Body` carries, provided it is
 /// `authorised`.
@@ -186,7 +199,7 @@ mod tests {
     /// What the server does: authorise the parsed payload, then slice it.
     fn payload_of(request: &str) -> Option<&str> {
         let envelope = hl7_2_soap::envelope::parse(request).ok()?;
-        extract(request, envelope.payload().ok()?)
+        extract(request, single(&envelope).ok()?)
     }
 
     /// The real LIMS request.

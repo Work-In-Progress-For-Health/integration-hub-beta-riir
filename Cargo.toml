@@ -84,13 +84,19 @@ authors = ["DHCW Integration Hub team"]
 version = "0.3.1"
 
 [workspace.dependencies.hl7-2-mllp]
-version = "0.2.1"
+version = "0.8.0"
+default-features = false
 
 [workspace.dependencies.hl7-2-soap]
-version = "0.3.0"
+version = "0.4.0"
 
 [workspace.dependencies.hl7-2-from-er7-into-xml]
-version = "0.7.1"
+version = "0.13.1"
+
+[workspace.dependencies.hl7-core]
+version = "0.2.1"
+default-features = false
+features = ["v2"]
 
 [workspace.dependencies.hl7-2-from-xml-into-er7]
 version = "0.7.1"

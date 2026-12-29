@@ -251,12 +251,12 @@ drive a real listener against a fake bus.
 | `shared_libs/field_utils_lib` | `ihb-fields` | Built on `er7` paths and `hl7-2` typed access; no `hl7apy` fidelity shim needed |
 | `shared_libs/hl7_validation` | `ihb-validation` | XSD → `hl7-2` JSON dictionaries at build time; validation via `hl7-2`; conversion via `hl7-2-from-er7-into-xml` / `hl7-2-from-xml-into-er7` |
 | `shared_libs/transformer_base_lib` | `ihb-transformer` | `Transformer` trait + `run` |
-| `hl7_server` | `hl7-server` | MLLP via `hl7-2-mllp`; ACK via `hl7-2-mllp::ack` |
-| `hl7_soap_server` | `hl7-soap-server` | Envelope/fault/WSDL via `hl7-2-soap`; HTTP via `axum` |
+| `hl7_server` | `hl7-server` | MLLP via `hl7-2-mllp`, ACK via `ihb_validation::echo` |
+| `hl7_soap_server` | `hl7-soap-server` | Envelope and faults via `hl7-2-soap`, Hub WSDL via `service.wsdl`, HTTP via `hyper` |
 | `hl7_phw_transformer` | `hl7-phw-transformer` | |
 | `hl7_chemo_transformer` | `hl7-chemo-transformer` | |
 | `hl7_pims_transformer` | `hl7-pims-transformer` | |
-| `hl7_sender` | `hl7-sender` | MLLP client via `hl7-2-mllp::Transport` |
+| `hl7_sender` | `hl7-sender` | Tokio TCP client with `hl7-2-mllp::Framer` |
 | `hl7_subscription_sender` | `hl7-subscription-sender` | |
 | `soap_sender` | `soap-sender` | `reqwest` + `hl7-2-soap::response::evaluate` |
 | `soap_subscription_sender` | `soap-subscription-sender` | |
@@ -311,8 +311,9 @@ now needs a publish, or a `[patch.crates-io]` entry that is not committed.
 | `er7` | ER7 parse/render/paths; the encoding layer under everything |
 | `er7-redact` | Structure-preserving redaction of patient detail for logs |
 | `hl7-2` | The v2 dictionary: releases 2.1–2.9, data types, structures, `validate`, mutation |
-| `hl7-2-mllp` | MLLP framing, `Framer`, `Transport`, and `ack` |
-| `hl7-2-soap` | SOAP envelope, faults with their HTTP statuses, payload carriage, WSDL, response evaluation |
+| `hl7-2-mllp` | MLLP framing and `Framer`, with `AckCode` enabled for the mock |
+| `hl7-2-soap` | SOAP envelope, faults with their HTTP statuses, payload carriage, response evaluation |
+| `hl7-core` | Renderer dictionary loaded from the same embedded per-flow JSON as validation (spec/06 §3.2.5) |
 | `hl7-2-from-er7-into-xml` | ER7 → `urn:hl7-org:v2xml`, for the message store and SOAP egress |
 | `hl7-2-from-xml-into-er7` | v2.xml → ER7, for SOAP ingress |
 | `hl7-2-from-xsd-into-json-dictionary` | Build-time: the flow XSDs → the JSON dictionaries `hl7-2` validates against |
@@ -329,7 +330,7 @@ much faster.
 | Area | Crate | Why |
 | --- | --- | --- |
 | Async runtime | `tokio` | Sockets, timers, signals, graceful shutdown |
-| HTTP server | `axum` + `tower-http` | SOAP server, mock receiver, buswatch, dashboard |
+| HTTP server | `hyper` and `axum` | `hyper` for SOAP ingress and the mock receiver, `axum` for buswatch and dashboard |
 | HTTP client | `reqwest` (rustls) | SOAP egress, Azure REST APIs |
 | Templating | `askama` | Compile-time-checked templates for buswatch and dashboard |
 | Azure Service Bus | `azservicebus` | AMQP 1.0; the choice already proven in `hl7_mock_receiver_rust` |
@@ -488,8 +489,8 @@ and each is specified in the relevant `spec/` section.
 
 1. **Pipelined MLLP frames each get a reply.** The Python read until its
    buffer *ended* with `<FS><CR>`, so two frames arriving in one read were
-   treated as one message and answered once. `hl7-2-mllp::Framer` handles
-   them properly. (Already true of `hl7_mock_receiver_rust`.)
+   treated as one message and answered once. The listener now decodes and
+   answers each frame separately. (Already true of `hl7_mock_receiver_rust`.)
 2. **The last-resort NACK is framed.** The Python's fallback in
    `hl7_mock_receiver/hl7_mock_receiver/error_handler.py` returns a bare string while every
    other path returns `to_mllp()`, so a peer waiting for `<FS><CR>` hangs.
@@ -607,14 +608,18 @@ The rest were added by the fixes to the 2026-12-22 audit. Each is set out in
     Python. [`spec/16-proms-transformer.md`](spec/16-proms-transformer.md)
     §6.1.1a–b, §6.6.1–2.
 21. **An acknowledgement must be for the message that was sent.** Compares
-    `MSA-2` with the message's `MSH-10`; a reply naming another message is not
-    a delivery. A blank `MSA-2` is accepted. `ACK_TIMEOUT_SECONDS` limits the
-    whole attempt, not only the wait for the reply.
-    [`spec/10-senders.md`](spec/10-senders.md) §3.8, §3.9.
+    `MSA-2` with the message's `MSH-10` and accepts a blank `MSA-2`. Refuses
+    embedded MLLP frame boundaries before sending. Closes the connection
+    on unexpected bytes after a reply, even in the same read.
+    `ACK_TIMEOUT_SECONDS` limits the whole attempt.
+    [`spec/10-senders.md`](spec/10-senders.md) §3.3.1, §3.8, §3.9.
 22. **A 200 that is not SOAP is not a delivery.** Retries a body that is not a
     SOAP envelope. An empty body, and a `Status` of `AA` or `CA`, are still
     accepted. [`spec/10-senders.md`](spec/10-senders.md) §4.4.1b.
-23. **When the receive loop waits, and when it gives up.** Waits only after a
+23. **When the receive loop waits, and when it gives up.** Shared senders and
+    transformers dead-letter invalid UTF-8 as `InvalidMessageEncoding` and
+    continue with the next message ([`spec/09`](spec/09-transformers.md) §1.6a,
+    [`spec/10`](spec/10-senders.md) §2.1). The loop waits only after a
     message that was not delivered; retries a held session at 5 s, doubling to
     60 s; exits non-zero after six failures to open the queue (about two and a
     quarter minutes) or three permanent errors, so the platform restarts it. A
@@ -631,19 +636,22 @@ The rest were added by the fixes to the 2026-12-22 audit. Each is set out in
     §4.1.3, [`spec/10-senders.md`](spec/10-senders.md) §2.5.1.
 26. **v2.xml that cannot be converted exactly is refused.** Refuses them, and
     content after the SOAP envelope. Errors name only recognised HL7 codes.
-    ACKs echo header values as they were sent.
+    ACKs echo header values as they were sent. A SOAP refusal names the
+    location of a PID-derived assigning authority and omits its value.
     [`spec/06-validation.md`](spec/06-validation.md) §5.10, §8.2a,
-    [`spec/08-hl7-soap-server.md`](spec/08-hl7-soap-server.md) §3.1a.
+    [`spec/08-hl7-soap-server.md`](spec/08-hl7-soap-server.md) §3.1, §3.1a, §5.4.
 27. **Limits on what one connection can hold.** 512 connections; 300 s for one
     MLLP frame or HTTP body; 30 s for HTTP headers and an idle connection; 20
-    s to finish at shutdown. The platform's termination grace period must be
+    s to finish at shutdown. `hl7-server` shares 64 MiB across frame buffers,
+    allowing one frame if the configured maximum exceeds that budget.
+    The platform's termination grace period must be
     longer than 20 s. [`spec/07-hl7-server.md`](spec/07-hl7-server.md) §2.8,
     §8.4, [`spec/08-hl7-soap-server.md`](spec/08-hl7-soap-server.md) §2.4,
     [`spec/19-rest-servers.md`](spec/19-rest-servers.md) §1.4.
 28. **A listen address or batch size that cannot work stops startup.**
-    `MAX_BATCH_SIZE=0` in a sender, and a `HOST` or `HEALTH_CHECK_HOST` that
-    is neither an IP address nor `localhost`, stop startup.
-    [`spec/02-configuration.md`](spec/02-configuration.md) §2.2,
+    Receivers refuse a `MAX_BATCH_SIZE` outside 1 to 4,294,967,295.
+    Services reject unsupported `HOST` or `HEALTH_CHECK_HOST` values.
+    [`spec/02-configuration.md`](spec/02-configuration.md) §2.2, §5,
     [`spec/10-senders.md`](spec/10-senders.md) §2.3.1.
 29. **The dashboard reads each flow's queues from configuration.** Takes them
     from `DASHBOARD_FLOW_QUEUES`; a flow with none reads Unknown, and so does a
@@ -656,9 +664,11 @@ The rest were added by the fixes to the 2026-12-22 audit. Each is set out in
 31. **BusWatch clears only the queues it lists.** Clears only a configured
     one. A developer tool; no service uses it.
     [`spec/14-buswatch.md`](spec/14-buswatch.md) §3.6.
-32. **The REST sender records no message and no receiver's sentence.** Records
-    the size, and a refusal's codes and request id.
-    [`spec/10-senders.md`](spec/10-senders.md) §8.2a, §8.3, §8.6, §8.9.3.
+32. **REST delivery and audit.** Records the size, and a refusal's codes and
+    request id. A malformed outcome cannot confirm delivery. A Promptly
+    `202` stands even if its body is lost. Every poll retry respects the
+    minimum interval.
+    [`spec/10-senders.md`](spec/10-senders.md) §8.1a, §8.2a–b, §8.3, §8.6, §8.9.3.
 33. **A lookup token is sent only over `https`.** With an audience set and an
     `http` URL, does not start.
     [`spec/20-lookup-service.md`](spec/20-lookup-service.md) §13.3.

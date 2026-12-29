@@ -139,9 +139,12 @@ pub fn validate_and_convert_parsed(
         repair::supply_required_segments(message, flow, &resolved.structure_id);
     let repaired_er7 = repaired.to_er7();
 
-    let xml =
-        convert::er7_to_xml_for_flow(&repaired_er7, flow, resolved.override_structure.as_deref())?;
     let outcome = check(&repaired_er7, flow);
+    let xml = if outcome.is_some() {
+        convert::rejected_xml(&repaired_er7, flow, &resolved)?
+    } else {
+        convert::er7_to_xml_for_flow(&repaired_er7, flow, resolved.override_structure.as_deref())?
+    };
 
     Ok(ValidationResult {
         xml,
@@ -256,7 +259,17 @@ pub fn validate_standard_parsed(message: &Message, version: &str) -> Result<(), 
 ///
 /// [`ValidationError::Parse`].
 pub fn parse(er7: &str) -> Result<Message, ValidationError> {
-    hl7_2::parse(er7).map_err(ValidationError::parse)
+    hl7_2::parse(er7).map_err(parse_error)
+}
+
+/// Keep the fixed diagnostics of §6.4. The parser's header detail can
+/// include a character taken directly from the message (§8.2a).
+fn parse_error(error: hl7_2::Error) -> ValidationError {
+    match error {
+        hl7_2::Error::Empty | hl7_2::Error::MissingMsh => ValidationError::parse(error),
+        hl7_2::Error::BadMshHeader(_) => ValidationError::parse("malformed MSH header"),
+        _ => ValidationError::parse("invalid HL7 message"),
+    }
 }
 
 /// Parse an ER7 message under a flow's dictionary.
@@ -266,7 +279,7 @@ pub fn parse(er7: &str) -> Result<Message, ValidationError> {
 /// [`ValidationError::Parse`].
 pub fn parse_for_flow(er7: &str, flow: Flow) -> Result<Message, ValidationError> {
     let options = Options::new().with_dictionary(flow.dictionary());
-    hl7_2::parse_with_options(er7, &options).map_err(ValidationError::parse)
+    hl7_2::parse_with_options(er7, &options).map_err(parse_error)
 }
 
 /// Validate a message against a flow's schema, returning the first problem.
@@ -395,6 +408,18 @@ mod tests {
         "PID|||8888888^^^252^PI||SURNAME^FORENAME||19990101|M\r",
         "PV1||U"
     );
+
+    #[test]
+    fn refused_headers_keep_the_parse_prefix_without_quoting_input() {
+        // spec/06-validation.md §6.4, §8.2a
+        let message = "MSH|^~Q&|";
+        for result in [parse(message), parse_for_flow(message, Flow::Phw)] {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                "Unable to parse ER7 message: malformed MSH header"
+            );
+        }
+    }
 
     #[test]
     fn a_conforming_message_validates() {

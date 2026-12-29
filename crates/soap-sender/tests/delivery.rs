@@ -338,12 +338,16 @@ async fn the_wis_format_posts_the_wis_envelope() {
     let server = answering(200, "<Envelope><Status>AA</Status></Envelope>").await;
     let mut sender = client(&server, Duration::from_secs(5)).with_format(soap_sender::Format::Wis);
 
-    let verdict = sender.deliver(MESSAGE).await.unwrap();
+    let message = format!("{MESSAGE}\rPID|||||A^B^\"\"^\\X2222\\");
+    let verdict = sender.deliver(&message).await.unwrap();
 
     assert!(verdict.is_accepted());
     let posted = server.received.lock().unwrap()[0].clone();
-    assert!(posted.contains("CaptureFromFiorona"), "{posted}");
-    assert!(!posted.contains("SendHL7Message"), "{posted}");
+    assert!(posted.contains("CaptureFromFiorona"));
+    assert!(!posted.contains("SendHL7Message"));
+    // spec/06 §4.7.1. The envelope escapes the deletion marker once.
+    assert!(posted.contains("&lt;XPN.3&gt;&quot;&quot;&lt;/XPN.3&gt;"));
+    assert!(posted.contains(r"&lt;XPN.4&gt;\X2222\&lt;/XPN.4&gt;"));
 }
 
 #[tokio::test]

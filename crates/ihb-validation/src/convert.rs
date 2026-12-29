@@ -15,11 +15,11 @@
 //! together are what make the output validate against the XSDs the
 //! dictionary was built from.
 
-use hl7_2_from_er7_into_xml::Options as XmlOptions;
+use hl7_2_from_er7_into_xml::{Hl7Error as RenderError, Options as XmlOptions};
 use hl7_2_from_xml_into_er7::Hl7Error;
 use hl7_2_from_xml_into_er7::er7::RenderOptions;
 use hl7_2_from_xml_into_er7::reconstruct::reconstruct;
-use hl7_2_from_xml_into_er7::xml::parse_single;
+use hl7_2_from_xml_into_er7::xml::{Element, parse_single};
 
 use crate::error::ValidationError;
 use crate::flow::Flow;
@@ -75,8 +75,86 @@ pub fn er7_to_xml_for_flow(
 
     let text = with_structure(er7, override_structure);
 
-    hl7_2_from_er7_into_xml::convert_with_dictionary(&text, &flow.dictionary(), options)
-        .map_err(ValidationError::xml)
+    hl7_2_from_er7_into_xml::convert_with_dictionary(&text, &flow.render_dictionary(), options)
+        .map_err(render_error)
+}
+
+/// Preserve patient groups in the audit record of a rejected message
+/// (`§4.6.5`, `§4.7`). The renderer otherwise flattens the entire document
+/// on any grammar mismatch, even an unrelated trailing segment.
+///
+/// Only the rejection path can append the misplaced event to this XML.
+/// Neither the validator nor the forwarding path sees a repaired message.
+pub(crate) fn rejected_xml(
+    message: &str,
+    flow: Flow,
+    resolved: &crate::structure::Resolved,
+) -> Result<String, ValidationError> {
+    use hl7_2_from_er7_into_xml::{er7, xml};
+    use hl7_core::v2::dictionary::Item;
+
+    let dictionary = flow.render_dictionary();
+    let structure = &resolved.structure_id;
+    let override_id = resolved.override_structure.as_deref();
+    // ADT_A39 and ADT_A40 end in a required EVN followed by a
+    // repeating patient group. Its name and members vary by flow.
+    let Some(
+        [
+            ..,
+            Item::Segment {
+                name: event,
+                required: true,
+                ..
+            },
+            Item::Group { name, items, .. },
+        ],
+    ) = dictionary.structure(structure)
+    else {
+        return er7_to_xml_for_flow(message, flow, override_id);
+    };
+    if event != "EVN" || items.first().is_none_or(|item| item.name() != "PID") {
+        return er7_to_xml_for_flow(message, flow, override_id);
+    }
+
+    let parsed = er7::parse(&with_structure(message, override_id))
+        .map_err(|error| render_error(error.into()))?;
+    let mut padding = xml::MAX_PADDING;
+    let mut render = |segment: &er7::Segment| {
+        xml::segment_to_node(segment, &parsed.separators, &dictionary, true, &mut padding)
+            .map_err(render_error)
+    };
+    let mut root = xml::Node::group(structure);
+    let mut missing_event = !parsed.segments.iter().any(|s| s.name == "EVN");
+    let mut segments = parsed.segments.iter().peekable();
+    while let Some(segment) = segments.next() {
+        let node = render(segment)?;
+        if segment.name == "PID" {
+            let mut group = xml::Node::group(format!("{structure}.{name}"));
+            group.kids.push(node);
+            while let Some(member) = segments.next_if(|next| {
+                next.name != "PID" && items.iter().any(|item| item.name() == next.name)
+            }) {
+                group.kids.push(render(member)?);
+            }
+            root.kids.push(group);
+        } else {
+            root.kids.push(node);
+        }
+        // Python appends the group before inserting EVN at the root.
+        if missing_event && !matches!(segment.name.as_str(), "MSH" | "SFT") {
+            let timestamp = parsed.segments.first().and_then(|msh| msh.field(7));
+            let event = er7::Segment {
+                name: "EVN".into(),
+                fields: vec![
+                    er7::Field::default(),
+                    timestamp.cloned().unwrap_or_default(),
+                ],
+            };
+            root.kids.push(render(&event)?);
+            missing_event = false;
+        }
+    }
+    Ok(xml::render_document(&root))
 }
 
 /// Convert ER7 to v2.xml without a flow schema.
@@ -105,7 +183,15 @@ pub fn er7_to_xml_for_flow(
 /// # }
 /// ```
 pub fn er7_to_xml(er7: &str) -> Result<String, ValidationError> {
-    hl7_2_from_er7_into_xml::convert(er7).map_err(ValidationError::xml)
+    hl7_2_from_er7_into_xml::convert(er7).map_err(render_error)
+}
+
+/// The parser's header detail quotes the character it read (§8.2a).
+fn render_error(error: RenderError) -> ValidationError {
+    match error {
+        RenderError::BadMshHeader(_) => ValidationError::xml("malformed MSH header"),
+        other => ValidationError::xml(other),
+    }
 }
 
 /// Convert a v2.xml document back to ER7.
@@ -149,14 +235,15 @@ pub fn er7_to_xml(er7: &str) -> Result<String, ValidationError> {
 /// a regression upstream would take the whole SOAP flow down.
 ///
 pub fn xml_to_er7(xml: &str) -> Result<String, ValidationError> {
-    let normalised = drop_empty_elements_repeatedly(xml);
-    // `parse_single`, so that anything after the document is refused rather
-    // than ignored (`spec/06-validation.md` §5.10.5).
-    let mut root = parse_single(&normalised).map_err(|error| malformed(&error))?;
+    // §5.10.5 applies to the original document. Removing empty tags from
+    // the raw XML first could hide a second root or malformed markup.
+    let mut root = parse_single(xml).map_err(|error| malformed(&error))?;
+    root.children.retain_mut(keep_populated);
     crate::xml_shape::check(&root)?;
     crate::xml_shape::fold(&mut root);
     let message = reconstruct(&root).map_err(|error| match error {
         Hl7Error::Xml(error) => malformed(&error),
+        Hl7Error::BadMshHeader(_) => ValidationError::xml("malformed MSH header"),
         other => ValidationError::xml(other),
     })?;
     crate::xml_shape::check_escapes(&root, &message.separators)?;
@@ -178,161 +265,18 @@ fn malformed(error: &hl7_2_from_xml_into_er7::xml::Error) -> ValidationError {
     ValidationError::xml(format!("malformed XML: {reason}"))
 }
 
-/// Remove elements that carry nothing: `<HD.2/>` and `<HD.2></HD.2>`.
-///
-/// **A workaround, not a design**, and the second of two in this module.
-///
-/// `hl7-2-from-xml-into-er7` renders an *empty* element as HL7's explicit
-/// null, `""` — the same as an element whose text genuinely is `""`. The two
-/// mean opposite things: an explicit null says "delete this value", and an
-/// empty element says "nothing here". Conflating them turns a padded
-/// document into ER7 full of deletion markers:
-///
-/// ```text
-/// <HD.2/>            ->  ""     wrong: nothing becomes a deletion
-/// <HD.2>""</HD.2>    ->  ""     right
-/// (element absent)   ->  (none) right
-/// ```
-///
-/// That matters because the real LIMS payload is padded — it was produced by
-/// the schema-shaped conversion, which writes every declared position — so
-/// without this, every SOAP message would reach MPI carrying `""` in most of
-/// its components.
-///
-/// Dropping the empty ones is safe because the converter takes each
-/// component's **position from its element name**, not from its order among
-/// its siblings: `HD.3` lands in component 3 whether or not `HD.2` is
-/// present. That is also precisely why the Python's converter corrupts these
-/// documents and this one does not — see `spec/06-validation.md` §5.9.
-///
-/// See `spec/06-validation.md` §5.8.
-fn drop_empty_elements_repeatedly(xml: &str) -> String {
-    // One pass removes only elements that were already empty. A container
-    // whose children were all empty — `<VID.2><CWE.1/><CWE.2/></VID.2>` —
-    // becomes empty *because* of that pass, so it takes another to remove
-    // it. The schema-shaped documents this exists for nest three deep, so
-    // the loop runs to a fixed point rather than a guessed number of times.
-    //
-    // It terminates: every pass either removes at least one element or
-    // changes nothing, and the document is finite.
-    let mut current = xml.to_string();
-    loop {
-        let next = drop_empty_elements(&current);
-        if next == current {
-            return current;
-        }
-        current = next;
+/// Drop empty padding from the leaves up (§5.8.2–§5.8.4). A container
+/// whose last child disappears is itself empty. The reader strips layout
+/// around children, so leaf spaces and explicit nulls remain data.
+fn keep_populated(node: &mut Element) -> bool {
+    // Keep mixed content intact for §5.10.4 to reject, even if every
+    // child is empty. An HL7 escape element can carry its value in an
+    // attribute alone and must reach the shape check too.
+    if !node.text.is_empty() || node.local_name() == "escape" {
+        return true;
     }
-}
-
-/// Byte offset of the closing `>` of a tag starting with `<`, ignoring `>`
-/// inside `'...'` or `"..."` attribute values.
-fn find_tag_end(from_open: &str) -> Option<usize> {
-    let mut quote: Option<u8> = None;
-    for (index, byte) in from_open.bytes().enumerate() {
-        match quote {
-            Some(q) if byte == q => quote = None,
-            None if byte == b'\'' || byte == b'"' => quote = Some(byte),
-            None if byte == b'>' => return Some(index),
-            Some(_) | None => {}
-        }
-    }
-    None
-}
-
-/// One pass of [`drop_empty_elements_repeatedly`].
-fn drop_empty_elements(xml: &str) -> String {
-    let mut out = String::with_capacity(xml.len());
-    let mut rest = xml;
-
-    while let Some(open) = rest.find('<') {
-        // `<` and `>` are ASCII, so every cut below is on a boundary; if one
-        // somehow is not, the rest is copied through unrepaired.
-        let Some((text, from_open)) = rest.split_at_checked(open) else {
-            break;
-        };
-
-        // Preserve XML comments and CDATA sections verbatim so `<tag/>` or `>`
-        // inside them is never modified or split.
-        let opaque_len = if from_open.starts_with("<!--") {
-            from_open.find("-->").and_then(|pos| pos.checked_add(3))
-        } else if from_open.starts_with("<![CDATA[") {
-            from_open.find("]]>").and_then(|pos| pos.checked_add(3))
-        } else {
-            None
-        };
-        if let Some(end) = opaque_len {
-            out.push_str(text);
-            let Some((block, after)) = from_open.split_at_checked(end) else {
-                out.push_str(from_open);
-                return out;
-            };
-            out.push_str(block);
-            rest = after;
-            continue;
-        }
-        if from_open.starts_with("<!--") || from_open.starts_with("<![CDATA[") {
-            out.push_str(text);
-            out.push_str(from_open);
-            return out;
-        }
-
-        let Some(close) = find_tag_end(from_open) else {
-            out.push_str(text);
-            out.push_str(from_open);
-            return out;
-        };
-
-        let Some((tag, after)) = close
-            .checked_add(1)
-            .and_then(|end| from_open.split_at_checked(end))
-        else {
-            out.push_str(text);
-            out.push_str(from_open);
-            return out;
-        };
-
-        // `<X/>` or `<X></X>` with nothing in it by construction.
-        let after_drop = if tag.ends_with("/>") && !tag.starts_with("<?") && !tag.starts_with("<!")
-        {
-            Some(after)
-        } else if let Some(name) = element_name(tag) {
-            after
-                .strip_prefix("</")
-                .and_then(|tail| tail.strip_prefix(name))
-                .and_then(|tail| tail.trim_start().strip_prefix('>'))
-        } else {
-            None
-        };
-
-        if let Some(after_drop) = after_drop {
-            if !((out.is_empty() || out.ends_with('>')) && text.chars().all(char::is_whitespace)) {
-                out.push_str(text);
-            }
-            rest = if after_drop.trim_start().starts_with("</") {
-                after_drop.trim_start()
-            } else {
-                after_drop
-            };
-            continue;
-        }
-
-        out.push_str(text);
-        out.push_str(tag);
-        rest = after;
-    }
-
-    out.push_str(rest);
-    out
-}
-
-/// The element name of an opening tag, or `None` for anything else.
-fn element_name(tag: &str) -> Option<&str> {
-    let inner = tag.strip_prefix('<')?.strip_suffix('>')?;
-    if inner.starts_with('?') || inner.starts_with('!') || inner.starts_with('/') {
-        return None;
-    }
-    inner.split_whitespace().next().filter(|n| !n.is_empty())
+    node.children.retain_mut(keep_populated);
+    !node.children.is_empty()
 }
 
 /// Write a structure identifier into `MSH-9.3` when the message lacks one.
@@ -431,6 +375,41 @@ mod tests {
         let xml = er7_to_xml_for_flow(PHW, Flow::Phw, None).unwrap();
         assert!(xml.contains("<CX.1>8888888</CX.1>"), "{xml}");
         assert!(xml.contains("<FN.1>SURNAME</FN.1>"), "{xml}");
+    }
+
+    #[test]
+    fn deletion_blank_and_quoted_data_remain_distinct() {
+        // spec/06-validation.md §4, §8.4.2. Each level can carry a deletion.
+        let name = r#"""&A^""^^\X2222\"#;
+        let message = PHW
+            .replace("SURNAME^FORENAME", name)
+            .replace("|M\r", "|\"\"\r");
+        for xml in [
+            er7_to_xml(&message).unwrap(),
+            er7_to_xml_for_flow(&message, Flow::Phw, None).unwrap(),
+        ] {
+            assert!(xml.contains(r#"<FN.1>""</FN.1>"#));
+            assert!(xml.contains(r#"<XPN.2>""</XPN.2>"#));
+            assert!(xml.contains(r"<XPN.4>\X2222\</XPN.4>"));
+            assert!(xml.contains(r#"<PID.8>""</PID.8>"#));
+            let back = xml_to_er7(&xml).unwrap();
+            assert!(back.contains(name));
+            assert!(back.contains("|\"\"\r"));
+        }
+    }
+
+    #[test]
+    fn malformed_header_details_never_reach_the_diagnostic() {
+        // spec/06-validation.md §8.2a. Both render paths use the same boundary.
+        let message = "MSH|^~Q&|";
+        for result in [
+            er7_to_xml(message),
+            er7_to_xml_for_flow(message, Flow::Phw, None),
+        ] {
+            assert!(
+                matches!(result, Err(ValidationError::Xml { reason }) if reason == "malformed MSH header")
+            );
+        }
     }
 
     #[test]
@@ -579,15 +558,14 @@ mod tests {
     }
 
     #[test]
-    fn leaf_whitespace_cdata_comments_and_quoted_gt_are_preserved() {
-        let doc = "<ADT_A05><NTE.3>   </NTE.3><OBX.5><![CDATA[a > <empty/>]]></OBX.5><!-- <empty/> --><X attr=\"a>b\"/></ADT_A05>";
-        let cleaned = drop_empty_elements_repeatedly(doc);
-        assert!(cleaned.contains("<NTE.3>   </NTE.3>"), "{cleaned}");
-        assert!(
-            cleaned.contains("<OBX.5><![CDATA[a > <empty/>]]></OBX.5>"),
-            "{cleaned}"
-        );
-        assert!(cleaned.contains("<!-- <empty/> -->"), "{cleaned}");
-        assert!(!cleaned.contains("attr="), "{cleaned}");
+    fn leaf_whitespace_and_cdata_survive_padding_removal() {
+        // spec/06-validation.md §5.8 and §5.10.9. Comments and quoted
+        // attribute values cannot change where a tag ends.
+        let xml = r#"<ADT_A05><MSH><MSH.1>|</MSH.1><MSH.2>^~\&amp;</MSH.2></MSH>
+            <NTE><NTE.3>   </NTE.3></NTE><!-- <extra/> -->
+            <OBX><OBX.5><![CDATA[a > <empty/>]]></OBX.5><OBX.6 attr="a>b"/></OBX>
+            </ADT_A05>"#;
+        let er7 = xml_to_er7(xml).unwrap();
+        assert!(er7.ends_with("\rNTE|||   \rOBX|||||a > <empty/>"), "{er7}");
     }
 }

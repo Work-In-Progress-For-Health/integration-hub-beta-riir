@@ -21,9 +21,6 @@
 use hl7_2::Message;
 use ihb_validation::echo;
 
-/// The HL7 field separator, `MSH-1`.
-const FIELD_SEPARATOR: char = '|';
-
 /// The HL7 encoding characters, `MSH-2`.
 const ENCODING_CHARACTERS: &str = "^~\\&";
 
@@ -98,55 +95,14 @@ const PRODUCTION: &str = "P";
 /// ```
 #[must_use]
 pub fn build(inbound: &Message, now: &str) -> String {
-    // Read every field before building anything, so the shape of the ACK is
-    // visible in one place and matches the table in §4 line for line.
-    //
-    // §4.4 — the ER7 text, not the decoded value: a decoded delimiter would
-    // be structure in the reply.
-    let sending_application = echo::field(inbound, 5);
-    let sending_facility = echo::field(inbound, 6);
-    let receiving_application = echo::field(inbound, 3);
-    let receiving_facility = echo::field(inbound, 4);
-    let trigger_event = echo::component(inbound, 9, 2);
-    let control_id = echo::field(inbound, 10);
-    let version = echo::field(inbound, 12);
-
-    // §4.1 — copied so a test message is never acknowledged as production
-    // (HL7 v2.5 §2.9.2.2), falling back only because MSH-11 is required.
-    let processing_id = {
-        let value = echo::field(inbound, 11);
-        if value.is_empty() {
-            PRODUCTION.to_string()
-        } else {
-            value
-        }
+    // §4.1. Echo the whole processing id, including any second component.
+    let processing = echo::field(inbound, 11);
+    let processing_id = if processing.is_empty() {
+        PRODUCTION
+    } else {
+        &processing
     };
-
-    let message_type = format!("{ACK}^{trigger_event}^{ACK}");
-
-    // MSH-1 is the separator itself and MSH-2 is the encoding characters, so
-    // the header is written positionally rather than joined: `MSH-1` is not
-    // a field *between* separators, it *is* the separator, and treating it
-    // as one would produce `MSH||^~\&|...`.
-    let msh = [
-        "MSH",
-        ENCODING_CHARACTERS,
-        &sending_application,
-        &sending_facility,
-        &receiving_application,
-        &receiving_facility,
-        now,
-        "", // MSH-8, security, unused.
-        &message_type,
-        &control_id,
-        &processing_id,
-        &version,
-    ]
-    .join(&FIELD_SEPARATOR.to_string());
-
-    let msa = ["MSA", ACCEPT, &control_id].join(&FIELD_SEPARATOR.to_string());
-
-    format!("{msh}\r{msa}")
+    echo::acknowledgement(inbound, now, ACCEPT, processing_id)
 }
 
 /// Build an `AR` or `AE` echoing a message that did parse.

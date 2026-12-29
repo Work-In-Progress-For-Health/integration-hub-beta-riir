@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions name="Hl7SoapServer"
+             targetNamespace="{namespace}"
+             xmlns:tns="{namespace}"
+             xmlns:hl7="urn:hl7-org:v2xml"
+             xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+             xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+             xmlns="http://schemas.xmlsoap.org/wsdl/">
+
+  <types>
+    <xsd:schema targetNamespace="urn:hl7-org:v2xml"
+                elementFormDefault="qualified">
+      <xsd:element name="ADT_A05" type="xsd:anyType"/>
+      <xsd:element name="ADT_A39" type="xsd:anyType"/>
+    </xsd:schema>
+
+    <xsd:schema targetNamespace="{namespace}"
+                elementFormDefault="qualified">
+      <xsd:element name="AckResponse">
+        <xsd:complexType>
+          <xsd:sequence>
+            <xsd:element name="Status" type="xsd:string" form="unqualified"/>
+            <xsd:element name="MessageControlId" type="xsd:string" form="unqualified"/>
+          </xsd:sequence>
+        </xsd:complexType>
+      </xsd:element>
+    </xsd:schema>
+  </types>
+
+  <message name="SubmitADT_A05Request">
+    <part name="payload" element="hl7:ADT_A05"/>
+  </message>
+  <message name="SubmitADT_A39Request">
+    <part name="payload" element="hl7:ADT_A39"/>
+  </message>
+  <message name="SubmitHL7MessageResponse">
+    <part name="ack" element="tns:AckResponse"/>
+  </message>
+  <message name="SubmitHL7MessageFault">
+    <part name="fault" type="xsd:string"/>
+  </message>
+
+  <portType name="Hl7SoapServerPortType">
+    <operation name="SubmitADT_A05">
+      <input message="tns:SubmitADT_A05Request"/>
+      <output message="tns:SubmitHL7MessageResponse"/>
+      <fault name="ProcessingFault" message="tns:SubmitHL7MessageFault"/>
+    </operation>
+    <operation name="SubmitADT_A39">
+      <input message="tns:SubmitADT_A39Request"/>
+      <output message="tns:SubmitHL7MessageResponse"/>
+      <fault name="ProcessingFault" message="tns:SubmitHL7MessageFault"/>
+    </operation>
+  </portType>
+
+  <binding name="Hl7SoapServerBinding" type="tns:Hl7SoapServerPortType">
+    <soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="SubmitADT_A05">
+      <soap:operation soapAction=""/>
+      <input><soap:body use="literal"/></input>
+      <output><soap:body use="literal"/></output>
+      <fault name="ProcessingFault"><soap:fault name="ProcessingFault" use="literal"/></fault>
+    </operation>
+    <operation name="SubmitADT_A39">
+      <soap:operation soapAction=""/>
+      <input><soap:body use="literal"/></input>
+      <output><soap:body use="literal"/></output>
+      <fault name="ProcessingFault"><soap:fault name="ProcessingFault" use="literal"/></fault>
+    </operation>
+  </binding>
+
+  <service name="Hl7SoapServerService">
+    <port name="Hl7SoapServerPort" binding="tns:Hl7SoapServerBinding">
+      <soap:address location="{base_url}"/>
+    </port>
+  </service>
+
+</definitions>

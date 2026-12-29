@@ -61,7 +61,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use xsd_schema::validation::validator::SchemaValidator;
+use xsd_schema::validation::{
+    DriveError, ValidationError as XsdError, ValidationSink, ValidationWarning, drive_quick_xml,
+};
 
+use crate::codes;
 use crate::error::ValidationError;
 use crate::flow::Flow;
 
@@ -104,23 +108,23 @@ impl std::fmt::Display for Engine {
     }
 }
 
-/// One thing an engine objected to, with every value removed.
+/// One structural diagnostic from an XSD engine (`spec/06-validation.md` §3.3.3).
 ///
-/// `spec/index.md` §0.8 forbids a field value reaching a log, and an XSD
-/// validator's message is one of the likelier places for one to hide:
-/// `uppsala` reports `'252' is not a valid NCName`, quoting the patient's
-/// assigning authority. [`Finding::from_engine`] strips quoted literals
-/// before the text is ever stored.
+/// Engine prose can include unquoted values, including within an XPath.
+/// Construct the diagnostic from rule codes and positions instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     /// Which engine said so.
     pub engine: Engine,
-    /// What is wrong, with quoted values replaced by `<value>`.
+    /// The rule or location, without instance text.
     pub reason: String,
 }
 
 impl Finding {
-    /// Build a finding from an engine's raw message, sanitising it.
+    /// Classify an unstructured diagnostic (`spec/06-validation.md` §8.2, §9.4).
+    ///
+    /// Only emit known wording. Quoted values can contain apostrophes
+    /// and an instance path may include unquoted text.
     ///
     /// # Examples
     ///
@@ -129,18 +133,24 @@ impl Finding {
     ///
     /// let finding = Finding::from_engine(
     ///     Engine::Uppsala,
-    ///     "1:155: '4444444444' is not a valid NCName/ID/IDREF",
+    ///     "1:155: 'O'NEEDLE' is not a valid NCName/ID/IDREF",
     /// );
     ///
-    /// assert!(!finding.reason.contains("4444444444"));
+    /// assert!(!finding.reason.contains("O'NEEDLE"));
     /// assert!(finding.reason.contains("<value>"));
     /// assert!(finding.reason.contains("NCName"));
     /// ```
     #[must_use]
     pub fn from_engine(engine: Engine, raw: &str) -> Self {
+        let reason =
+            if engine == Engine::Uppsala && raw.ends_with(" is not a valid NCName/ID/IDREF") {
+                "<value> is not a valid NCName/ID/IDREF"
+            } else {
+                "Schema validation failed"
+            };
         Self {
             engine,
-            reason: sanitise(raw),
+            reason: reason.to_string(),
         }
     }
 }
@@ -151,53 +161,30 @@ impl std::fmt::Display for Finding {
     }
 }
 
-/// Replace every quoted literal with `<value>`.
-///
-/// Deliberately blunt. A validator's message is free text from a dependency,
-/// so the only safe assumption is that anything it quotes came out of the
-/// document. Structure — element names, XPaths, `cvc-` rule codes — is not
-/// quoted, so it survives, which is what makes the remaining text useful.
-///
-/// Single and double quotes both, because the two engines differ.
-fn sanitise(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.chars();
-
-    while let Some(c) = chars.next() {
-        if c == '\'' || c == '"' {
-            // Consume to the matching quote, or to the end if unbalanced.
-            for inner in chars.by_ref() {
-                if inner == c {
-                    break;
-                }
-            }
-            out.push_str("<value>");
-        } else if c == '&' {
-            // Unquoted XML entity / numeric character references (`&NAME;`,
-            // `&#123;`) can appear verbatim in parser diagnostics.
-            let mut look = chars.clone();
-            let mut closed = false;
-            for inner in look.by_ref() {
-                if inner == ';' {
-                    closed = true;
-                    break;
-                }
-                if inner.is_whitespace() || matches!(inner, '&' | '<' | '>' | '\'' | '"') {
-                    break;
-                }
-            }
-            if closed {
-                chars = look;
-                out.push_str("<value>");
-            } else {
-                out.push(c);
-            }
+/// Keep the depth of a path but name only HL7 codes (§8.2a). A partner
+/// schema can encounter arbitrary XML element names in an invalid document.
+fn schema_reason(error: &xsd_schema::validation::ValidationError) -> String {
+    let mut path = String::new();
+    for name in error
+        .element_path()
+        .unwrap_or_default()
+        .split('/')
+        .filter(|name| !name.is_empty())
+    {
+        path.push('/');
+        path.push_str(if name.contains('_') {
+            codes::structure(name)
         } else {
-            out.push(c);
-        }
+            codes::segment(name)
+        });
     }
-
-    out
+    if path.is_empty() {
+        path.push('/');
+    }
+    format!(
+        "[{}] schema constraint failed (path: {path})",
+        error.constraint
+    )
 }
 
 /// Whether a document conforms.
@@ -354,26 +341,21 @@ fn validate_path(xml: &str, path: &Path) -> Result<Report, ValidationError> {
 
 /// Where a flow's schema for a structure lives.
 fn schema_path(flow: Flow, structure: &str) -> Result<PathBuf, ValidationError> {
-    let path = schemas_root()
-        .join(flow.as_str())
-        .join(format!("{structure}.xsd"));
-
-    if path.exists() {
-        Ok(path)
-    } else {
-        Err(ValidationError::NoSchema {
-            flow: flow.as_str().to_string(),
-            structure: structure.to_string(),
-            available: {
-                let structures = flow.structures();
-                if structures.is_empty() {
-                    "<none>".to_string()
-                } else {
-                    structures.join(", ")
-                }
-            },
-        })
+    // Only a declared message root can select a file. The same directory
+    // also holds fragments included by those roots (§3.1).
+    if flow.dictionary().structure_ids().any(|id| id == structure) {
+        let path = schemas_root()
+            .join(flow.as_str())
+            .join(format!("{structure}.xsd"));
+        if path.is_file() {
+            return Ok(path);
+        }
     }
+    Err(ValidationError::NoSchema {
+        flow: flow.as_str().to_string(),
+        structure: codes::structure(structure).to_string(),
+        available: flow.structures().join(", "),
+    })
 }
 
 /// The directory holding the schema groups.
@@ -412,62 +394,61 @@ pub fn validate_with(
     Ok(findings.0)
 }
 
+impl ValidationSink for Findings {
+    fn on_error(&mut self, error: XsdError) {
+        self.0.push(Finding {
+            engine: Engine::XsdSchema,
+            reason: schema_reason(&error),
+        });
+    }
+    fn on_warning(&mut self, _: ValidationWarning) {}
+}
+
 /// Validate with `xsd-schema`, the primary engine.
 fn validate_with_xsd_schema(xml: &str, schema: &Path) -> Result<Findings, ValidationError> {
-    use xsd_schema::validation::{
-        ValidationError as XsdError, ValidationSink, ValidationWarning, drive_quick_xml,
-    };
-
-    /// Collects what the engine objects to.
-    struct Collect {
-        /// Raw messages, sanitised later.
-        raw: Vec<String>,
-    }
-
-    impl ValidationSink for Collect {
-        fn on_error(&mut self, error: XsdError) {
-            self.raw.push(error.to_string());
-        }
-        fn on_warning(&mut self, _: ValidationWarning) {}
-    }
-
-    let collected = with_xsd_schema_validator(schema, |validator, set| {
-        let mut runtime = validator.start_run(Collect { raw: Vec::new() });
-
-        let outcome = drive_quick_xml(xml.as_bytes(), &mut runtime, set);
-        let _ = runtime.end_validation();
-
-        outcome
-            .map_err(|error| ValidationError::xml(sanitise(&format!("{error:?}"))))
-            .map(|_outcome| runtime.sink.raw.clone())
-    })??;
-
-    Ok(Findings(
-        collected
-            .iter()
-            .map(|raw| Finding::from_engine(Engine::XsdSchema, raw))
-            .collect(),
-    ))
+    with_xsd_schema_validator(schema, |validator, set| {
+        let mut runtime = validator.start_run(Findings(Vec::new()));
+        // The driver also calls end_validation. The parser's message
+        // can quote a tag or value, even when it is not well-formed.
+        drive_quick_xml(xml.as_bytes(), &mut runtime, set).map_err(|error| {
+            ValidationError::xml(match error {
+                DriveError::NotWellFormed(fault) => format!(
+                    "Malformed XML ({:?}) at byte {}",
+                    fault.rule(),
+                    fault.position()
+                ),
+                DriveError::LimitExceeded(limit) => {
+                    format!("XML parser limit exceeded at byte {}", limit.position())
+                }
+                DriveError::Validation(fault) => schema_reason(&fault),
+                _ => "Could not read XML document".to_string(),
+            })
+        })?;
+        Ok(runtime.sink)
+    })?
 }
 
 /// Validate with `uppsala`, the cross-check.
 fn validate_with_uppsala(xml: &str, schema: &Path) -> Result<Findings, ValidationError> {
     let document = uppsala::parse(xml)
-        .map_err(|error| ValidationError::xml(sanitise(&format!("{error:?}"))))?;
+        .map_err(|_| ValidationError::xml("The cross-check could not parse the XML document"))?;
 
-    let raw = with_uppsala_validator(schema, |validator| {
-        validator
-            .validate(&document)
-            .iter()
-            .map(std::string::ToString::to_string)
-            .collect::<Vec<_>>()
-    })?;
-
-    Ok(Findings(
-        raw.iter()
-            .map(|error| Finding::from_engine(Engine::Uppsala, error))
-            .collect(),
-    ))
+    with_uppsala_validator(schema, |validator| {
+        Findings(
+            validator
+                .validate(&document)
+                .iter()
+                .map(|error| {
+                    use std::fmt::Write as _;
+                    let mut finding = Finding::from_engine(Engine::Uppsala, &error.message);
+                    if let (Some(line), Some(column)) = (error.line, error.column) {
+                        let _ = write!(finding.reason, " at {line}:{column}");
+                    }
+                    finding
+                })
+                .collect(),
+        )
+    })
 }
 
 /// Run `body` with the compiled `xsd-schema` validator for a schema file.
@@ -621,9 +602,7 @@ mod tests {
 
         assert!(!report.is_valid());
 
-        // The element name is quoted by the engine, so sanitising strips it
-        // — see `sanitise` for why that trade is made deliberately. The
-        // XPath is not quoted, so the offending element is still named.
+        // A well-shaped segment code is still useful to an operator.
         let reasons: Vec<&str> = report
             .findings_from(Engine::XsdSchema)
             .iter()
@@ -675,6 +654,18 @@ mod tests {
     }
 
     #[test]
+    fn a_flow_accepts_only_its_message_structures_and_never_quotes_free_text() {
+        // spec/06-validation.md §3.1.2, §8.2a. Included types are also
+        // XSD files, but they cannot be selected as message structures.
+        for structure in ["NEEDLE9999999999", "2_5_types"] {
+            let error = validate("<x/>", Flow::Phw, structure).unwrap_err();
+            assert!(matches!(error, ValidationError::NoSchema { .. }));
+            assert!(error.to_string().contains("unrecognised"));
+            assert!(!format!("{error:?}").contains(structure));
+        }
+    }
+
+    #[test]
     fn every_flow_and_structure_compiles_under_both_engines() {
         // spec/06-validation.md §9.3 — thirteen schemas, two engines. A
         // schema that will not compile is a defect that must not wait for a
@@ -693,33 +684,22 @@ mod tests {
     }
 
     #[test]
-    fn a_quoted_value_never_survives_into_a_finding() {
-        // spec/index.md §0.8.4. uppsala quotes the offending value, which
-        // for these schemas is a patient's assigning authority.
-        let finding = Finding::from_engine(
-            Engine::Uppsala,
-            "1:155: '4444444444' is not a valid NCName/ID/IDREF",
+    fn a_schema_finding_never_quotes_arbitrary_element_names_or_content() {
+        // spec/06 §3.3.3, §8.2a, §11.1. The REST fault uses the first
+        // primary finding. Either engine can also be inspected in Debug.
+        let xml = phw_document().replace("</ADT_A05>", "<NEEDLE999>O'NEEDLE</NEEDLE999></ADT_A05>");
+        let report = validate(&xml, Flow::Phw, "ADT_A05").unwrap();
+        assert!(!report.is_valid());
+        assert_eq!(report.secondary, Verdict::Invalid);
+        // A content-model error on the parent may precede the child.
+        assert!(!report.first_reason().unwrap().contains("NEEDLE"));
+        assert!(
+            report
+                .findings_from(Engine::XsdSchema)
+                .iter()
+                .any(|finding| finding.reason.contains("/ADT_A05/unrecognised"))
         );
-
-        assert!(!finding.reason.contains("4444444444"));
-        assert!(finding.reason.contains("NCName"), "{}", finding.reason);
-    }
-
-    #[test]
-    fn sanitising_keeps_structure_and_drops_values() {
-        assert_eq!(
-            sanitise("[cvc-complex-type.2.4] Element 'PD1' is not allowed (/ADT_A05)"),
-            "[cvc-complex-type.2.4] Element <value> is not allowed (/ADT_A05)"
-        );
-        assert_eq!(sanitise(r#"say "SECRET" now"#), "say <value> now");
-        assert_eq!(sanitise("nothing quoted"), "nothing quoted");
-    }
-
-    #[test]
-    fn an_unbalanced_quote_does_not_leak_the_rest_of_the_line() {
-        // The failure mode that matters: a message ending mid-quote must
-        // not fall through with its tail intact.
-        assert_eq!(sanitise("value 'NEEDLE"), "value <value>");
+        assert!(!format!("{report:?}").contains("NEEDLE"));
     }
 
     #[test]
@@ -763,15 +743,9 @@ mod tests {
             "{public_err}"
         );
 
-        assert_eq!(
-            sanitise("bad entity &NEEDLE; here"),
-            "bad entity <value> here"
-        );
-        assert_eq!(
-            sanitise("bad ref &#9999999999; here"),
-            "bad ref <value> here"
-        );
-        assert_eq!(sanitise("plain a & b"), "plain a & b");
+        let mismatch = validate_file("<ADT_A05></NEEDLE999>", &path).unwrap_err();
+        assert!(mismatch.to_string().contains("at byte"));
+        assert!(!format!("{mismatch:?}").contains("NEEDLE"));
 
         for payload in [
             "<ADT_A05><PID>&NEEDLE9999999999;</PID></ADT_A05>",

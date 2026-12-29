@@ -136,7 +136,18 @@ impl MllpClient {
             .await
             .map_err(|error| Attempt::Connection(error.to_string()))?;
 
-        read_frame(stream).await
+        let mut framer = hl7_2_mllp::Framer::new();
+        let reply = read_frame(stream, &mut framer).await?;
+        // §3.8.1 also covers bytes already taken off the socket. A peek
+        // before the next send cannot see them, and more may be in flight.
+        if !framer.is_empty() {
+            tracing::warn!(
+                address = %self.destination.address(),
+                "unexpected bytes after the acknowledgement; closing the connection"
+            );
+            self.disconnect();
+        }
+        Ok(reply)
     }
 
     /// Whether the next send may use the connection.
@@ -244,6 +255,13 @@ impl Delivery for MllpClient {
 
     /// §3.3, §3.4 and §3.5.
     async fn deliver(&mut self, message: &str) -> Result<Verdict, DeliveryError> {
+        // §1.1 and §3.3. An embedded frame boundary can make the peer
+        // acknowledge only a prefix of the message.
+        if !hl7_2_mllp::is_framable(message.as_bytes()) {
+            return Err(DeliveryError::Unexpected(
+                "the message contains an MLLP framing byte".to_string(),
+            ));
+        }
         match self.attempt(message).await {
             Ok(reply) => return Ok(self.judge(message, &reply)),
 
@@ -291,8 +309,10 @@ impl Delivery for MllpClient {
 /// Read one MLLP frame. The caller's deadline bounds it (§3.9).
 ///
 /// §3.6 — the framing is stripped before the reply is evaluated.
-async fn read_frame(stream: &mut TcpStream) -> Result<String, Attempt> {
-    let mut framer = hl7_2_mllp::Framer::new();
+async fn read_frame(
+    stream: &mut TcpStream,
+    framer: &mut hl7_2_mllp::Framer,
+) -> Result<String, Attempt> {
     let mut chunk = vec![0_u8; 8192];
 
     loop {
