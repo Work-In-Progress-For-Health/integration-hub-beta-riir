@@ -761,18 +761,32 @@ async fn whichever_session_is_waiting_on_a_subscription_is_accepted_and_a_messag
 
     // The dead-letter queue has no sessions, whatever its parent has.
     // Now and then the emulator drops this link as it opens (once in about
-    // twelve runs). It is opened again, as the receive loop would (§5.1.5c).
+    // twelve runs), either during `plain_subscription_receiver` (`Connect` /
+    // `IllegalSessionState`) or on the first receive. Rebuild when the
+    // connection dropped and open it again, as the receive loop would (§5.1.5c).
     let path = format!("{ANY_SUBSCRIPTION}/$deadletterqueue");
     let mut attempt = 0;
     let (dead, found) = loop {
         attempt += 1;
-        let dead = bus
-            .plain_subscription_receiver(ANY_TOPIC, &path)
-            .await
-            .unwrap();
+        let dead = match bus.plain_subscription_receiver(ANY_TOPIC, &path).await {
+            Ok(dead) => dead,
+            Err(error) => {
+                assert!(error.needs_rebuild() && attempt < 3, "{error}");
+                bus.rebuild().await.unwrap();
+                continue;
+            }
+        };
         match dead.receive(50).await {
             Ok(found) => break (dead, found),
-            Err(error) => assert!(error.is_session_lost() && attempt < 3, "{error}"),
+            Err(error) => {
+                assert!(
+                    (error.is_session_lost() || error.needs_rebuild()) && attempt < 3,
+                    "{error}"
+                );
+                if error.needs_rebuild() {
+                    bus.rebuild().await.unwrap();
+                }
+            }
         }
     };
     let message = found

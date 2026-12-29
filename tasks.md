@@ -31,11 +31,17 @@ for the U1 upgrades, XML conversion fixes, PID `SourceSystem` protection, MSRV
 to `proc-macro2` `1.0.113` and `syn` `3.0.11`. Against the local Podman stack,
 Tier 2 (`cargo xtask gate --tier stack`) passed both emulator-backed tests and
 the in-process chain (a first run hit a transient emulator `IllegalSessionState`
-opening `$deadletterqueue`; the clean re-run passed all suites). Tier 3
-(`cargo xtask gate --tier flows`) passed all 6 sequential Compose flow tests,
-including LIMS delivery to `local-inthub-lims-trrr-sender-sub` with verified
-`SourceSystem = "328"` and `MessageType = "A31"` and the `lims-to-wrrs` DB
-write. No Azure deployment or traffic cutover was made.
+opening `$deadletterqueue` in `crates/ihb-bus/tests/emulator.rs`, now fixed to
+rebuild and retry on `needs_rebuild()`; the clean re-run passed all suites).
+Tier 3 (`cargo xtask gate --tier flows`) passed all 6 sequential Compose flow
+tests, including LIMS delivery to `local-inthub-lims-trrr-sender-sub` with
+verified `SourceSystem = "328"` and `MessageType = "A31"` and the
+`lims-to-wrrs` DB write. Hosted GitHub Actions on `0.2.5` (`4a8be28`) passed
+all three workflows:
+[gate on `v0.2.5`](https://github.com/Work-In-Progress-For-Health/integration-hub-beta-riir/actions/runs/52612522521),
+[gate on `main`](https://github.com/Work-In-Progress-For-Health/integration-hub-beta-riir/actions/runs/52612513059),
+and [containers on `main`](https://github.com/Work-In-Progress-For-Health/integration-hub-beta-riir/actions/runs/52612512938).
+No Azure deployment or traffic cutover was made.
 
 **Where to resume**
 
@@ -1240,13 +1246,14 @@ the fix unblocks.
       (41,377 of 48,632), up from 84.0 % on 2026-11-24.
 - [x] Workspace version 0.1.0 → 0.2.0. Nothing is published: every crate is
       `publish = false`, and the images are built by `pipeline-ado/`.
-- [!] Benchmarks (`make test-benchmarks`) ran but **measured nothing**: the
-      machine's load average was 171 on 16 CPUs (a dozen concurrent builds).
-      Recorded only so nobody mistakes them for a regression: xsd-schema
-      272 µs, uppsala 1,042 µs, both 1,839 µs, dictionary route 318 µs, against
-      `spec/06` §9.5.3's 95, 113, 207 and 68 µs. Re-run on an idle machine;
-      uppsala 0.12 now validates `ID` types properly and may genuinely cost
-      more.
+- [x] Benchmarks (`make test-benchmarks`): previously ran under load 171 on 16
+      CPUs (272 / 1,042 / 1,839 / 318 µs). **Re-run 2026-12-29** on low load
+      (`8.59` on 16 CPUs, Rust `1.101.0`): `xsd-schema` **41.9 µs**, `uppsala`
+      **29.3 µs**, both engines compared **69.7 µs**, dictionary route (end to
+      end) **93.3 µs**, ER7 → v2.xml (flow schema) **82.4 µs**, ER7 → v2.xml
+      (no schema) **17.8 µs**, v2.xml → ER7 **34.4 µs**, redaction (typical
+      message) **775 ns** (200 extra segments **36.6 µs**). Both XSD engines
+      are 2–4× faster than `spec/06` §9.5.3's 95 / 113 / 207 µs baseline.
 
 ### Open from this run
 
