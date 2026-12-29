@@ -36,22 +36,32 @@ rebuild and retry on `needs_rebuild()`; the clean re-run passed all suites).
 Tier 3 (`cargo xtask gate --tier flows`) passed all 6 sequential Compose flow
 tests, including LIMS delivery to `local-inthub-lims-trrr-sender-sub` with
 verified `SourceSystem = "328"` and `MessageType = "A31"` and the
-`lims-to-wrrs` DB write. Hosted GitHub Actions on `0.2.5` (`4a8be28`) passed
-all three workflows:
+`lims-to-wrrs` DB write. Hosted GitHub Actions on `0.2.5` (`4a8be28`) and the follow-up emulator-flake
+and benchmark commit (`4d8aee9`) passed all workflows:
+[gate on `main` (`4d8aee9`)](https://github.com/Work-In-Progress-For-Health/integration-hub-beta-riir/actions/runs/52630761377),
 [gate on `v0.2.5`](https://github.com/Work-In-Progress-For-Health/integration-hub-beta-riir/actions/runs/52612522521),
-[gate on `main`](https://github.com/Work-In-Progress-For-Health/integration-hub-beta-riir/actions/runs/52612513059),
+[gate on `main` (`4a8be28`)](https://github.com/Work-In-Progress-For-Health/integration-hub-beta-riir/actions/runs/52612513059),
 and [containers on `main`](https://github.com/Work-In-Progress-For-Health/integration-hub-beta-riir/actions/runs/52612512938).
-No Azure deployment or traffic cutover was made.
+Source-only GitHub release `v0.2.5` is published. No Azure deployment or
+traffic cutover was made.
 
-**Where to resume**
+**Where to resume (all remaining items are external, upstream, or user-deferred)**
 
-1. P9.6 remains with the Hub team. The [sign-off pack](docs/deviation-sign-off.md)
-   has updated evidence for items 8, 26 and 32. Confirm deployment of
-   Python #459 and #535. R5b still needs decisions about response limits
-   and broker error text. No cutover or traffic change was made.
-2. U3 depends on `azservicebus` moving off `fe2o3-amqp-types` 0.14.
-   P10.8 remains deferred by the user. The release and platform owners'
-   outstanding work is listed under the 0.2.4 release handoff below.
+1. **Hub team / clinical & platform sign-offs:** `P9.6` (35 deviations in
+   [docs/deviation-sign-off.md](docs/deviation-sign-off.md), including updated
+   evidence for items 8, 26 and 32; confirm deployment of Python `#459` and
+   `#535`), `R5b` (response limits and broker error text), `A9a`
+   (`spProcessIdUpdate` parameter widths), and open environment/clinical
+   questions `W1`, `W4b`, `W5`, `W6`, `W7`, `W9`, `W11`, `W17a`, `W19a`,
+   `W20a`, `W23a`.
+2. **Hub release & platform owners (Azure):** restore Azure authentication,
+   provision offline/HSM release signing keys and allowed-signers config,
+   build/sign/deploy container images via Azure DevOps `pipeline-ado/`, and
+   verify against live Azure Service Bus and Azure SQL before cutover.
+3. **Upstream / deferred:** `U3` (blocked on `azservicebus` moving off
+   `fe2o3-amqp-types` 0.14); `P10.8` (self-hosted ADO agent, deferred by user).
+   `syn` 3.0.12 was inside Cargo's 2-day publish window on 2026-12-29 and can
+   be picked up on the next dependency check.
 
 ---
 
